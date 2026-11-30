@@ -59,19 +59,19 @@ The order follows the sign-up audit (`docs/SIGN_UP_AUDIT_2026-11-30.md`), includ
 | 4 | Save your progress | "Save your answers and see your matches." Continue with Google, the user ticks the terms, and the newsletter box is optional and unticked | Account and email (enables reminder emails) |
 | 5 | What you want | "What roles do you want?" (chips, suggested) | Profile: preferred roles, and the job searches |
 | 6 | What you want | "Where do you want to work?" Remote · Hybrid · On-site, then where | Profile: remote preference and locations |
-| 7 | What you want | "What salary are you aiming for?" Starts empty. Employers see it only if their form asks. | Profile: salary range |
+| 7 | What you want | "What salary are you aiming for?" Starts empty. Employers see it only if their form asks. Then a real count: "We found [N] jobs that match", repeating their answers back. | Profile: salary range |
 | 8 | Your background | "Got a résumé?" I have one · I don't, help me build it | — |
 | 9 | Your background | Upload ("We'll fill in the rest"), or the build-it branch below | Master résumé |
 | 10 | Your background | "Is this you?" Name, email, phone, links and where you live, prefilled | Your application details |
 | 11 | Your background | Years of experience and level, prefilled, confirm with one tap | Profile |
 | 12 | Your background | "Anything you're proud of that isn't on your résumé?" (optional, your own words) | Your experience lines, used in tailoring |
-| 13 | Questions employers ask | An intro screen ("Answer once and Apply Pilot fills them in. They go only into employer forms, never to our AI."), then work authorization: country and status, with "So we only show roles you can actually take." | Your own saved answer |
+| 13 | Questions employers ask | An intro screen ("Answer once and Apply Pilot fills them in. They go only into employer forms, never to our AI.") with **Answer now** or **Later**. Then work authorization: country and status, with "So we only show roles you can actually take." | Your own saved answer |
 | 14 | Questions employers ask | Sponsorship: "We'll hide jobs that say they don't sponsor." | Your own saved answer |
 | 15 | Questions employers ask | Would you relocate? When can you start? | Your own saved answers; profile availability |
 | 16 | Questions employers ask | The voluntary questions: gender, race or ethnicity, veteran status, disability. One screen each, with "Prefer not to say", and one Skip for all. "Never used to match or recommend jobs." | Your own saved answers |
 | 17 | Payoff | Optional: "What slows your applications down?" Then one true line about what Apply Pilot does. | Profile: pain points, used for tone and reminder emails |
 | 18 | Payoff | Add Apply Pilot to Chrome (Skip is fine) | — |
-| 19 | Payoff | "Finding your matches…": real scoring progress, not a timer | — |
+| 19 | Payoff | "Finding your matches…": real scoring progress, not a timer. Then an honest plan from their search status ("About 10 strong matches a week"). | — |
 | 20 | Payoff | Your recommended jobs, with a "Profile ready" meter | — |
 
 Rules from the audit:
@@ -92,7 +92,7 @@ Apply Pilot then builds a master résumé from those answers, under the same tru
 
 **Reminder emails, so people finish.**
 - Google sign-in at screen 4, after three easy taps, gives Apply Pilot the email. AIApply asks for it only at screen 45, so anyone who leaves earlier can't be reminded.
-- If someone stops partway, up to three reminders go out (after about 1 hour, 1 day and 3 days). Each opens the exact screen they stopped on, and the copy speaks to their answers so far ("Your Solutions Engineer matches are waiting").
+- If someone stops partway, up to three reminders go out (after about 1 hour, 1 day and 3 days). Each opens the exact screen they stopped on, and the copy speaks to their answers so far ("Your Data Analyst matches are waiting").
 - Every email has one-click unsubscribe, and nothing is sent after it.
 - More than about three hurts delivery: Gmail and Yahoo's bulk-sender rules require one-click unsubscribe and a very low spam-complaint rate. US law (CAN-SPAM) also requires a working opt-out and a postal address.
 - Sending needs an email provider. That is a new account and spending, so it is the owner's decision (§8, decision 6).

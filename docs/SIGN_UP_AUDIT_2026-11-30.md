@@ -13,6 +13,8 @@ Nobody created an account or submitted a form. Public sources rarely show screen
 
 ## What each tool asks, in order
 
+This table comes from public sources. The live walk-throughs further down supersede it wherever they differ (AIApply, Simplify and JobCopilot).
+
 | Tool | Order (as far as sources show) | Résumé | Work authorization, sponsorship, demographics | Value moment | Paywall | Confidence |
 |---|---|---|---|---|---|---|
 | **Simplify** (closest to Quick Apply) | Account → target role → location and experience → résumé (optional) → review profile and preferences | Optional. Parsed into one profile that feeds autofill, résumé builder and matches. | Stored in the profile for autofill. Each field can be switched off. When it's asked isn't public. | Profile-strength meter; matches from the profile | Not at sign-up (paid upgrade later) | High for the outline (own help centre) |
@@ -70,6 +72,86 @@ No demographic questions were asked.
 - **A fake progress screen and an anchored salary.** The "78%" processing counter is theatre, and the salary slider starts at $120,000. Apply Pilot should show real work (actually scoring jobs) and start salary empty.
 - **The email comes last.** That maximizes sunk cost, but anyone who leaves before screen 45 can't be emailed. The owner wants reminder emails, so Apply Pilot needs the email earlier.
 
+## AIApply after the account step (2026-11-30)
+
+The owner asked for the accounts to be created on his behalf. The main session ticked AIApply's terms box and signed up with Google, then stopped at the paywall without entering anything.
+
+1. **"Before 😔 / After 🤩."**
+   - Before: endless networking, overwhelming job boards, manual applications.
+   - After: automated applications, interviews faster.
+   - A live-looking feed: "In the past 24 hours: 5,392 people received interview invitations" and "493 people found jobs", each with half-masked email addresses.
+2. **The paywall comes straight after, with no dashboard first.**
+   - **Urgency:** a "Discount expires in 09:54" countdown, and "One Time Only: Get 30% Off Today".
+   - **A personalized mock preview:** "34 applications sent for you, running daily". It uses the person's own job titles at named companies (Shopify, Notion, Revolut), plus "Reply from a recruiter at Shopify". Nothing in it is real.
+   - **Plans:**
+     - 100 a month at $49, crossed out from $74;
+     - 250 a month at $99, crossed out from $149;
+     - 750 for $199 every 3 months, crossed out from $299. This one is pre-selected as "Best value".
+     - Each price is also shown per week ($12, $23, $16).
+   - **"Cancel anytime. No lock-in."** with Stripe shown.
+   - **A return figure worked out from the person's own answer:** "Based on your $[salary] salary floor, each day is worth $[salary ÷ 365]… you've already more than covered the cost."
+
+## Simplify, walked live (2026-11-30)
+
+The main session created the account with Google, and an agent walked the onboarding to the dashboard. It's 14 screens, with Next fixed at the bottom, a thin progress bar and no step count. A "Michael, Founder" avatar with a speech bubble adds reassurance on several screens.
+
+1. **Urgency.** "How soon are you looking to land your job?" ASAP · Within 3 months · Within 6 months · Passively browsing.
+2. **Where.** "What locations do you want to work in?" Chips by country, for example Remote in USA, NYC, SF Bay Area or Los Angeles.
+3. **Pitch.** "Find your dream job 5x faster", with "Trusted by 2M+ job seekers with 500k+ offers landed".
+4. **Résumé, early.** "Upload your resume to get matched with jobs!" Privacy line: the résumé is only used for matching and never shared with advertisers. There is an "I don't have a resume" link.
+5. **Analysis.** "Analyzing Your Skills…" with a percent counter and rotating feature pitches, about 10 seconds.
+6. **"Resume Analysis Complete! Just confirm a few final details."** No parsed fields are shown, so the person never sees what was read.
+7. **Experience** (pick up to 2): Internship · Entry Level & New Grad · Junior (1-2) · Mid-level (3-4) · Senior (5-8) · Expert & Leadership (9+).
+8. **Role.** "What kind of role are you interested in?" Search plus popular chips. **Only one role family is allowed**, and common titles such as "Solutions Engineer" returned no results.
+9. **Salary.** A minimum salary slider, pre-set to $100k.
+10. **The value moment:** "We Found… [N] jobs paying over $[salary] that match your requirements", echoing back the person's locations, salary, remote preference and role.
+11. **Source.** "How did you hear about Simplify?"
+12. **A recruiter testimonial.**
+13. **A plan.** "Welcome [first name]. Land a job by [a date 30 days out]", a goal date it made up. It also shows an open-role count that disagreed with screen 10, and claims "30 mins per week" against "10-15 hrs".
+14. **A skippable upsell.** "Let AI apply to jobs for you with Autopilot", with Skip for now.
+15. **Then the dashboard:** Matches · Jobs · Autopilot · Tracker · Documents.
+
+**Not asked at all:**
+- work authorization or visa;
+- demographics;
+- employment status;
+- phone;
+- marketing opt-ins.
+
+No paywall appeared during onboarding.
+
+## Jobright (an existing account)
+
+The owner already had a Jobright account signed in to Chrome. Its new-user onboarding couldn't be seen without signing him out, which was not done. Its signed-in home shows three things:
+- **A big match ring on every job,** for example "90% STRONG MATCH".
+- **A completion checklist tied to a prize:** "Complete to Win 1v1 Private Coaching", at 50%, with two steps: Customize Your Resume, then Enable Autofill Extension.
+- **An upsell pop-up when you arrive:** "Your Exclusive Offer. Not hearing back? Let's talk to a Recruiter." It shows "🔥Match Found", then "You've been matched with a senior recruiter from top firms", with Google, Indeed, Meta, Microsoft and Amazon logos, and a "Meet My Coach" button.
+
+## JobCopilot, walked live (2026-11-30)
+
+The main session created the account with Google (country, then terms). An agent then walked "Setup your first copilot". It stopped at the last step without pressing "Save Configuration", which would have started automatic searching and filling. No price or paywall appeared during setup.
+
+1. **Step 1 of 4: where and what.**
+   - Remote and on-site/hybrid toggles. Remote defaults to "Worldwide".
+   - Job type chips.
+   - Up to 5 job titles. The titles can also come from "Favorite Jobs" or "Applied Jobs".
+2. **Step 2: optional filters.**
+   - A Job Match toggle: "only apply to jobs where you meet more than half of the key requirements", with a High / Higher / Highest slider.
+   - Seniority, time zones, then advanced filters (industry, language, radius, keywords, companies to exclude).
+3. **Step 3: "Doing great so far! Now let's complete screening questions."**
+   - A résumé upload, which grades the résumé (Length, Content, ATS-friendly) and prefills phone, city, state, title, LinkedIn and an AI-written summary. **The summary overran its own 500-character limit.**
+   - Then one long form of about 25 fields:
+     - phone, location, notice period;
+     - countries authorized to work in, sponsorship, nationality;
+     - current and expected salary, an experience summary.
+   - A collapsible "Additional Screening Questions" section: travel, relocation, languages, date of birth, GPA, over 18, gender, disability, military, race/ethnicity, driving licence, security clearance. Only some of these have "Prefer not to say".
+   - The required postcode and nationality errors appear only after Next, one at a time.
+4. **Step 4: "Final Step!"**
+   - Choose "Auto-Save & Manual Review" (it fills forms but you submit; **"Recommended for new users"**, the default) or "Full Auto-Apply".
+   - Three reassurance ticks: it searches every 4 hours, AI answers the screening questions, and it never re-applies.
+
+It asks no job-search-status or employment-status question, and shows no job counts or previews.
+
 ## The patterns that matter for Apply Pilot
 
 1. **Start with what the person wants, not paperwork.**
@@ -110,6 +192,7 @@ This order uses the public research and the AIApply walk-through. It has about 2
 5. "What roles do you want?" Chips, suggested from screen 3 and from the résumé later.
 6. "Where do you want to work?" Remote · Hybrid · On-site, then where.
 7. "What salary are you aiming for?" Starts empty, with no anchor. "Employers only see it if their form asks, and you check every form before Submit."
+   - Then the value moment, borrowed from Simplify but with a real number: "We found [N] jobs that match." It repeats their roles, places and salary back to them. The count comes from Apply Pilot's own job list.
 
 **4. Your background** (Apply Pilot does the work)
 8. "Got a résumé?" I have one · I don't, help me build it
@@ -118,7 +201,9 @@ This order uses the public research and the AIApply walk-through. It has about 2
 11. Years of experience and level, prefilled from the résumé, confirm with one tap.
 12. "Anything you're proud of that isn't on your résumé?" Optional, in your own words.
 
-**5. Questions employers ask** (an intro screen: "Answer once and Apply Pilot fills them in. They go only into employer forms, never to our AI.")
+**5. Questions employers ask**
+- An intro screen says: "Answer once and Apply Pilot fills them in. They go only into employer forms, never to our AI."
+- It offers **Answer now (about 2 minutes)** or **Later**. Simplify asks none of these at sign-up, and JobCopilot tucks them in an optional section. Letting people defer them protects completion, and Fill asks again the first time a form needs one.
 13. Work authorization: country, then status, using AIApply's detailed list. "So we only show roles you can actually take."
 14. Sponsorship: "We'll hide jobs that say they don't sponsor."
 15. Would you relocate? When can you start?
@@ -128,10 +213,16 @@ This order uses the public research and the AIApply walk-through. It has about 2
 17. Optional: "What slows your applications down?" Forms take forever · Too many to track · Not hearing back · Not sure what fits
    - Then one honest line: "That's what Apply Pilot is for: answer once, and every form after this is filled for you. You still press Submit."
 18. Add Apply Pilot to Chrome (Skip is fine).
-19. "Finding your matches…" This does real work: it scores jobs for this profile and shows progress as each one finishes.
+19. "Finding your matches…" This does real work: it scores jobs for this profile and shows progress as each one finishes. Then an honest plan based on their search status, for example "About 10 strong matches a week. We'll email you when new ones arrive." There's no invented deadline.
 20. Your recommended jobs, with a "Profile ready" meter.
 
 **Rules from the audit**
+- Show what was read from the résumé, and check it. Simplify shows nothing, and JobCopilot's own summary broke its own limit.
+- Allow several role families. Simplify allows one and missed common titles.
+- Add a few short notes in the founder's voice on key screens. Simplify's "Michael, Founder" bubbles make it feel cared for.
+- Default to the safe mode, and say so. JobCopilot labels "fill, you review and submit" as "Recommended for new users". That is Apply Pilot's only mode.
+- Never block on a field the person can't easily answer (postcode, nationality). Every sign-up field is skippable except the email.
+- When billing comes, make the first offer a skippable upsell after the person has seen their matches, as Simplify does. Never use a countdown, crossed-out prices that were never charged, or a made-up preview, as AIApply does.
 - No statistic that isn't ours and sourced.
 - No fake progress screen.
 - No pre-set salary.
@@ -140,14 +231,15 @@ This order uses the public research and the AIApply walk-through. It has about 2
 
 ## Gaps still open
 
-- **AIApply:** everything after the account step, including the plan or paywall screens and what happens with the résumé.
-- **Simplify, Jobright and JobCopilot:** all three need an account first. Accepting a site's terms and creating the account is the owner's act. Once the owner has signed in to each with Google, an agent can walk the rest of their onboarding the same way.
-- **Résumé parsing:** what each site prefills from an uploaded résumé. This needs the owner to allow the walk-through to read the résumé file.
+- **Jobright's new-user onboarding.** The owner already had an account, and signing him out was out of bounds. A second Google account would be needed.
+- **JobCopilot's plan and price screens** appear only after "Save Configuration", which starts automation, so they weren't seen.
+- **AIApply's dashboard** sits behind its paywall.
 
 ## Sources
 
 Most are undated, retrieved 2026-11-30.
 
+- Live walk-throughs, 2026-11-30, in the owner's Chrome with his permission: aiapply.co, simplify.jobs, app.jobcopilot.com, and jobright.ai (signed-in home only).
 - Simplify:
   - https://help.simplify.jobs/articles/0738509-signing-up-for-simplify
   - https://help.simplify.jobs/articles/2415391-using-copilot-to-autofill-applications
