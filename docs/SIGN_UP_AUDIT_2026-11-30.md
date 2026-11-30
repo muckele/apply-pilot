@@ -24,6 +24,52 @@ Nobody created an account or submitted a form. Public sources rarely show screen
 | **Indeed** | Email or Google → job seeker → phone check. Preferences are an optional profile page: titles, schedule, job type, minimum pay, area, remote, commute, relocation, start date. | Optional, at apply time | Not documented | — | — | Medium |
 | **Wellfound** | Profile pages: role, location, résumé, then preferences (search status, US work authorization and sponsorship, job type, location, remote, salary, company size), then culture (what matters most, markets to avoid) | Upload | Work authorization and sponsorship as preferences | — | — | Medium on fields, low on order |
 
+## AIApply, walked live (2026-11-30)
+
+An agent walked AIApply's sign-up in the owner's Chrome, with the owner's permission, up to the account step. It stopped at the required "Agree to our Terms of Service and Privacy Policy" box: accepting terms is the owner's act. The résumé upload was skipped, and nothing after the account step (plan or paywall) was seen.
+
+**The shape**
+- About 45 screens, all before any account. That's about 26 questions and about 14 persuasion screens.
+- The homepage's "Start now" goes straight to the first question.
+- The answers persist in the browser: reopening the form resumes where you left off.
+- The progress bar is labelled by section (Your goals · AI experience · Job preferences · Your background · How we help), with ticks as each fills. There's no "step X of Y".
+- Single-choice screens move on when tapped, with no Next button. Multi-select and slider screens have Continue. Every screen has Back.
+
+**The order**
+
+| # | Screen | Wording and options |
+|---|---|---|
+| 1 | Work status | "What's your current work status?" I'm unemployed · I'm employed · I'm self-employed / freelancing · I'm a student / looking for my first job |
+| 2 | Search stage | "How are you approaching your job search right now?" Actively searching · Open to opportunities · Just exploring |
+| 3 | Search length | "How long have you been job hunting?" Just started (<1 month) · 1-3 months · 3-6 months · 6+ months · I'm not actively looking right now |
+| 4–5 | Two stat screens | "65% of our members find a job within the 1st month" (with a chart), then "We've solved the job search puzzle" |
+| 6 | Résumé fork | "Got a CV handy?" I have a CV · I don't have a CV |
+| 7 | Upload | "Upload your resume to get great matches. We'll auto-fill your answers." Uploading counts as agreeing to the terms. There is an optional newsletter box. "Skip for now" is offered. |
+| 8 | Goals | "What are you looking for?" Urgent income for my basic needs · First full-time job for career start · Extra source of income · Better work-life balance · Secure, long-term job in my field · To move up in my career · Career switch to something new |
+| 9 | Echo | "Thanks for sharing your goals! Now, answer a few quick questions and our AI will pick perfect jobs for you." |
+| 10 | AI experience | "Have you ever tried smart tools like AI to help your job search?" Yes · Not sure · No, then a benefits screen |
+| 11–16 | Job preferences | Work type (full-time, part-time, contract, internship). Minimum salary slider, **pre-set to $120,000**. Remote, hybrid or in-office. Remote perk (shown only if remote). Remote region. On-site city. |
+| 17 | Work authorization | Country, then a detailed list: US Citizen · Green Card · H-1B · H-4 EAD · OPT · TN · O-1 · L-1 · DACA · EAD · E-3 · Authorized, no sponsorship needed · Not yet authorized. "This helps us match you to roles you can actually take, and keeps your applications accurate." |
+| 18–24 | Background | Job titles (typed tags) · education · years of experience · professional level · "Are you open to lower-level roles?" · last job change · search strategies tried |
+| 25–43 | Pain and relief | Four "Do you relate to the following statement?" Yes/No screens, for example: "Every job I like on LinkedIn already has 200+ applications." Each is followed by a fear-then-relief stat screen ("Not-so-good news" → "Good news for you"). Schedule, team size, company size, benefits, daily time for applying, and "What stops you from applying to more jobs?" are mixed in. |
+| 44 | Processing | "Matching you with jobs based on your profile": a counter that stops at 78% with a five-item checklist, then moves on by itself after about 8 seconds |
+| 45 | Account | "Where should employers reach you? Drop your email so we can send your tailored results…" Continue with Google or email, an optional newsletter box, a required terms box, and "Your info stays private and secure… no spam, ever." |
+
+No demographic questions were asked.
+
+**What works, and what we shouldn't copy**
+- **Worth copying:**
+  - The first questions are about the person, one tap each, starting with work status and search stage.
+  - A one-tap résumé fork.
+  - A goals question with human options (first job, career switch, move up).
+  - A "why we ask" line on work authorization.
+  - Tap-to-advance screens and section labels on the progress bar.
+  - An echo after the goals answer.
+- **Too long and repetitive.** Forty-five screens, with the same "puzzle" screen twice, and remote versus on-site asked several ways.
+- **Unsourced statistics**, such as "80% of listings aren't really active" and "65% find a job within the 1st month". Apply Pilot's rule is honest claims only (Bible non-negotiable 9).
+- **A fake progress screen and an anchored salary.** The "78%" processing counter is theatre, and the salary slider starts at $120,000. Apply Pilot should show real work (actually scoring jobs) and start salary empty.
+- **The email comes last.** That maximizes sunk cost, but anyone who leaves before screen 45 can't be emailed. The owner wants reminder emails, so Apply Pilot needs the email earlier.
+
 ## The patterns that matter for Apply Pilot
 
 1. **Start with what the person wants, not paperwork.**
@@ -47,56 +93,56 @@ Nobody created an account or submitted a form. Public sources rarely show screen
 
 ## Recommended order for Apply Pilot's sign-up
 
-There are four short chapters, plus the payoff. The progress bar names the chapters, so seventeen screens feel like four steps.
+This order uses the public research and the AIApply walk-through. It has about 20 screens plus optional branches, takes about five minutes, and every claim on it is true. The progress bar names the chapters, single-choice screens move on when tapped, and every screen has Back.
 
-**1. What you want** (taps only; the first yes is easy)
-1. What role do you want next? Chips with suggestions; pick several.
-2. What matters most in your next job? Pick your top 3: pay, growth, remote, mission, stability, team, learning.
-3. Where do you want to work? Remote, hybrid or on-site, and where.
+**1. Where you are** (one tap each)
+1. "What's your work status right now?" Employed · Not working · Self-employed / freelancing · Student / looking for my first job
+2. "Where are you in your job search?" Actively looking · Open to the right role · Just exploring
+3. "What are you looking for in your next move?" (pick up to 3) First full-time job · Move up · Switch careers · Better work-life balance · Higher pay · Stability · Remote work
+   - Then an echo: "Got it. We'll look for roles that move you up."
 
-**2. Your background** (Apply Pilot does the work)
-4. Upload your résumé. "We'll fill in the rest." You can skip it and type instead.
-5. Is this you? Name, email and phone, prefilled from the résumé and the Google sign-in.
-6. Your links: LinkedIn, GitHub and website, prefilled.
-7. Where do you live? Prefilled.
-8. Anything you're proud of that isn't on your résumé? Optional, in your own words.
+**2. Save your progress** (the email, early but earned)
+4. "Save your answers and see your matches." Continue with Google.
+   - Placing it here, after three easy taps, gives Apply Pilot the email for up to three reminder emails.
+   - A required terms box goes here (the user ticks it). Any newsletter box is optional and unticked.
 
-**3. The details**
-9. When can you start?
-10. What salary are you aiming for? "Used to find jobs that pay enough. Employers only see it if their form asks, and you check every form before you submit."
-11. Anything you won't consider? Industries, company types or roles to avoid. Optional.
+**3. What you want**
+5. "What roles do you want?" Chips, suggested from screen 3 and from the résumé later.
+6. "Where do you want to work?" Remote · Hybrid · On-site, then where.
+7. "What salary are you aiming for?" Starts empty, with no anchor. "Employers only see it if their form asks, and you check every form before Submit."
 
-**4. Questions employers ask** (an intro screen explains why)
-- The intro says: "Most applications ask these. Answer once and Apply Pilot fills them in for you. They go only into employer forms, never to our AI."
-12. Are you authorized to work where you're applying?
-13. Will you now or later need visa sponsorship? "We'll hide jobs that say they don't sponsor."
-14. Would you relocate?
-15. The voluntary questions: gender, race or ethnicity, veteran status, disability.
-   - One screen each, with "Prefer not to say", and one Skip for all of them.
-   - "Never used to match or recommend jobs."
+**4. Your background** (Apply Pilot does the work)
+8. "Got a résumé?" I have one · I don't, help me build it
+9. Upload ("We'll fill in the rest"), **or** the build-it branch: most recent job, what you did there in your own words, earlier jobs, education, skills.
+10. "Is this you?" Name, email, phone, links and where you live, prefilled.
+11. Years of experience and level, prefilled from the résumé, confirm with one tap.
+12. "Anything you're proud of that isn't on your résumé?" Optional, in your own words.
 
-**5. The payoff**
-16. Add Apply Pilot to Chrome, "so Apply can fill forms for you". Skip is fine.
-17. Your recommended jobs.
+**5. Questions employers ask** (an intro screen: "Answer once and Apply Pilot fills them in. They go only into employer forms, never to our AI.")
+13. Work authorization: country, then status, using AIApply's detailed list. "So we only show roles you can actually take."
+14. Sponsorship: "We'll hide jobs that say they don't sponsor."
+15. Would you relocate? When can you start?
+16. The voluntary demographic questions: one screen each, with "Prefer not to say", and one Skip for all. "Never used to match or recommend jobs."
 
-Small touches:
-- After the role answer, echo it back: "Product support roles. We'll look for those."
-- Show a "Profile ready" meter on the last screen.
-- Never show a price during sign-up. When billing comes (D037), the first payment ask comes after the person has seen their matches.
+**6. The payoff**
+17. Optional: "What slows your applications down?" Forms take forever · Too many to track · Not hearing back · Not sure what fits
+   - Then one honest line: "That's what Apply Pilot is for: answer once, and every form after this is filled for you. You still press Submit."
+18. Add Apply Pilot to Chrome (Skip is fine).
+19. "Finding your matches…" This does real work: it scores jobs for this profile and shows progress as each one finishes.
+20. Your recommended jobs, with a "Profile ready" meter.
 
-## Gaps only a real sign-up can close
+**Rules from the audit**
+- No statistic that isn't ours and sourced.
+- No fake progress screen.
+- No pre-set salary.
+- At most two encouragement screens, and each one is true.
+- Every saved answer can be changed later in Settings.
 
-- Exact wording, input types and which screens can be skipped, for every tool.
-- Progress bars, step counts and "takes N minutes" claims.
-- When Simplify and Jobright ask work authorization, sponsorship and demographic questions, and how they explain why.
-- Whether AIApply asks preference questions before its paywall.
+## Gaps still open
 
-The most useful accounts to walk, in order:
-1. **Simplify**, the closest model.
-2. **Jobright.**
-3. **AIApply,** up to its paywall only.
-
-Each needs a screenshot of every screen. This is the owner's call: it uses the owner's own email, and some sites' terms limit using an account to build a competing product.
+- **AIApply:** everything after the account step, including the plan or paywall screens and what happens with the résumé.
+- **Simplify, Jobright and JobCopilot:** all three need an account first. Accepting a site's terms and creating the account is the owner's act. Once the owner has signed in to each with Google, an agent can walk the rest of their onboarding the same way.
+- **Résumé parsing:** what each site prefills from an uploaded résumé. This needs the owner to allow the walk-through to read the résumé file.
 
 ## Sources
 
