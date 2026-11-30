@@ -58,7 +58,7 @@ The owner added these to the MVP goals on 2026-11-04 and said they may not be to
 
 | # | Goal | Done when | Recommended placement |
 |---|---|---|---|
-| G-1 | **Guided sign-up.** Simple questions, one per screen, that build the career profile the recommendations use | A new user answers one question per screen, with Back, Next, Skip on optional questions and a progress bar, and can leave and resume where they stopped. The answers fill the existing profile and job-preference fields that discovery and job match read, and the dashboard checklist's profile and preferences steps tick from them. | WP2.6, first in M2 |
+| G-1 | **Guided sign-up.** Simple questions, one per screen, that build the career profile the recommendations use | A new user answers one question per screen, with Back, Next, Skip on optional questions and a progress bar, and can leave and resume where they stopped. The answers fill the existing profile and job-preference fields that discovery and job match read, and the dashboard checklist's profile and preferences steps tick from them. | Moved into M1 as Quick Apply QA-0 (D039, 2026-11-30) |
 | G-2 | **Recommendations first.** Apply Pilot recommends jobs; the user chooses and applies. "AI apply" (Apply Pilot applying on the user's behalf from match scores and their goals) is a later option | After sign-up the user lands on a ranked feed of recommended jobs, each with its match reasons and gaps. Nothing reaches an employer unless the user presses Submit. | Already the MVP (P-2, P-4). AI apply after MVP, and only if D027 is amended |
 | G-3 | **Monthly application allowance per plan** | Each plan allows a set number of applications a month. The user sees how many are used and when the count resets. At the limit, new ones are refused with a clear message, but the tracker, Apply Kits already prepared, and recording an application already made keep working. Tests cover the limit, the reset and owner isolation. | WP2.7, M2 |
 | G-4 | **7-day free trial, card up front, auto-renewal** | Before the card is asked for, sign-up shows the price after the trial, the date of the first charge, how often it renews and how to cancel, with a separate unticked box to agree to automatic renewal. The card is typed only into the payment processor's hosted page. A confirmation with the same terms and a cancel link follows, and a reminder goes out before the trial converts. Cancelling during the trial means no charge. Tested end to end in test mode. | WP2.4: test mode in M2, live in M3 |
@@ -427,35 +427,38 @@ Whenever a goal is added, Claude places it here, gives it a start trigger and re
    - #99 stops asking the owner to confirm facts they already gave.
    - #100 sends dead Ashby links to the company's own site.
    - *Why here:* they finish the get-ready half's fewer-touchpoints work (D037).
-4. **Quick Apply QA-1 to QA-3, in parallel** (D039, spec §7):
+4. **Quick Apply QA-0: the sign-up, one question per screen** (G-1, D039, spec §3).
+   - It covers the résumé, contact details, location, roles, work style, salary, start date, goals, work authorization, sponsorship and the voluntary demographic questions.
+   - The owner goes through it first, prefilled from their existing profile.
+   - *Why here:* the owner moved it up on 2026-11-30, and every later Quick Apply slice reads its answers.
+5. **Quick Apply QA-1 to QA-3, in parallel** (D039, spec §7):
    - more answers (name and link labels, location, the usual questions, radio buttons and boxes);
    - attached résumé and cover letter;
    - AI-written answers under the truth checks.
-   - The saved sensitive answers wait for spec decision 1.
+   - Fill uses the sign-up's saved answers, including the sensitive ones, exactly as given (spec decision 1, approved).
    - *Why here:* Fill covers 2 of 12 fields, so coverage is the biggest gap. These slices also work with today's companion, so the owner's next runs benefit straight away.
-5. **QA-4: the Chrome extension.**
-   - It starts alongside item 4, because it reuses the in-page reader and writer.
+6. **QA-4: the Chrome extension.**
+   - It starts alongside item 5, because it reuses the in-page reader and writer.
    - The owner installs it unpacked for the self-beta.
    - *Why:* it removes the terminal, the sign-in code and the separate window.
-6. **QA-5: fewer gates for extension runs,** after spec decision 2.
+7. **QA-5: fewer gates for extension runs,** after spec decision 2.
    - No re-approving confirmed details, no Fill switch, no "runs once" box and no Unlock.
-7. **QA-6: live trials on Greenhouse, Lever and Ashby through the extension, then the owner's real search to 20 applications** (Definition of done items 2 and 3).
+8. **QA-6: live trials on Greenhouse, Lever and Ashby through the extension, then the owner's real search to 20 applications** (Definition of done items 2 and 3).
    - Each run's friction is fixed before the next.
    - Insights (WP1.9) gives weekly numbers.
-8. **Open drafts #85 and #87:**
+9. **Open drafts #85 and #87:**
    - #85 changes the match prompt, so measure its cost on a real job first.
    - #87 improves what a followed board brings in.
 
 **M1 exit:** Definition of done items 2–5 are met for the owner, then M2 starts.
 
 **M2, in order:**
-1. Guided sign-up (G-1 / WP2.6). It ends with "Add to Chrome" (D039).
-2. The extension's Chrome Web Store listing (D039, spec decision 4).
-3. Email sign-in and invites (WP2.1).
-4. Rate limits (WP2.2).
-5. Legal pages (WP2.3).
-6. The feedback loop (WP2.5).
-7. Last, the billing slice (G-3 to G-5 as amended by D037, WP2.4 and WP2.7).
+1. The extension's Chrome Web Store listing (D039, spec decision 4). Guided sign-up (G-1) moved into M1 as QA-0.
+2. Email sign-in and invites (WP2.1).
+3. Rate limits (WP2.2).
+4. Legal pages (WP2.3).
+5. The feedback loop (WP2.5).
+6. Last, the billing slice (G-3 to G-5 as amended by D037, WP2.4 and WP2.7).
 
 **Billing start triggers:**
 - **Design** (tiers, prices, credit rollover, free tier, processor) starts once the owner has done 10 genuine applications end to end with G-6 and G-7 live.
@@ -509,7 +512,7 @@ The goals are G-1 to G-5 in §2. This is their recommended order, the conflicts 
 
 **Recommended order and why:**
 
-1. **Guided sign-up (G-1) first, at the start of M2.** It needs no money, no third-party account and no legal review, and it feeds the recommendations that are the product's core value. The profile already has most of the fields it would ask about: target roles, locations, remote preference, salary range, industries, deal-breakers, career goals, skills to emphasize or not exaggerate, and availability. So it should need little or no schema change. It matters most when new users arrive in the invited beta (Definition of done item 1). The owner already has a profile, so it does not go ahead of M1. It can start once the onboarding checklist (#37) has landed.
+1. **Guided sign-up (G-1) first, at the start of M2.** *Superseded on 2026-11-30: the owner moved it into M1 as Quick Apply QA-0 (D039).* It needs no money, no third-party account and no legal review, and it feeds the recommendations that are the product's core value. The profile already has most of the fields it would ask about: target roles, locations, remote preference, salary range, industries, deal-breakers, career goals, skills to emphasize or not exaggerate, and availability. So it should need little or no schema change. It matters most when new users arrive in the invited beta (Definition of done item 1). The owner already has a profile, so it does not go ahead of M1. It can start once the onboarding checklist (#37) has landed.
 2. **Recommendations first (G-2) is already the plan.** There is nothing new to build beyond G-1's better profile. "Recommendations" here means recommended jobs (P-2 and job match). Suggesting new target roles from the sign-up answers would be a small add-on on the same profile, if the owner wants it. AI apply stays after MVP (see below).
 3. **Allowance, trial and cancellation (G-3 to G-5) together, as the M2 billing slice.** They are one flow: a plan sets the allowance, the trial starts the plan, and cancellation ends it. Build them in Stripe test mode with WP2.4, with cancellation in the same PR as the trial. Take live charges only in M3, after a lawyer has reviewed the sign-up wording, the reminder and the cancellation flow. None of this displaces M1: nobody pays during the owner's self-beta, and billing surprises are the category's most common complaint (§5), so getting this right matters more than getting it early.
 
@@ -587,7 +590,7 @@ These carry over from `AGENTS.md`, `PRODUCT_ROADMAP.md` §5 and the decision log
 | D032 | **Stay on Gemini 3.8 Flash through its 2027-01-01 price increase.** Google's Standard price doubles that day ($0.75/$3.75 to $1.50/$7.50 per million input/output tokens); the registry records both prices. After the increase, the owner revisits the model and whether to stay on Gemini or move to another AI platform. Until then, no model or provider switch. The compiled per-request maximum rises from 10¢ to 15¢ so every feature still fits at the new price; the other caps are unchanged. | Owner-approved 2026-11-04 |
 | D037 | **Fewer touchpoints, and plans sold as credits later.** Step 2 is one button: the truth attestation, save and re-score. One large result window after every score: an A offers documents, a B offers documents or better-fit jobs, a C or D goes back to Jobs. A first-score A skips step 2. No prices in the product: the hard monthly cap stays hidden, and Gemini data sharing is told once. "Did you apply?" records Applied in one click. A paid score with one unsupported keyword is repaired and kept with the score unchanged (no confidence cap). Later, flat-fee subscription tiers where one credit is a résumé and cover letter for one job, used on the user's yes; re-scores never use a credit; running out sends the user to upgrade. Plans only after the product fully works for the owner. Amends D036 items 2, 3 and 5. See `APPLY_PILOT_DECISIONS.md`. | Owner-approved 2026-11-13 |
 | D038 | **Claude keeps the MVP order and timing.** When the owner adds a goal or feature, Claude places it, sets when it starts and reorders §7's "Current order to MVP" to reach the Definition of done fastest, recording each change in §12 through a draft PR. The owner still merges (D030). New scope, pricing, spending, schema changes, live employer steps and the non-negotiables stay owner decisions. | Owner-granted 2026-11-13 |
-| D039 | **Quick Apply: AI-written answers, the user's Submit, and a Chrome extension.** Apply Pilot drafts every answer from the user's own background, under the truth checks. The user presses Submit (D027 unchanged). A Chrome extension in the user's own browser is the main way Fill reaches a form. The copy-and-paste Apply page stays for anyone without it, so D016 holds. The hosted workspace waits for evidence. Details are confirmed once, not per form. Five follow-on choices are open in the spec's §8. See `docs/superpowers/specs/2026-11-30-quick-apply-design.md`. | Owner-approved 2026-11-30 |
+| D039 | **Quick Apply: AI-written answers, the user's Submit, and a Chrome extension.** Apply Pilot drafts every answer from the user's own background, under the truth checks. The user presses Submit (D027 unchanged). A Chrome extension in the user's own browser is the main way Fill reaches a form. The copy-and-paste Apply page stays for anyone without it, so D016 holds. The hosted workspace waits for evidence. Details are confirmed once, in a sign-up that asks one question per screen (G-1, moved into M1 as QA-0). Sign-up also asks work authorization, sponsorship and the voluntary demographic questions, and Fill types those answers exactly as given; they never go to AI. Four follow-on choices are open in the spec's §8. See `docs/superpowers/specs/2026-11-30-quick-apply-design.md`. | Owner-approved 2026-11-30 |
 
 Open, not yet needed: plan tiers, price, payment processor, credit rollover and whether a free tier stays (design starts after the owner's first 10 end-to-end applications with G-6 and G-7 live; see §7, "Current order to MVP"). What counts as one credit is decided (D037); whether AI apply ever enters MVP scope (needs a D027 amendment); paid job-data sources (after M1 evidence); invited-beta size and who.
 
@@ -607,7 +610,8 @@ Primary: **interviews per applicant-hour.** Supporting: minutes of active effort
     - folded Phase B into QA-1 and QA-2;
     - placed QA-1 to QA-6;
     - added the stuck-page fix and drafts #99 and #100;
-    - added "Add to Chrome" and the Web Store listing to M2.
+    - moved the guided sign-up (G-1) into M1 as QA-0, at the owner's request, with work authorization, sponsorship and the voluntary demographic questions asked once (spec decision 1, approved);
+    - added the Web Store listing to M2.
 - 2026-11-13 — v1.6.
   - Brought in v1.5 (D035, PR #69) and D036 (PR #78), which had never reached `main`.
   - Recorded #73–#86 and the first Ashby trial.

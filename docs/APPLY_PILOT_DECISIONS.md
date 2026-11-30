@@ -237,9 +237,10 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
    - The Apply page's copy-and-paste answers stay for anyone without it, so D016's rule that no extension is required for core value still holds.
    - The hosted managed workspace (old P2) waits for evidence that installing the extension loses users.
    - The local companion stays as a test rig. It is not a user surface.
-3. **Details are entered once.** Contact details, location and the usual application answers are confirmed once, not on every form.
+3. **Details are entered once, in a sign-up that asks one question per screen** (the owner, later on 2026-11-30).
+   - The sign-up is the guided sign-up goal (G-1), moved from M2 into M1 as QA-0. It builds the profile that the résumé, tailoring, form answers and recommendations use.
+   - It asks work authorization, sponsorship and the voluntary demographic questions once. Fill then uses those answers exactly as given. They are never written by AI, never sent to AI, and never used for matching. This amends D035 D-L, and was spec §8 decision 1.
 4. **Still open** (spec §8, with recommendations):
-   - saved sensitive answers (amends D-L);
    - filling straight after Apply, with the check on the filled form (amends D034 item 4 and D-H for extension runs);
    - written answers within the job's credit;
    - the Chrome Web Store account;

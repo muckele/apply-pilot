@@ -30,17 +30,51 @@ The owner: "If users have to go through this convoluted process, then they're no
      - It is laggy to use.
      - Employers see the application coming from a data-centre address, which brings more CAPTCHAs and bot flags.
 3. **Details are entered once, at sign-up,** not for each application.
+4. **Sign-up asks one question at a time** (the owner, later on 2026-11-30). Each answer fills the profile, and the questions cover what Apply Pilot needs to:
+   - build the master résumé;
+   - tailor each résumé;
+   - answer application forms;
+   - recommend the right jobs.
+
+   This is the guided sign-up goal (G-1), moved into Quick Apply. Indeed, LinkedIn and AIApply all sign people up this way. Work authorization, sponsorship and the voluntary demographic questions are asked here too, so nothing has to be worked out later.
 
 ## 3. What the user does
 
-**Once:**
-1. Upload a résumé. Confirm the details Apply Pilot read from it: name, email, phone, links and location.
-2. Answer the usual application questions once, in your own words or choices:
-   - work authorization and sponsorship;
-   - start date or notice period;
-   - salary expectation and relocation;
-   - optionally, the voluntary demographic questions. Each one can be "Prefer not to say" or left blank.
-3. Press **Add to Chrome**, then Chrome's **Add extension**.
+**Once: the sign-up, one question per screen.**
+
+Rules for the whole sign-up:
+- Every screen has Back, and Skip where the question is optional, plus a progress bar.
+- Each answer is saved as soon as it's given. Someone who leaves picks up where they stopped.
+- Every answer can be changed later in Settings.
+- The résumé comes first, so most screens open already filled in. The person only confirms or corrects, and it should take about five minutes.
+
+| # | Screen | Prefilled from the résumé | Saved to |
+|---|---|---|---|
+| 1 | Upload your résumé (or paste it) | — | Master résumé |
+| 2 | Is this you? Name, email, phone | Yes | Your application details |
+| 3 | Your links: LinkedIn, GitHub, website | Yes | Your application details |
+| 4 | Where do you live? City, state, country | Yes | Your application details |
+| 5 | What roles are you looking for? | Suggested from the résumé | Profile: preferred roles, and the job searches |
+| 6 | Where do you want to work? Remote, hybrid or on-site, and where | Suggested | Profile: remote preference and locations |
+| 7 | What salary are you aiming for? | — | Profile: salary range |
+| 8 | When can you start? | — | Profile: availability |
+| 9 | What do you want in your next role? (optional) | — | Profile: career goals |
+| 10 | Anything you won't consider? (optional) | — | Profile: deal-breakers |
+| 11 | Anything you're proud of that isn't on your résumé? (optional, in your own words) | — | Your experience lines, used in tailoring |
+| 12 | Are you authorized to work in the country you're applying in? | — | Your own saved answer |
+| 13 | Will you now or later need visa sponsorship? | — | Your own saved answer |
+| 14 | Would you relocate? | — | Your own saved answer |
+| 15 | Voluntary questions employers ask: gender, race or ethnicity, veteran status, disability. One screen each, with "Prefer not to say", and one Skip for all of them. | — | Your own saved answers |
+| 16 | Add Apply Pilot to Chrome (Skip is fine) | — | — |
+| 17 | Your recommended jobs | — | — |
+
+How the sensitive answers (screens 12 to 15) are handled:
+- They are typed into employer forms exactly as given.
+- They are never sent to AI and never guessed.
+- The demographic answers are never used for matching or recommendations. Screen 15 says so.
+- Work authorization and sponsorship may hide jobs that say they don't sponsor. That is a plain rule, not AI.
+
+The profile already has fields for screens 5 to 10. Screens 2 to 4 and 12 to 15 are saved answers in the Answer Vault, as D034 already does for contact details. So little or no schema change is expected. Any schema change still comes to the owner first.
 
 **For each job:**
 1. On the job's Apply page, once the documents are ready, press **Apply**.
@@ -140,20 +174,21 @@ Each slice is one PR, or a small stack. Each is test-first and built on syntheti
 | Slice | What | Notes |
 |---|---|---|
 | Now | Fix the stuck control page after a refused Fill (`fillMayHaveDispatched` is never reset) | The owner uses the companion until QA-4. The agreed "grey out Fill while the switch is off" fix is dropped, because QA-5 removes the switch. |
-| QA-1 | **More answers.** "Name"; combined link labels; location, city, state and country in Your application details; the usual questions saved once (after decision 1); radio buttons and boxes | Server and classifier. Usable with today's companion. |
+| QA-0 | **The sign-up, one question per screen** (§3). The owner's existing profile is prefilled, and the owner goes through it first. | Moves G-1 from M2. Every later slice reads its answers. |
+| QA-1 | **More answers.** "Name"; combined link labels; Fill uses the sign-up's saved answers (location, work authorization, sponsorship, start date, relocation, salary, demographics); radio buttons and boxes | Server and classifier. Usable with today's companion. |
 | QA-2 | **Attach files.** The approved résumé and cover letter (D-J) | In-page writer. Replaces Phase B. |
 | QA-3 | **Written answers.** Gemini drafts under the truth checks | Server and AI. |
 | QA-4 | **The extension.** Content-script reader and writer, token sign-in, side panel, the Apply button | The owner installs it unpacked for the self-beta. |
 | QA-5 | **Fewer gates.** Remove, for extension runs: re-approving confirmed details, the Fill switch, "runs once" and Unlock | After decision 2. |
 | QA-6 | **Live trials** with the owner on Greenhouse, Lever and Ashby, then the owner's real search to 20 applications | Each run's friction is fixed before the next. |
 
-QA-1, QA-2 and QA-3 touch different files and can run in parallel. QA-4 can start alongside them, because it reuses the reader and writer rather than changing them.
+QA-0 comes first, because the other slices read its answers. QA-1, QA-2 and QA-3 touch different files and can run in parallel. QA-4 can start alongside them, because it reuses the reader and writer rather than changing them.
 
 ## 8. Decisions for the owner
 
 Recommended answers are in bold.
 
-1. **Saved answers to sensitive questions.** Should Fill use your saved answers to work authorization, sponsorship and the optional demographic questions, exactly as you saved them and never written by AI? **Yes.**
+1. **Saved answers to sensitive questions.** Should Fill use your saved answers to work authorization, sponsorship and the optional demographic questions, exactly as you saved them and never written by AI? **Approved by the owner on 2026-11-30:** ask them at sign-up, "so AI doesn't need to kind of figure it out".
    - This amends D035 D-L.
    - Non-negotiable 3 still holds: these are always your own answers, never inferred or generated, and never sent to AI.
 2. **One click.** Should Apply open the form and fill it straight away, so you check the filled form before Submit? **Yes.**
@@ -175,6 +210,7 @@ Recommended answers are in bold.
 
 ## 10. Done when
 
+- A new user finishes the one-question sign-up in about five minutes and lands on recommended jobs.
 - A signed-up user with the extension applies to a Greenhouse, Lever or Ashby job with three clicks: Apply, Submit, Yes. There's no terminal, code, switch or extra window.
 - On the owner's next three live forms, one for each site, Fill covers every field that has a saved source. It leaves only legal attestations, unclear questions and widgets it can't set, and highlights each one.
 - Every written answer passes the truth checks, and nothing is invented.
