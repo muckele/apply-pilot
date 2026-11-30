@@ -225,6 +225,31 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
    - live employer steps;
    - the non-negotiables.
 
+### D039 — Quick Apply: AI-written answers, the user's Submit, and a Chrome extension
+**Status:** owner-approved 2026-11-30 ("Yes, extension").
+
+**Why.** In the 2026-11-30 live Ashby trial, the companion flow took ten steps and Fill covered 2 of 12 fields. The owner said: "It needs to be like a quick apply button … If we leave it like this, then users are just not going to utilize the service." The design is in `docs/superpowers/specs/2026-11-30-quick-apply-design.md`.
+
+1. **AI writes the answers; the user presses Submit.**
+   - Apply Pilot drafts every answer from the user's own background, under the existing truth checks.
+   - The user presses the employer's Submit. D027 is unchanged.
+2. **The Chrome extension is the main way Fill reaches a form,** in the user's own browser.
+   - The Apply page's copy-and-paste answers stay for anyone without it, so D016's rule that no extension is required for core value still holds.
+   - The hosted managed workspace (old P2) waits for evidence that installing the extension loses users.
+   - The local companion stays as a test rig. It is not a user surface.
+3. **Details are entered once.** Contact details, location and the usual application answers are confirmed once, not on every form.
+4. **Still open** (spec §8, with recommendations):
+   - saved sensitive answers (amends D-L);
+   - filling straight after Apply, with the check on the filled form (amends D034 item 4 and D-H for extension runs);
+   - written answers within the job's credit;
+   - the Chrome Web Store account;
+   - Greenhouse, Lever and Ashby first.
+5. **Unchanged:**
+   - no auto-submit;
+   - no CAPTCHA, login or email-code handling;
+   - sensitive answers never inferred, generated or sent to AI;
+   - the budget ledger and user isolation.
+
 ## 3. Still requires an explicit decision
 
 - Provider/region/account plan, DPA/retention terms, funded experiment budget, and credentials.
