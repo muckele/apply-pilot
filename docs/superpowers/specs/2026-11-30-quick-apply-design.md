@@ -42,31 +42,32 @@ The owner: "If users have to go through this convoluted process, then they're no
 
 **Once: the sign-up, one question per screen.**
 
-Rules for the whole sign-up:
-- Every screen has Back, and Skip where the question is optional, plus a progress bar.
-- Each answer is saved as soon as it's given. Someone who leaves picks up where they stopped.
+The order follows the sign-up audit (`docs/SIGN_UP_AUDIT_2026-11-30.md`): what the person wants first, then the background that Apply Pilot fills in from the résumé, then the details, then the questions employers ask, then the payoff.
+- The progress bar names the four chapters, so the screens feel like four steps.
+- Every screen has Back, and Skip where the question is optional.
+- Each answer is saved as soon as it's given, so someone who leaves picks up where they stopped.
 - Every answer can be changed later in Settings.
-- The résumé comes first, so most screens open already filled in. The person only confirms or corrects, and it should take about five minutes.
+- No price is shown during sign-up.
 
-| # | Screen | Prefilled from the résumé | Saved to |
+| # | Chapter | Screen | Saved to |
 |---|---|---|---|
-| 1 | Upload your résumé (or paste it) | — | Master résumé |
-| 2 | Is this you? Name, email, phone | Yes | Your application details |
-| 3 | Your links: LinkedIn, GitHub, website | Yes | Your application details |
-| 4 | Where do you live? City, state, country | Yes | Your application details |
-| 5 | What roles are you looking for? | Suggested from the résumé | Profile: preferred roles, and the job searches |
-| 6 | Where do you want to work? Remote, hybrid or on-site, and where | Suggested | Profile: remote preference and locations |
-| 7 | What salary are you aiming for? | — | Profile: salary range |
-| 8 | When can you start? | — | Profile: availability |
-| 9 | What do you want in your next role? (optional) | — | Profile: career goals |
-| 10 | Anything you won't consider? (optional) | — | Profile: deal-breakers |
-| 11 | Anything you're proud of that isn't on your résumé? (optional, in your own words) | — | Your experience lines, used in tailoring |
-| 12 | Are you authorized to work in the country you're applying in? | — | Your own saved answer |
-| 13 | Will you now or later need visa sponsorship? | — | Your own saved answer |
-| 14 | Would you relocate? | — | Your own saved answer |
-| 15 | Voluntary questions employers ask: gender, race or ethnicity, veteran status, disability. One screen each, with "Prefer not to say", and one Skip for all of them. | — | Your own saved answers |
-| 16 | Add Apply Pilot to Chrome (Skip is fine) | — | — |
-| 17 | Your recommended jobs | — | — |
+| 1 | What you want | What role do you want next? (chips, several allowed) | Profile: preferred roles, and the job searches |
+| 2 | What you want | What matters most in your next job? Pick your top 3. | Profile: priorities (may need one small field; any schema change goes to the owner first) |
+| 3 | What you want | Where do you want to work? Remote, hybrid or on-site, and where. | Profile: remote preference and locations |
+| 4 | Your background | Upload your résumé: "We'll fill in the rest." (or skip and type) | Master résumé |
+| 5 | Your background | Is this you? Name, email and phone, prefilled from the résumé and Google sign-in | Your application details |
+| 6 | Your background | Your links: LinkedIn, GitHub and website, prefilled | Your application details |
+| 7 | Your background | Where do you live? Prefilled. | Your application details |
+| 8 | Your background | Anything you're proud of that isn't on your résumé? (optional, your own words) | Your experience lines, used in tailoring |
+| 9 | The details | When can you start? | Profile: availability |
+| 10 | The details | What salary are you aiming for? Employers see it only if their form asks, and you check every form before Submit. | Profile: salary range |
+| 11 | The details | Anything you won't consider? (optional) | Profile: deal-breakers and industries to avoid |
+| 12 | Questions employers ask | Are you authorized to work where you're applying? An intro screen first: "Answer once and Apply Pilot fills them in. They go only into employer forms, never to our AI." | Your own saved answer |
+| 13 | Questions employers ask | Will you now or later need visa sponsorship? "We'll hide jobs that say they don't sponsor." | Your own saved answer |
+| 14 | Questions employers ask | Would you relocate? | Your own saved answer |
+| 15 | Questions employers ask | The voluntary questions: gender, race or ethnicity, veteran status, disability. One screen each, with "Prefer not to say", and one Skip for all. "Never used to match or recommend jobs." | Your own saved answers |
+| 16 | Payoff | Add Apply Pilot to Chrome, "so Apply can fill forms for you" (Skip is fine) | — |
+| 17 | Payoff | Your recommended jobs, with a "Profile ready" meter | — |
 
 How the sensitive answers (screens 12 to 15) are handled:
 - They are typed into employer forms exactly as given.
@@ -74,7 +75,7 @@ How the sensitive answers (screens 12 to 15) are handled:
 - The demographic answers are never used for matching or recommendations. Screen 15 says so.
 - Work authorization and sponsorship may hide jobs that say they don't sponsor. That is a plain rule, not AI.
 
-The profile already has fields for screens 5 to 10. Screens 2 to 4 and 12 to 15 are saved answers in the Answer Vault, as D034 already does for contact details. So little or no schema change is expected. Any schema change still comes to the owner first.
+The profile already has fields for screens 1, 3 and 9 to 11. Screens 5 to 7 and 12 to 15 are saved answers in the Answer Vault, as D034 already does for contact details. Only screen 2's priorities may need a new field, and any schema change comes to the owner first.
 
 **For each job:**
 1. On the job's Apply page, once the documents are ready, press **Apply**.
