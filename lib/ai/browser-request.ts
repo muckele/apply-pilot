@@ -15,7 +15,8 @@ const AI_DATA_DESCRIPTIONS: Record<string, string> = {
   interview_notes_packet: "Your interview notes, any pasted transcript, and your master-resume facts",
   email_reply_packet: "The email text and the linked job title and company",
   mock_interview_questions_packet: "Your master-resume facts and lines from the linked job post",
-  mock_interview_answer_packet: "Your practice answer, the question, and your master-resume facts"
+  mock_interview_answer_packet: "Your practice answer, the question, and your master-resume facts",
+  written_answers_packet: "This job, your résumé facts, the lines you saved for this job and the form's written questions"
 };
 
 function formatUsdMicros(micros: number) {
