@@ -18,10 +18,14 @@ import type {
 import {
   FILL_ELIGIBLE_FIELD_TYPES,
   reconcileFillFinalization,
+  type FillEligibleFieldType,
   type FillErrorCode,
   type StoppedEarlyFillError
 } from "@/lib/application-runs/fill-attempt-domain";
-import { parseFillWriterProposal } from "@/lib/application-runs/fill-writer-proposal";
+import {
+  parseFillWriterProposal,
+  type FillWriterProposal
+} from "@/lib/application-runs/fill-writer-proposal";
 import { MAX_FIELDS_TOTAL } from "@/lib/application-runs/form-inspection";
 import {
   isHostAllowedForExecution,
@@ -117,7 +121,7 @@ function isCanonicalIsoDate(value: unknown): value is string {
 function freezeProposal(
   value: unknown,
   fieldType: string
-): ProtectedCandidateFieldWriteRequest["proposal"] {
+): FillWriterProposal {
   try {
     return parseFillWriterProposal(value, fieldType);
   } catch {
@@ -186,7 +190,7 @@ function validateAndFreezeAcquisition(value: unknown): FrozenAcquisition {
       stepKey: candidate.stepKey,
       normalizedFieldKey: candidate.normalizedFieldKey,
       fieldFingerprint: candidate.fieldFingerprint,
-      fieldType: candidate.fieldType as ProtectedCandidateFieldWriteRequest["fieldType"],
+      fieldType: candidate.fieldType as FillEligibleFieldType,
       proposal: freezeProposal(candidate.proposal, candidate.fieldType)
     });
   });

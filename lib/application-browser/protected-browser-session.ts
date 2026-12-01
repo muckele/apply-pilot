@@ -2,7 +2,10 @@ import { randomBytes } from "node:crypto";
 import type { CDPSession, Page } from "playwright";
 
 import {
+  PROTECTED_ATTACHMENT_FILE_NAMES,
+  PROTECTED_ATTACHMENT_MEDIA_TYPE,
   PROTECTED_BROWSER_CAPABILITY_METHODS,
+  PROTECTED_MAX_ATTACHMENT_BYTES,
   PROTECTED_WRITABLE_FIELD_TYPES,
   protectedBrowserCapabilityExpression,
   protectedBrowserWorldBootstrapSource
@@ -116,7 +119,17 @@ export type ProtectedCandidateFieldWriteRequest = Readonly<{
     // CHECKBOX_GROUP only: 1-20 distinct option keys.
     | Readonly<{ kind: "OPTIONS"; optionKeys: readonly string[] }>
     // CHECKBOX_BOOLEAN only: a tick. Unticked is the empty state and is never written.
-    | Readonly<{ kind: "BOOLEAN"; value: true }>;
+    | Readonly<{ kind: "BOOLEAN"; value: true }>
+    // FILE_UPLOAD only (D-J): the approved DOCX, at most 2 MiB. The world decodes it and
+    // checks its size and SHA-256 itself before attaching anything.
+    | Readonly<{
+      kind: "FILE";
+      fileName: (typeof PROTECTED_ATTACHMENT_FILE_NAMES)[number];
+      mediaType: typeof PROTECTED_ATTACHMENT_MEDIA_TYPE;
+      byteLength: number;
+      sha256: string;
+      base64: string;
+    }>;
 }>;
 
 /**
@@ -324,6 +337,43 @@ function exactKeys(value: ProtocolRecord, keys: readonly string[]): boolean {
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
 const protectedWritableFieldTypes = new Set<string>(PROTECTED_WRITABLE_FIELD_TYPES);
 const protectedChoiceFieldTypes = new Set<string>(["SELECT_ONE", "RADIO_GROUP", "CHECKBOX_GROUP"]);
+const MAX_ATTACHMENT_BASE64_LENGTH = 4 * Math.ceil(PROTECTED_MAX_ATTACHMENT_BYTES / 3);
+const attachmentFileNames = new Set<string>(PROTECTED_ATTACHMENT_FILE_NAMES);
+const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+// Shape and bounds only: the base64 length is checked before anything reads its content,
+// and the world, not this process, decodes the bytes and checks the hash.
+function parseAttachmentProposal(value: unknown): Extract<
+  ProtectedCandidateFieldWriteRequest["proposal"],
+  { kind: "FILE" }
+> | null {
+  if (
+    !isRecord(value) ||
+    !exactKeys(value, ["kind", "fileName", "mediaType", "byteLength", "sha256", "base64"]) ||
+    value.kind !== "FILE" ||
+    typeof value.base64 !== "string" ||
+    value.base64.length === 0 ||
+    value.base64.length > MAX_ATTACHMENT_BASE64_LENGTH ||
+    value.base64.length % 4 !== 0 ||
+    !BASE64_PATTERN.test(value.base64) ||
+    value.mediaType !== PROTECTED_ATTACHMENT_MEDIA_TYPE ||
+    typeof value.fileName !== "string" ||
+    !attachmentFileNames.has(value.fileName) ||
+    !Number.isSafeInteger(value.byteLength) ||
+    (value.byteLength as number) < 1 ||
+    (value.byteLength as number) > PROTECTED_MAX_ATTACHMENT_BYTES ||
+    typeof value.sha256 !== "string" ||
+    !SHA256_HEX_PATTERN.test(value.sha256)
+  ) return null;
+  return Object.freeze({
+    kind: "FILE" as const,
+    fileName: value.fileName as (typeof PROTECTED_ATTACHMENT_FILE_NAMES)[number],
+    mediaType: PROTECTED_ATTACHMENT_MEDIA_TYPE,
+    byteLength: value.byteLength as number,
+    sha256: value.sha256,
+    base64: value.base64
+  });
+}
 
 function parseSourceFieldOrdinal(value: unknown): ProtectedSourceFieldOrdinal | null {
   if (
@@ -452,6 +502,16 @@ function parseCandidateFieldWriteRequest(value: unknown): ProtectedCandidateFiel
     typeof value.fieldType !== "string" ||
     !protectedWritableFieldTypes.has(value.fieldType)
   ) return null;
+  if (value.fieldType === "FILE_UPLOAD") {
+    const attachment = parseAttachmentProposal(value.proposal);
+    if (!attachment) return null;
+    return Object.freeze({
+      normalizedFieldKey: value.normalizedFieldKey,
+      fieldFingerprint: value.fieldFingerprint,
+      fieldType: "FILE_UPLOAD",
+      proposal: attachment
+    });
+  }
   let proposal;
   try {
     proposal = parseApplicationAnswerProposal(value.proposal);
@@ -495,7 +555,7 @@ function parseCandidateFieldWriteRequest(value: unknown): ProtectedCandidateFiel
     fieldFingerprint: value.fieldFingerprint,
     fieldType: value.fieldType as Exclude<
       ProtectedWritableFieldType,
-      "SELECT_ONE" | "RADIO_GROUP" | "CHECKBOX_GROUP" | "CHECKBOX_BOOLEAN"
+      "SELECT_ONE" | "RADIO_GROUP" | "CHECKBOX_GROUP" | "CHECKBOX_BOOLEAN" | "FILE_UPLOAD"
     >,
     proposal: Object.freeze({ kind: "SCALAR" as const, value: proposal.value })
   });
