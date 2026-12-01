@@ -70,6 +70,8 @@ type Props = {
   signedIn: boolean;
   googleConfigured: boolean;
   startGoogle: () => Promise<void>;
+  // "Go through it again" from Settings: start at the first question, answers kept.
+  restart?: boolean;
 };
 
 const order = (key: SignUpScreenKey) => SIGN_UP_SCREEN_KEYS.indexOf(key);
@@ -146,17 +148,34 @@ export function SignUpFlow(props: Props) {
   );
 }
 
-function startStep(local: SignUpLocal, signedIn: boolean, termsAccepted: boolean): SignUpScreenKey {
-  const stored = local.step ?? "work-status";
+function startStep(
+  local: SignUpLocal,
+  { signedIn, termsAccepted, resumeStep, restart }: { signedIn: boolean; termsAccepted: boolean; resumeStep?: SignUpScreenKey | null; restart?: boolean }
+): SignUpScreenKey {
+  if (restart) return "work-status";
+  // This browser's own step first; on another device, the step saved to the account.
+  const stored = local.step ?? (signedIn ? resumeStep : null) ?? "work-status";
   if (!signedIn) return order(stored) > order("save") ? "save" : stored;
   // Back from Google with the terms already recorded: carry straight on.
   return stored === "save" && termsAccepted ? "roles" : stored;
 }
 
-function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
+// Answers from before sign-in that the account doesn't have yet.
+function answersToSync(local: SignUpLocal["answers"], saved: SignUpAnswers | undefined) {
+  const pending: { workStatus?: SignUpAnswers["workStatus"]; searchStatus?: SignUpAnswers["searchStatus"]; priorities?: SignUpAnswers["priorities"] } = {};
+  if (local.workStatus && !saved?.workStatus) pending.workStatus = local.workStatus;
+  if (local.searchStatus && !saved?.searchStatus) pending.searchStatus = local.searchStatus;
+  if (local.priorities?.length && !saved?.priorities?.length) pending.priorities = local.priorities;
+  return Object.keys(pending).length ? pending : null;
+}
+
+function Flow({ initial, signedIn, googleConfigured, startGoogle, restart }: Props) {
   const [local] = useState(readSignUpLocal);
-  const [step, setStep] = useState<SignUpScreenKey>(() => startStep(local, signedIn, initial?.termsAccepted ?? false));
-  const [answers, setAnswers] = useState<SignUpAnswers>(() => ({ ...(initial?.answers ?? {}), ...local.answers }));
+  const [step, setStep] = useState<SignUpScreenKey>(() =>
+    startStep(local, { signedIn, termsAccepted: initial?.termsAccepted ?? false, resumeStep: initial?.resumeStep, restart })
+  );
+  // The account's answers win; this browser fills in what the account doesn't have yet.
+  const [answers, setAnswers] = useState<SignUpAnswers>(() => ({ ...local.answers, ...(initial?.answers ?? {}) }));
   const [nav, setNav] = useState<NonNullable<SignUpLocal["nav"]>>(local.nav ?? {});
   const [builder, setBuilder] = useState<ResumeBuilderAnswers>(local.builder ?? EMPTY_BUILDER);
   const [termsAcceptedAt, setTermsAcceptedAt] = useState<string | undefined>(local.termsAcceptedAt);
@@ -187,11 +206,15 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
     return result.ok;
   }, []);
 
-  // Back from Google: record the box the person ticked before signing in, then carry on.
+  // Back from Google: save the answers given before sign-in, and the box the person ticked, then carry on.
   useEffect(() => {
-    if (!signedIn || step !== "save" || termsAccepted || !local.termsAcceptedAt) return;
+    if (!signedIn) return;
     let live = true;
-    void patchSignUp({ screen: "save", termsAccepted: true }).then((result) => {
+    void (async () => {
+      const pending = answersToSync(local.answers, initial?.answers);
+      if (pending) await patchSignUp({ screen: "where-you-are", ...pending });
+      if (step !== "save" || termsAccepted || !local.termsAcceptedAt) return;
+      const result = await patchSignUp({ screen: "save", termsAccepted: true });
       if (!live) return;
       if (!result.ok) {
         setError(result.error);
@@ -199,11 +222,18 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
       }
       setTermsAccepted(true);
       setStep("roles");
-    });
+    })();
     return () => { live = false; };
     // Runs once on arrival; later changes are the person's own steps.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // The screen the person is on is saved to the account, so another device resumes there.
+  useEffect(() => {
+    if (!signedIn) return;
+    void patchSignUp({ screen: "step", step });
+    if (step === "jobs") void patchSignUp({ screen: "complete" });
+  }, [signedIn, step]);
 
   useEffect(() => {
     writeSignUpLocal({ answers, step, termsAcceptedAt, nav, builder, boardsChecked });
@@ -263,7 +293,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
             <SingleChoice
               options={WORK_STATUS_OPTIONS}
               value={answers.workStatus}
-              onChoose={(workStatus) => { setAnswer({ workStatus }); advance(); }}
+              onChoose={(workStatus) => { setAnswer({ workStatus }); void commit({ screen: "where-you-are", workStatus }); }}
             />
           </ScreenFrame>
         );
@@ -273,7 +303,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
             <SingleChoice
               options={SEARCH_STATUS_OPTIONS}
               value={answers.searchStatus}
-              onChoose={(searchStatus) => { setAnswer({ searchStatus }); advance(); }}
+              onChoose={(searchStatus) => { setAnswer({ searchStatus }); void commit({ screen: "where-you-are", searchStatus }); }}
             />
           </ScreenFrame>
         );
@@ -282,7 +312,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
           <ScreenFrame
             {...controls}
             question="What are you looking for in your next move?"
-            primary={{ label: "Continue", onClick: () => advance() }}
+            primary={{ label: "Continue", onClick: () => void commit({ screen: "where-you-are", priorities: answers.priorities ?? [] }) }}
           >
             <MultiChoice
               options={PRIORITY_OPTIONS}
@@ -446,7 +476,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
             controls={controls}
             onSubmit={(yearsExperience, level) => {
               setAnswer({ yearsExperience, level });
-              void commit({ screen: "experience", yearsExperience });
+              void commit({ screen: "experience", yearsExperience, ...(level ? { experienceLevel: level } : {}) });
             }}
           />
         );
@@ -546,7 +576,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
           <PainPointsScreen
             values={answers.painPoints ?? []}
             onChange={(painPoints) => setAnswer({ painPoints })}
-            onContinue={() => advance()}
+            onContinue={() => void commit({ screen: "pain-points", painPoints: answers.painPoints ?? [] })}
             controls={controls}
           />
         );

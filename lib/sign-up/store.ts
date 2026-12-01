@@ -6,8 +6,15 @@ import { loadApplicationDetails, saveApplicationDetails } from "@/lib/applicatio
 import { prisma } from "@/lib/prisma";
 import { getMasterResumeDetail, type MasterResumeDetailDto } from "@/lib/resumes/master-resume-detail";
 import {
+  LEVEL_OPTIONS,
+  PAIN_POINT_OPTIONS,
+  PRIORITY_OPTIONS,
+  SEARCH_STATUS_OPTIONS,
   WORK_AUTH_COUNTRIES,
+  WORK_STATUS_OPTIONS,
   desiredSalaryAnswer,
+  offeredValue,
+  offeredValues,
   locationLine,
   mergeTargetSearches,
   type SignUpAnswers,
@@ -15,6 +22,7 @@ import {
   type WorkStyle
 } from "@/lib/sign-up/answers";
 import { yearsFromWorkHistory } from "@/lib/sign-up/resume-builder";
+import { isSignUpScreenKey, type SignUpScreenKey } from "@/lib/sign-up/screens";
 import {
   SIGN_UP_VAULT_ENTRIES,
   SIGN_UP_VAULT_QUESTIONS,
@@ -51,6 +59,9 @@ export type SignUpServerState = {
   details: ApplicationDetailsView;
   termsAccepted: boolean;
   account: { name: string | null; email: string | null };
+  // The screen saved to the account, so another device resumes there, and whether they finished.
+  resumeStep: SignUpScreenKey | null;
+  completed: boolean;
 };
 
 type Changed = { changed: boolean };
@@ -121,6 +132,16 @@ export async function loadSignUpState(userId: string, now: Date = new Date()): P
     if (profile.salaryTargetMin !== null) answers.salaryMin = profile.salaryTargetMin;
     if (profile.salaryTargetMax !== null) answers.salaryMax = profile.salaryTargetMax;
     if (profile.location) answers.location = profile.location;
+    const workStatus = offeredValue(WORK_STATUS_OPTIONS, profile.employmentStatus);
+    if (workStatus) answers.workStatus = workStatus;
+    const searchStatus = offeredValue(SEARCH_STATUS_OPTIONS, profile.searchStatus);
+    if (searchStatus) answers.searchStatus = searchStatus;
+    const priorities = offeredValues(PRIORITY_OPTIONS, profile.nextMovePriorities);
+    if (priorities.length) answers.priorities = priorities;
+    const level = offeredValue(LEVEL_OPTIONS, profile.experienceLevel);
+    if (level) answers.level = level;
+    const painPoints = offeredValues(PAIN_POINT_OPTIONS, profile.applicationPainPoints);
+    if (painPoints.length) answers.painPoints = painPoints;
   }
   const saved = new Map(
     rows.filter((row) => row.isActive).map((row) => [row.normalizedQuestion, row.answer] as const)
@@ -157,8 +178,42 @@ export async function loadSignUpState(userId: string, now: Date = new Date()): P
     masterResume: resume ? summarizeResume(resume) : null,
     details,
     termsAccepted: Boolean(terms),
-    account: { name: user.name, email: user.email }
+    account: { name: user.name, email: user.email },
+    resumeStep: isSignUpScreenKey(profile?.signUpStep) ? profile.signUpStep : null,
+    completed: Boolean(profile?.signUpCompletedAt)
   };
+}
+
+type ProfileAnswerFields = {
+  employmentStatus?: string | null;
+  searchStatus?: string | null;
+  nextMovePriorities?: string[];
+  experienceLevel?: string | null;
+  applicationPainPoints?: string[];
+  signUpStep?: string | null;
+};
+
+// Writes only the given fields that differ from the saved profile; nothing when all match.
+async function saveProfileFields(
+  db: Db,
+  userId: string,
+  fields: ProfileAnswerFields,
+  audit: string | null
+): Promise<boolean> {
+  const keys = Object.keys(fields) as Array<keyof ProfileAnswerFields>;
+  if (!keys.length) return false;
+  const profile = await db.userProfile.findUnique({ where: { userId } });
+  const update: ProfileAnswerFields = {};
+  for (const key of keys) {
+    const next = fields[key];
+    const current = profile?.[key] ?? null;
+    const same = Array.isArray(next) ? Array.isArray(current) && sameList(current, next) : current === next;
+    if (!same) Object.assign(update, { [key]: next });
+  }
+  if (profile && !Object.keys(update).length) return false;
+  await db.userProfile.upsert({ where: { userId }, create: profileCreate(userId, fields), update });
+  if (audit) await auditSave(db, userId, audit, "UserProfile");
+  return true;
 }
 
 async function saveTerms(userId: string): Promise<Changed> {
@@ -318,8 +373,33 @@ function fillEmptyAvailability(userId: string, startDate: string | null) {
   };
 }
 
+async function saveCompleted(userId: string): Promise<Changed> {
+  return prisma.$transaction(async (tx) => {
+    const profile = await tx.userProfile.findUnique({ where: { userId }, select: { signUpCompletedAt: true } });
+    if (profile?.signUpCompletedAt) return { changed: false };
+    const finished = { signUpCompletedAt: new Date(), signUpStep: "jobs" };
+    await tx.userProfile.upsert({ where: { userId }, create: profileCreate(userId, finished), update: finished });
+    await auditSave(tx, userId, "complete", "UserProfile");
+    return { changed: true };
+  });
+}
+
 export async function saveSignUpScreen(userId: string, input: SignUpSave): Promise<Changed> {
   switch (input.screen) {
+    case "where-you-are": {
+      const fields: ProfileAnswerFields = {};
+      if (input.workStatus !== undefined) fields.employmentStatus = input.workStatus;
+      if (input.searchStatus !== undefined) fields.searchStatus = input.searchStatus;
+      if (input.priorities !== undefined) fields.nextMovePriorities = input.priorities;
+      return { changed: await saveProfileFields(prisma, userId, fields, input.screen) };
+    }
+    case "pain-points":
+      return { changed: await saveProfileFields(prisma, userId, { applicationPainPoints: input.painPoints }, input.screen) };
+    case "step":
+      // Saved on every move, so no audit row: it holds no answer.
+      return { changed: await saveProfileFields(prisma, userId, { signUpStep: input.step }, null) };
+    case "complete":
+      return saveCompleted(userId);
     case "save":
       return saveTerms(userId);
     case "roles":
@@ -331,12 +411,19 @@ export async function saveSignUpScreen(userId: string, input: SignUpSave): Promi
     case "details":
       return saveDetails(userId, input.details, { city: input.city, region: input.region, country: input.country });
     case "experience":
-      return saveVault(userId, input.screen, [
-        {
-          entry: SIGN_UP_VAULT_ENTRIES.yearsExperience,
-          answer: input.yearsExperience === null ? null : String(input.yearsExperience)
-        }
-      ]);
+      return saveVault(
+        userId,
+        input.screen,
+        [
+          {
+            entry: SIGN_UP_VAULT_ENTRIES.yearsExperience,
+            answer: input.yearsExperience === null ? null : String(input.yearsExperience)
+          }
+        ],
+        input.experienceLevel
+          ? (tx) => saveProfileFields(tx, userId, { experienceLevel: input.experienceLevel }, null)
+          : undefined
+      );
     case "proud":
       return saveVault(userId, input.screen, [{ entry: SIGN_UP_VAULT_ENTRIES.proud, answer: input.proud || null }]);
     case "work-auth":

@@ -23,8 +23,11 @@ export async function GET() {
 export async function PATCH(request: NextRequest) {
   try {
     const userId = await requireUserId();
-    await checkRateLimit(`sign-up:save:${userId}`, 60, 60_000);
     const input = signUpSaveSchema.parse(await request.json());
+    // The screen position is saved on every move; it has its own budget so it never uses up the
+    // answers' budget.
+    if (input.screen === "step") await checkRateLimit(`sign-up:step:${userId}`, 120, 60_000);
+    else await checkRateLimit(`sign-up:save:${userId}`, 60, 60_000);
     const result = await saveSignUpScreen(userId, input);
     return NextResponse.json(result, { headers: PRIVATE_NO_STORE });
   } catch (error) {

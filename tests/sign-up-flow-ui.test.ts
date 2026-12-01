@@ -23,6 +23,8 @@ function serverState(overrides: Partial<SignUpServerState> = {}, answers: SignUp
     details: buildApplicationDetailsView({ contactInfo: null, rows: [] }),
     termsAccepted: false,
     account: { name: "Sam Example", email: "sam@example.test" },
+    resumeStep: null,
+    completed: false,
     ...overrides
   };
 }
@@ -33,6 +35,7 @@ async function mountFlow(options: {
   local?: Record<string, unknown>;
   handler?: Handler;
   confirm?: (message: string) => boolean;
+  restart?: boolean;
 } = {}) {
   const requests: Request[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -57,7 +60,8 @@ async function mountFlow(options: {
       initial: signedIn ? options.initial ?? serverState() : null,
       signedIn,
       googleConfigured: true,
-      startGoogle: async () => {}
+      startGoogle: async () => {},
+      restart: options.restart ?? false
     })
   );
   return { harness, requests };
@@ -71,7 +75,12 @@ function pressed(harness: DomHarness, name: string) {
   return harness.button(name).getAttribute("aria-pressed");
 }
 
-const saves = (requests: Request[]) => requests.filter((request) => request.method === "PATCH").map((request) => request.body);
+const patches = (requests: Request[]) =>
+  requests.filter((request) => request.method === "PATCH").map((request) => request.body as { screen: string });
+// Answer saves; the step saved on every move and the finish are checked on their own.
+const saves = (requests: Request[]) => patches(requests).filter((body) => body.screen !== "step" && body.screen !== "complete");
+const steps = (requests: Request[]) =>
+  patches(requests).filter((body) => body.screen === "step").map((body) => (body as unknown as { step: string }).step);
 
 test("tapping a work status moves straight to the next question", async () => {
   const { harness } = await mountFlow();
@@ -373,7 +382,7 @@ test("experience is prefilled from the résumé and confirmed with one tap", asy
   assert.equal(pressed(harness, "Senior"), "true");
   await harness.click(harness.button("Looks right"));
   await harness.waitForText(/Anything you're proud of/u);
-  assert.deepEqual(saves(requests), [{ screen: "experience", yearsExperience: 6 }]);
+  assert.deepEqual(saves(requests), [{ screen: "experience", yearsExperience: 6, experienceLevel: "SENIOR" }]);
   await harness.close();
 });
 
@@ -466,13 +475,14 @@ test("one Skip covers all the voluntary questions and saves nothing", async () =
 });
 
 test("pain points are optional, and the line after them is about what Apply Pilot really does", async () => {
-  const { harness } = await mountFlow(signedInAt("pain-points"));
+  const { harness, requests } = await mountFlow(signedInAt("pain-points"));
   assert.doesNotMatch(harness.text(), /That's what Apply Pilot is for/u);
   await harness.click(harness.button("Forms take forever"));
   assert.match(harness.text(), /That's what Apply Pilot is for: it tailors your résumé to each job and keeps your answers ready for every form\. You always press Submit\./u);
   await harness.click(harness.button("Continue"));
-  assert.equal(question(harness), "Add Apply Pilot to Chrome");
+  await harness.waitForText(/Add Apply Pilot to Chrome/u);
   assert.match(harness.text(), /isn't ready yet/u);
+  assert.deepEqual(saves(requests), [{ screen: "pain-points", painPoints: ["SLOW_FORMS"] }]);
   await harness.close();
 });
 
@@ -534,5 +544,65 @@ test("a refused save of the built résumé can be skipped, so the person is neve
   await harness.waitForText(/AI is paused for this account\./u);
   await harness.click(harness.button("Skip"));
   assert.equal(question(harness), "Is this you?");
+  await harness.close();
+});
+
+test("signed in, the first answers are saved to the account as they're given", async () => {
+  const { harness, requests } = await mountFlow({ signedIn: true, initial: serverState({ termsAccepted: true }) });
+  await harness.click(harness.button("Employed"));
+  await harness.waitForText(/Where are you in your job search\?/u);
+  await harness.click(harness.button("Actively looking"));
+  await harness.waitForText(/What are you looking for in your next move\?/u);
+  await harness.click(harness.button("Higher pay"));
+  await harness.click(harness.button("Continue"));
+  await harness.waitForText(/Save your answers/u);
+  assert.deepEqual(saves(requests), [
+    { screen: "where-you-are", workStatus: "EMPLOYED" },
+    { screen: "where-you-are", searchStatus: "ACTIVE" },
+    { screen: "where-you-are", priorities: ["HIGHER_PAY"] }
+  ]);
+  assert.deepEqual(steps(requests), ["work-status", "search-status", "priorities", "save"]);
+  await harness.close();
+});
+
+test("after Google sign-in, the answers given before signing in are saved to the account", async () => {
+  const { harness, requests } = await mountFlow({
+    signedIn: true,
+    local: { step: "save", termsAcceptedAt: "2026-12-01T10:00:00.000Z", answers: { workStatus: "STUDENT", priorities: ["FIRST_JOB"] } }
+  });
+  await harness.waitForText(/What roles do you want\?/u);
+  assert.deepEqual(saves(requests), [
+    { screen: "where-you-are", workStatus: "STUDENT", priorities: ["FIRST_JOB"] },
+    { screen: "save", termsAccepted: true }
+  ]);
+  await harness.close();
+});
+
+test("another device resumes on the screen saved to the account", async () => {
+  const { harness } = await mountFlow({ signedIn: true, initial: serverState({ termsAccepted: true, resumeStep: "salary" }) });
+  assert.equal(question(harness), "What salary are you aiming for?");
+  await harness.close();
+});
+
+test("going through it again starts at the first question with the answers kept", async () => {
+  const { harness } = await mountFlow({
+    signedIn: true,
+    restart: true,
+    initial: serverState({ termsAccepted: true, resumeStep: "jobs", completed: true }, { workStatus: "EMPLOYED" }),
+    local: { step: "jobs" }
+  });
+  assert.equal(question(harness), "What's your work status right now?");
+  assert.equal(pressed(harness, "Employed"), "true");
+  await harness.close();
+});
+
+test("reaching the recommended jobs records that sign-up is finished", async () => {
+  const { harness, requests } = await mountFlow({
+    ...signedInAt("finding", {}, { roles: [] }),
+    handler: (request) => (request.url.startsWith("/api/sign-up/matches?") ? { body: { count: 0, jobs: [] } } : undefined)
+  });
+  await harness.click(harness.button("See my jobs"));
+  await harness.waitForText(/No matches yet/u);
+  assert.ok(patches(requests).some((body) => body.screen === "complete"));
   await harness.close();
 });

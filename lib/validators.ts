@@ -1,5 +1,17 @@
 import { z } from "zod";
 
+import {
+  LEVEL_OPTIONS,
+  MAX_PRIORITIES,
+  PAIN_POINT_OPTIONS,
+  PRIORITY_OPTIONS,
+  SEARCH_STATUS_OPTIONS,
+  WORK_STATUS_OPTIONS
+} from "@/lib/sign-up/answers";
+
+const signUpOptionValues = <T extends readonly { value: string }[]>(options: T) =>
+  options.map((option) => option.value) as [T[number]["value"], ...T[number]["value"][]];
+
 const emptyStringToNull = (value: unknown) => (value === "" ? null : value);
 const optionalNullableText = (max = 4000) =>
   z.preprocess(emptyStringToNull, z.string().trim().max(max).nullable().optional());
@@ -80,7 +92,13 @@ export const profileUpdateSchema = z.object({
   skillsNotToExaggerate: optionalList,
   workAuthorizationNotes: optionalNullableText(2000),
   availabilityNotes: optionalNullableText(2000),
-  preferredResumeTone: z.string().trim().min(2).max(240).optional()
+  preferredResumeTone: z.string().trim().min(2).max(240).optional(),
+  // The sign-up's own answers (QA-0), checked against its options.
+  employmentStatus: z.enum(signUpOptionValues(WORK_STATUS_OPTIONS)).nullable().optional(),
+  searchStatus: z.enum(signUpOptionValues(SEARCH_STATUS_OPTIONS)).nullable().optional(),
+  nextMovePriorities: z.array(z.enum(signUpOptionValues(PRIORITY_OPTIONS))).max(MAX_PRIORITIES).optional(),
+  experienceLevel: z.enum(signUpOptionValues(LEVEL_OPTIONS)).nullable().optional(),
+  applicationPainPoints: z.array(z.enum(signUpOptionValues(PAIN_POINT_OPTIONS))).max(PAIN_POINT_OPTIONS.length).optional()
 });
 
 export const applicationUpdateSchema = z.object({

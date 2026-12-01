@@ -29,7 +29,12 @@ function buildProfileCreateData(
     skillsNotToExaggerate: input.skillsNotToExaggerate ?? [],
     workAuthorizationNotes: input.workAuthorizationNotes ?? null,
     availabilityNotes: input.availabilityNotes ?? null,
-    preferredResumeTone: input.preferredResumeTone ?? DEFAULT_RESUME_TONE
+    preferredResumeTone: input.preferredResumeTone ?? DEFAULT_RESUME_TONE,
+    employmentStatus: input.employmentStatus ?? null,
+    searchStatus: input.searchStatus ?? null,
+    nextMovePriorities: input.nextMovePriorities ?? [],
+    experienceLevel: input.experienceLevel ?? null,
+    applicationPainPoints: input.applicationPainPoints ?? []
   };
 }
 
@@ -50,6 +55,11 @@ function buildProfileUpdateData(input: ReturnType<typeof profileUpdateSchema.par
   if (input.workAuthorizationNotes !== undefined) data.workAuthorizationNotes = input.workAuthorizationNotes;
   if (input.availabilityNotes !== undefined) data.availabilityNotes = input.availabilityNotes;
   if (input.preferredResumeTone !== undefined) data.preferredResumeTone = input.preferredResumeTone;
+  if (input.employmentStatus !== undefined) data.employmentStatus = input.employmentStatus;
+  if (input.searchStatus !== undefined) data.searchStatus = input.searchStatus;
+  if (input.nextMovePriorities !== undefined) data.nextMovePriorities = input.nextMovePriorities;
+  if (input.experienceLevel !== undefined) data.experienceLevel = input.experienceLevel;
+  if (input.applicationPainPoints !== undefined) data.applicationPainPoints = input.applicationPainPoints;
 
   return data;
 }
