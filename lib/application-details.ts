@@ -88,7 +88,9 @@ function rowMatchesField(row: ApplicationDetailRow, field: ApplicationDetailFiel
       sectionHeading: null,
       helpText: null,
       autocomplete: null,
-      fieldType: field.fieldType
+      // A saved row is plain text. An EMAIL or TEL field type alone makes the classifier read any
+      // question as the email or phone ("City" included), so rows are classified by their words.
+      fieldType: field.fieldType === "EMAIL" || field.fieldType === "TEL" ? "TEXT" : field.fieldType
     });
     return result.permittedDisposition === "PROPOSABLE" && result.semanticFieldKey === field.semanticFieldKey;
   } catch {
