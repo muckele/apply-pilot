@@ -110,3 +110,12 @@ test("the popup never sees the token and talks to no page", async () => {
     assert.ok(!pattern.test(source), String(pattern));
   }
 });
+
+test("one Fill per Apply press: the in-flight guard is taken before any await", async () => {
+  const source = await readFile("browser-extension/src/service-worker.ts", "utf8");
+  const body = source.slice(source.indexOf("async function fill("));
+  const guard = body.indexOf("fillsInFlight.add(tabId);");
+  assert.ok(guard > 0);
+  assert.ok(body.indexOf("await") > guard, "the guard comes before the first await");
+  assert.match(body.slice(0, guard), /fillsInFlight\.has\(tabId\)\) return;/);
+});

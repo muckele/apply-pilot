@@ -102,6 +102,7 @@ async function showOnAction(tabId: number, state: TabState): Promise<void> {
 
 // A press on the Apply link: the tab committed <appOrigin>/apply-go/<runId>?t=<ticket>.
 async function arm(tabId: number, press: { runId: string; ticket: string }): Promise<void> {
+  fillsInFlight.delete(tabId);
   const state: TabState = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
   await saveState(tabId, state);
   try {
@@ -115,6 +116,9 @@ async function arm(tabId: number, press: { runId: string; ticket: string }): Pro
 }
 
 const arming = new Map<number, Promise<void>>();
+// Set synchronously before any await, so two quick "complete" events for one tab (an SPA's
+// replaceState during load, say) can never start two Fills for one Apply press.
+const fillsInFlight = new Set<number>();
 
 function tabPort(tabId: number, documentId: string | undefined): FillTabPort {
   const send = (message: Record<string, unknown>) =>
@@ -134,7 +138,8 @@ function tabPort(tabId: number, documentId: string | undefined): FillTabPort {
 
 // One Fill per Apply press: a tab is filled at most once per arming.
 async function fill(tabId: number, state: TabState, url: string): Promise<void> {
-  if (!state.run || state.fillStarted) return;
+  if (!state.run || state.fillStarted || fillsInFlight.has(tabId)) return;
+  fillsInFlight.add(tabId);
   if (!isExactRunTarget(url, state.run.applyUrl)) {
     state.phase = "WRONG_PAGE";
     await saveState(tabId, state);
@@ -178,6 +183,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   arming.delete(tabId);
+  fillsInFlight.delete(tabId);
   void chrome.storage.session.remove(STATE_KEY(tabId));
 });
 

@@ -469,6 +469,7 @@
     await chrome.action.setTitle({ tabId, title: titles[state.phase] }).catch(() => void 0);
   }
   async function arm(tabId, press) {
+    fillsInFlight.delete(tabId);
     const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
     await saveState(tabId, state);
     try {
@@ -481,6 +482,7 @@
     await saveState(tabId, state);
   }
   var arming = /* @__PURE__ */ new Map();
+  var fillsInFlight = /* @__PURE__ */ new Set();
   function tabPort(tabId, documentId) {
     const send = (message) => chrome.tabs.sendMessage(tabId, { channel: FILL_CHANNEL, ...message }, documentId ? { documentId } : { frameId: 0 });
     return {
@@ -496,7 +498,8 @@
     };
   }
   async function fill(tabId, state, url) {
-    if (!state.run || state.fillStarted) return;
+    if (!state.run || state.fillStarted || fillsInFlight.has(tabId)) return;
+    fillsInFlight.add(tabId);
     if (!isExactRunTarget(url, state.run.applyUrl)) {
       state.phase = "WRONG_PAGE";
       await saveState(tabId, state);
@@ -538,6 +541,7 @@
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
     arming.delete(tabId);
+    fillsInFlight.delete(tabId);
     void chrome.storage.session.remove(STATE_KEY(tabId));
   });
   async function handlePanel(request) {
