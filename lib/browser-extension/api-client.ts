@@ -122,6 +122,8 @@ export function createExtensionApiClient(input: Readonly<{
       await input.tokenStore.clear();
       if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => undefined);
     },
+    captureJob: (job: Record<string, unknown>) =>
+      request<{ job: { title: string; company: string }; path: string }>("POST", "/api/browser-capture", job),
     applies: (runId: string, ticket: string) =>
       request<{ run: ArmedRun }>("POST", "/api/browser-extension/applies", { runId, ticket }),
     getRun: (runId: string) => request<{ run: { state: string; stateVersion: number } }>("GET", run(runId)),

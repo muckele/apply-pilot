@@ -1,15 +1,46 @@
-# Apply Pilot Capture Extension
+# Apply Pilot extension
 
-This Manifest V3 extension reads only the active tab after the user clicks **Read active job page**. It extracts Schema.org `JobPosting` JSON-LD when available, falls back to visible page text, and shows every field for review before saving.
+One Chrome extension that does two things:
 
-It does not run in the background on job sites, scrape search result pages, fill application forms, submit applications, or send email.
+- **Save a job.** Read the job post in the active tab, check every field, and save it to Apply Pilot. Nothing runs until you click.
+- **Fill an application.** On a job's Apply page in Apply Pilot, press **Apply**. The employer's form opens in a new tab, and the extension fills the empty fields from that job's answers. You check the form and press the employer's **Submit** yourself. Apply Pilot never presses Submit.
 
-## Local installation
+It fills only forms on Greenhouse, Lever and Ashby, and only the exact form you opened with Apply. It never navigates, logs in, solves CAPTCHAs or enters email codes.
 
-1. Open `chrome://extensions`.
-2. Enable **Developer mode**.
-3. Choose **Load unpacked** and select this `browser-extension` directory.
-4. In Apply Pilot, open **Settings > Integrations**, generate a browser token, and copy the app URL.
-5. Open the extension’s **Setup** tab and enter both values.
+## Install it unpacked (owner self-beta)
 
-The app URL is stored in `chrome.storage.local`. The scoped browser token is stored in `chrome.storage.session`, so it is cleared when the browser session ends. Revoke tokens from Apply Pilot at any time.
+1. Open `chrome://extensions` in Chrome.
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and choose this `browser-extension` folder.
+4. Pin the Apply Pilot icon to the toolbar.
+5. Sign in to Apply Pilot in the same Chrome window.
+6. Click the Apply Pilot icon, open **Setup**, and press **Connect**. There's no code or token to copy.
+
+The extension's ID is always `pjhmhcgokpjogapiojdkeiljjifecnhd`; the public `key` in `manifest.json` fixes it. Apply Pilot accepts sign-ins only from that ID, plus any listed in `APPLY_PILOT_EXTENSION_IDS`.
+
+To use Apply Pilot running on this computer, open **Setup → Apply Pilot address**, enter `http://localhost:3000`, and press **Use this address**, then **Connect**.
+
+## How sign-in works
+
+- The extension asks Apply Pilot for a token using your existing Apply Pilot session in Chrome.
+- The token can save jobs and work on your own application runs, and nothing else. It lasts 8 hours; the extension silently gets a new one while you're signed in.
+- It is kept only in the extension's background memory (`chrome.storage.session`), so closing Chrome clears it. Pages, the popup and the form-filling script never see it.
+- **Setup → Sign this browser out** revokes it. **Settings → Integrations** in Apply Pilot lists and revokes every browser token.
+
+## What it can touch
+
+- Apply Pilot (`apply-pilot-sepia.vercel.app`, and `localhost` for local testing).
+- `boards.greenhouse.io`, `job-boards.greenhouse.io`, `jobs.lever.co`, `jobs.eu.lever.co` and `jobs.ashbyhq.com`.
+- The active tab, only when you click **Read active job page**.
+
+Nothing runs on a page until you press Apply in Apply Pilot. The form reader and writer are Apply Pilot's protected in-page code, run in Chrome's isolated world, so the employer's page scripts can't reach the extension.
+
+## Building
+
+`dist/` is built from `src/` and committed, so the folder loads as is. After changing `src/` or the in-page world, run:
+
+```bash
+npm run build:extension
+```
+
+`tests/browser-extension-policy.test.ts` fails if `dist/` is stale.

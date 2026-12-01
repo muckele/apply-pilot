@@ -8,6 +8,8 @@ node_modules
 coverage
 evaluation-results
 dist
+# The extension's built files are committed so it loads unpacked without a build step.
+!browser-extension/dist/
 uploads
 *.log
 tsconfig.tsbuildinfo

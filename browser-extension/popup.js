@@ -1,5 +1,8 @@
+// The popup never holds the API token: it asks the extension's service worker, which signs in
+// from the browser's own Apply Pilot session and makes every call.
+const PANEL_CHANNEL = "apply-pilot-panel/v1";
 const byId = (id) => document.getElementById(id);
-const panels = ["job", "answers", "settings"];
+const panels = ["job", "settings"];
 let savedJobPath = null;
 
 function setStatus(message, isError = false) {
@@ -16,19 +19,14 @@ function selectPanel(name) {
   setStatus("");
 }
 
-function normalizedAppUrl(value) {
-  const url = new URL(value);
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Use an HTTP or HTTPS app URL.");
-  const localHost = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
-  if (url.protocol !== "https:" && !localHost) throw new Error("Use HTTPS unless Apply Pilot is running on this computer.");
-  return url.origin;
-}
-
-async function getConnection() {
-  const local = await chrome.storage.local.get(["appUrl"]);
-  const session = await chrome.storage.session.get(["browserToken"]);
-  if (!local.appUrl || !session.browserToken) throw new Error("Connect the extension from the Setup tab first.");
-  return { appUrl: local.appUrl, token: session.browserToken };
+async function ask(request) {
+  const response = await chrome.runtime.sendMessage({ channel: PANEL_CHANNEL, ...request });
+  if (response && response.error) {
+    const error = new Error(response.message || response.error);
+    error.code = response.error;
+    throw error;
+  }
+  return response;
 }
 
 function extractJobFromPage() {
@@ -148,16 +146,14 @@ async function extractActiveJob() {
 
 async function saveJob(event) {
   event.preventDefault();
-  const { appUrl, token } = await getConnection();
   const button = byId("save");
   button.disabled = true;
   setStatus("Saving reviewed job...");
 
   try {
-    const response = await fetch(`${appUrl}/api/browser-capture`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({
+    const json = await ask({
+      request: "CAPTURE_JOB",
+      job: {
         title: byId("title").value,
         company: byId("company").value,
         location: byId("location").value,
@@ -169,11 +165,8 @@ async function saveJob(event) {
         salaryMax: byId("salary-max").value ? Number(byId("salary-max").value) : undefined,
         description: byId("description").value,
         runMatch: byId("run-match").checked
-      })
+      }
     });
-    const json = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(json?.error || "Apply Pilot rejected the capture.");
-
     savedJobPath = json.path;
     byId("open-job").classList.remove("hidden");
     setStatus(`Saved ${json.job.title} at ${json.job.company}. No application was submitted.`);
@@ -182,71 +175,55 @@ async function saveJob(event) {
   }
 }
 
-async function loadAnswers() {
-  const { appUrl, token } = await getConnection();
-  setStatus("Loading reviewed answers...");
-  const response = await fetch(`${appUrl}/api/browser-capture/answers`, {
-    headers: { authorization: `Bearer ${token}` }
-  });
-  const json = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(json?.error || "Answers could not be loaded.");
-
-  const list = byId("answers-list");
-  list.textContent = "";
-  for (const answer of json.answers) {
-    const card = document.createElement("article");
-    card.className = "answer";
-    const category = document.createElement("span");
-    category.className = "category";
-    category.textContent = answer.category.replaceAll("_", " ");
-    const heading = document.createElement("h2");
-    heading.textContent = answer.question;
-    const text = document.createElement("p");
-    text.textContent = answer.sensitive ? "Sensitive answer. Click copy to use the reviewed value." : answer.answer;
-    const copy = document.createElement("button");
-    copy.type = "button";
-    copy.textContent = "Copy answer";
-    copy.addEventListener("click", async () => {
-      await navigator.clipboard.writeText(answer.answer);
-      setStatus("Answer copied. Review it in the application before using it.");
-    });
-    card.append(category, heading, text, copy);
-    list.append(card);
-  }
-  setStatus(json.answers.length ? "Answers loaded. Nothing is filled or submitted automatically." : "No active answers found.");
+async function showConnection() {
+  const status = await ask({ request: "STATUS" });
+  byId("app-url").value = status.appOrigin;
+  byId("connection").textContent = status.connected
+    ? `Connected to ${status.appOrigin}.`
+    : `Not connected to ${status.appOrigin} yet.`;
+  return status;
 }
 
-async function saveSettings() {
-  const appUrl = normalizedAppUrl(byId("app-url").value);
-  const token = byId("browser-token").value.trim();
-  if (!token.startsWith("jmc_")) throw new Error("Paste a browser token generated by Apply Pilot.");
-
-  const granted = await chrome.permissions.request({ origins: [`${appUrl}/*`] });
-  if (!granted) throw new Error("Chrome needs permission to connect only to your Apply Pilot origin.");
-
-  await chrome.storage.local.set({ appUrl });
-  await chrome.storage.session.set({ browserToken: token });
-  byId("browser-token").value = "";
-  setStatus("This browser session is connected.");
-  selectPanel("job");
+async function connect() {
+  setStatus("Connecting...");
+  try {
+    await ask({ request: "CONNECT" });
+    byId("open-app").classList.add("hidden");
+    await showConnection();
+    setStatus("Connected. Press Apply on a job's Apply page and the form fills itself.");
+  } catch (error) {
+    if (error.code === "SIGNED_OUT") {
+      byId("open-app").classList.remove("hidden");
+      throw new Error("Sign in to Apply Pilot in this browser first, then press Connect again.");
+    }
+    throw error;
+  }
 }
 
 async function initialize() {
-  const local = await chrome.storage.local.get(["appUrl"]);
-  if (local.appUrl) byId("app-url").value = local.appUrl;
-
   for (const panel of panels) byId(`${panel}-tab`).addEventListener("click", () => selectPanel(panel));
   byId("extract").addEventListener("click", () => extractActiveJob().catch((error) => setStatus(error.message, true)));
   byId("job-form").addEventListener("submit", (event) => saveJob(event).catch((error) => setStatus(error.message, true)));
-  byId("load-answers").addEventListener("click", () => loadAnswers().catch((error) => setStatus(error.message, true)));
-  byId("save-settings").addEventListener("click", () => saveSettings().catch((error) => setStatus(error.message, true)));
+  byId("connect").addEventListener("click", () => connect().catch((error) => setStatus(error.message, true)));
+  byId("sign-out").addEventListener("click", () => ask({ request: "SIGN_OUT" })
+    .then(showConnection)
+    .then(() => setStatus("This browser is signed out of the extension."))
+    .catch((error) => setStatus(error.message, true)));
+  byId("save-origin").addEventListener("click", () => ask({ request: "SET_APP_ORIGIN", appOrigin: byId("app-url").value.trim().replace(/\/$/, "") })
+    .then(showConnection)
+    .then(() => setStatus("Address saved. Press Connect."))
+    .catch((error) => setStatus(error.message, true)));
+  byId("open-app").addEventListener("click", async () => {
+    const { appOrigin } = await ask({ request: "STATUS" });
+    await chrome.tabs.create({ url: `${appOrigin}/login` });
+  });
   byId("open-job").addEventListener("click", async () => {
-    const { appUrl } = await getConnection();
-    if (savedJobPath) await chrome.tabs.create({ url: `${appUrl}${savedJobPath}` });
+    const { appOrigin } = await ask({ request: "STATUS" });
+    if (savedJobPath) await chrome.tabs.create({ url: `${appOrigin}${savedJobPath}` });
   });
 
-  const session = await chrome.storage.session.get(["browserToken"]);
-  selectPanel(local.appUrl && session.browserToken ? "job" : "settings");
+  const status = await showConnection();
+  selectPanel(status.connected ? "job" : "settings");
 }
 
 initialize().catch((error) => setStatus(error.message, true));

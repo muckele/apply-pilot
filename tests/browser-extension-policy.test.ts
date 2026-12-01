@@ -1,0 +1,112 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+
+import { protectedBrowserWorldBootstrapSource } from "@/lib/application-browser/protected-browser-world";
+import { SUPPORTED_APPLICATION_HOSTS } from "@/lib/browser-extension/targets";
+import { buildBrowserExtension } from "@/scripts/build-browser-extension";
+
+type Manifest = Record<string, unknown> & {
+  permissions: string[];
+  host_permissions: string[];
+};
+
+async function manifest(): Promise<Manifest> {
+  return JSON.parse(await readFile("browser-extension/manifest.json", "utf8")) as Manifest;
+}
+
+test("one extension named Apply Pilot, with exactly these permissions", async () => {
+  const value = await manifest();
+  assert.equal(value.manifest_version, 3);
+  assert.equal(value.name, "Apply Pilot");
+  assert.deepEqual([...value.permissions].sort(), ["activeTab", "scripting", "storage"]);
+  for (const forbidden of ["tabs", "webNavigation", "webRequest", "debugger", "cookies", "history", "<all_urls>", "nativeMessaging", "management"]) {
+    assert.ok(!value.permissions.includes(forbidden), forbidden);
+  }
+  assert.equal(value.optional_host_permissions, undefined);
+  assert.equal(value.optional_permissions, undefined);
+});
+
+test("host access is Apply Pilot plus the Greenhouse, Lever and Ashby application hosts only", async () => {
+  const value = await manifest();
+  assert.deepEqual(value.host_permissions, [
+    "https://apply-pilot-sepia.vercel.app/*",
+    "http://localhost/*",
+    ...SUPPORTED_APPLICATION_HOSTS.map((host) => `https://${host}/*`)
+  ]);
+});
+
+test("no channel to page scripts: no content scripts, no web-accessible resources, no external connections", async () => {
+  const value = await manifest();
+  assert.equal(value.content_scripts, undefined);
+  assert.equal(value.web_accessible_resources, undefined);
+  assert.deepEqual(value.externally_connectable, { ids: [], matches: [] });
+  assert.deepEqual(value.background, { service_worker: "dist/service-worker.js" });
+});
+
+test("the extension runs the companion's own protected world, byte for byte", async () => {
+  const built = await readFile("browser-extension/dist/protected-world.js", "utf8");
+  assert.ok(built.endsWith(`\n${protectedBrowserWorldBootstrapSource()}\n`));
+});
+
+test("the committed dist/ is exactly what the build produces", async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), "apply-pilot-extension-build-"));
+  try {
+    await buildBrowserExtension(directory);
+    const fresh = (await readdir(directory)).sort();
+    const committed = (await readdir("browser-extension/dist")).sort();
+    assert.deepEqual(committed, fresh);
+    for (const file of fresh) {
+      assert.equal(
+        await readFile(path.join("browser-extension/dist", file), "utf8"),
+        await readFile(path.join(directory, file), "utf8"),
+        `browser-extension/dist/${file} is stale: run npm run build:extension`
+      );
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+const PROHIBITED_IN_EXTENSION_CODE: ReadonlyArray<[string, RegExp]> = [
+  ["postMessage", /postMessage/],
+  ["main-world injection", /world\s*:|["']MAIN["']/],
+  ["click()", /\.click\s*\(/],
+  ["submit()", /\.submit\s*\(/],
+  ["requestSubmit", /requestSubmit/],
+  ["dispatchEvent", /dispatchEvent/],
+  ["focus()", /\.focus\s*\(/],
+  ["window.open", /window\.open\s*\(/],
+  ["navigation", /location\s*\.\s*(assign|replace|reload)\s*\(|location(\.href)?\s*=(?!=)/],
+  ["history", /\bhistory\s*\.\s*(back|forward|go|pushState|replaceState)/],
+  ["tab navigation", /chrome\.tabs\.(update|reload|goBack|goForward)/],
+  ["external messaging", /onMessageExternal|onConnectExternal/],
+  ["eval", /\beval\s*\(|new Function\s*\(/],
+  ["injected functions", /executeScript\s*\(\s*\{[^}]*func\s*:/s]
+];
+
+for (const file of ["dist/service-worker.js", "dist/form-filler.js"]) {
+  test(`${file} never submits, navigates, clicks or talks to page scripts`, async () => {
+    const source = await readFile(path.join("browser-extension", file), "utf8");
+    for (const [name, pattern] of PROHIBITED_IN_EXTENSION_CODE) {
+      assert.ok(!pattern.test(source), `${file} contains ${name}`);
+    }
+  });
+}
+
+test("the service worker injects only the two reviewed files, into the top frame", async () => {
+  const source = await readFile("browser-extension/dist/service-worker.js", "utf8");
+  const calls = source.match(/executeScript\s*\(/g) ?? [];
+  assert.equal(calls.length, 1);
+  assert.match(source, /var FILES = \["dist\/protected-world\.js", "dist\/form-filler\.js"\];/);
+  assert.match(source, /executeScript\(\{ target: \{ tabId, frameIds: \[0\] \}, files: FILES \}\)/);
+});
+
+test("the popup never sees the token and talks to no page", async () => {
+  const source = await readFile("browser-extension/popup.js", "utf8");
+  for (const pattern of [/browserToken/, /authorization/i, /postMessage/, /["']MAIN["']/, /fetch\s*\(/]) {
+    assert.ok(!pattern.test(source), String(pattern));
+  }
+});

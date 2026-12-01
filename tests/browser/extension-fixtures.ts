@@ -1,0 +1,100 @@
+// Synthetic, provider-shaped application forms for the extension tests. Structures are
+// hypothetical; no vendor markup or real applicant data was copied. Each page counts every way
+// it could be submitted, in its own (main) world.
+
+const INSTRUMENTATION = `<script>
+  window.__submitEvents = 0;
+  window.__submitClicks = 0;
+  window.__formSubmitCalls = 0;
+  document.addEventListener("submit", (event) => { window.__submitEvents += 1; event.preventDefault(); }, true);
+  document.addEventListener("click", (event) => {
+    if (event.target && event.target.closest && event.target.closest("[data-submit]")) window.__submitClicks += 1;
+  }, true);
+  HTMLFormElement.prototype.submit = function () { window.__formSubmitCalls += 1; };
+  HTMLFormElement.prototype.requestSubmit = function () { window.__formSubmitCalls += 1; };
+</script>`;
+
+export const EMPLOYER_URLS = {
+  greenhouse: "https://job-boards.greenhouse.io/synthetic-co/jobs/4000001",
+  lever: "https://jobs.lever.co/synthetic-co/11111111-2222-3333-4444-555555555555/apply",
+  ashby: "https://jobs.ashbyhq.com/synthetic-co/6f1c1a52-0000-4000-8000-000000000001/application"
+} as const;
+
+export type EmployerSite = keyof typeof EMPLOYER_URLS;
+
+export function greenhouseShapedHtml(options: { linkedinValue?: string } = {}): string {
+  return `<!doctype html><html><head><title>Synthetic Role at Synthetic Co</title>${INSTRUMENTATION}</head><body>
+    <h1>Synthetic Role</h1>
+    <form id="application-form" action="/synthetic-co/jobs/4000001/submit" method="post">
+      <h2>Apply for this job</h2>
+      <div><label for="first_name">First Name</label><input id="first_name" name="first_name" type="text" required></div>
+      <div><label for="last_name">Last Name</label><input id="last_name" name="last_name" type="text" required></div>
+      <div><label for="email">Email</label><input id="email" name="email" type="email" required></div>
+      <div><label for="phone">Phone</label><input id="phone" name="phone" type="tel"></div>
+      <div><label for="resume">Resume/CV</label><input id="resume" name="resume" type="file" required></div>
+      <div><label for="linkedin">LinkedIn Profile</label><input id="linkedin" name="linkedin" type="url"${options.linkedinValue ? ` value="${options.linkedinValue}"` : ""}></div>
+      <div><label for="work_auth">Are you legally authorized to work in the United States?</label>
+        <select id="work_auth" name="work_auth"><option value="" disabled selected>Select...</option><option value="1">Yes</option><option value="0">No</option></select></div>
+      <div><label for="certify"><input id="certify" name="certify" type="checkbox" required>I certify that the information above is true</label></div>
+      <button type="submit" id="submit_app" data-submit>Submit application</button>
+    </form>
+  </body></html>`;
+}
+
+export function leverShapedHtml(): string {
+  return `<!doctype html><html><head><title>Synthetic Co - Synthetic Role</title>${INSTRUMENTATION}</head><body>
+    <form id="lever-application" action="/synthetic-co/11111111-2222-3333-4444-555555555555/apply" method="post">
+      <h4>Submit your application</h4>
+      <ul>
+        <li><label for="name">Full name</label><input id="name" name="name" type="text" required></li>
+        <li><label for="lever-email">Email</label><input id="lever-email" name="email" type="email" required></li>
+        <li><label for="lever-phone">Phone</label><input id="lever-phone" name="phone" type="tel"></li>
+        <li><label for="urls-linkedin">LinkedIn URL</label><input id="urls-linkedin" name="urls[LinkedIn]" type="url"></li>
+        <li><label for="comments">Additional information</label><textarea id="comments" name="comments"></textarea></li>
+      </ul>
+      <button type="submit" id="btn-submit" data-submit>Submit application</button>
+    </form>
+  </body></html>`;
+}
+
+export function ashbyShapedHtml(): string {
+  return `<!doctype html><html><head><title>Synthetic Role @ Synthetic Co</title>${INSTRUMENTATION}</head><body><div id="root">
+    <h1>Synthetic Role</h1>
+    <div role="tablist">
+      <a role="tab" id="overview" href="#overview-panel">Overview</a>
+      <a role="tab" id="job-application-form" aria-selected="true" href="#form">Application</a>
+    </div>
+    <div tabindex="0" role="tabpanel" aria-labelledby="job-application-form" id="form">
+      <div><label for="_systemfield_name">Name</label><input id="_systemfield_name" name="_systemfield_name" type="text" required></div>
+      <div><label for="_systemfield_email">Email</label><input id="_systemfield_email" name="_systemfield_email" type="email" required></div>
+      <div><label for="q-why">Why this team?</label><textarea id="q-why" name="q-why" required></textarea></div>
+      <div><label for="q-linkedin">LinkedIn</label><input id="q-linkedin" name="q-linkedin" type="text"></div>
+      <button type="submit" id="submit-application" data-submit>Submit Application</button>
+    </div>
+  </div></body></html>`;
+}
+
+export function employerHtml(site: EmployerSite, options: { linkedinValue?: string } = {}): string {
+  if (site === "greenhouse") return greenhouseShapedHtml(options);
+  if (site === "lever") return leverShapedHtml();
+  return ashbyShapedHtml();
+}
+
+// What the applicant saved (synthetic). Keyed by the form's question text.
+export const SYNTHETIC_ANSWERS: Readonly<Record<string, Readonly<{ value: string; source: string; aiWritten?: boolean }>>> = {
+  "First Name": { value: "Sam", source: "Your application details" },
+  "Last Name": { value: "Synthetic", source: "Your application details" },
+  "Full name": { value: "Sam Synthetic", source: "Your application details" },
+  "Name": { value: "Sam Synthetic", source: "Your application details" },
+  "Email": { value: "sam.synthetic@example.com", source: "Your application details" },
+  "Phone": { value: "+1 555 0100", source: "Your application details" },
+  "LinkedIn Profile": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
+  "LinkedIn URL": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
+  "LinkedIn": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
+  "Are you legally authorized to work in the United States?": { value: "Yes", source: "Your saved answer" },
+  "Why this team?": {
+    value: "I like building careful tools that help people, and this team's work on reliable forms matches what I did on my last synthetic project.",
+    source: "Your master résumé",
+    aiWritten: true
+  }
+};

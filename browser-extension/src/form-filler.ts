@@ -1,0 +1,147 @@
+// Content script, injected by the service worker into the one tab the user opened with Apply,
+// in Chrome's isolated world, right after dist/protected-world.js. It drives the protected
+// world's capability and nothing else touches the employer's form. It never clicks, submits,
+// focuses, navigates or posts messages to the page, and it never sees the API token.
+
+import {
+  isFromOwnServiceWorker,
+  parseFillCommand,
+  type FillCommand
+} from "@/lib/browser-extension/messages";
+
+type Fence = { semanticRevision: number; applicantStateEpoch: number };
+
+type ProtectedCapability = {
+  handshake(): { version: number; state: string };
+  extract(): { kind: "OK"; candidateId: number; report: unknown } | { kind: "ERROR"; code: string };
+  sealCandidateWriterTargets(input: { candidateId: number; bindings: readonly unknown[] }): string;
+  verifyCandidate(input: { candidateId: number }): { status: "CURRENT"; report: unknown } | { status: "INVALID" };
+  writeCandidateField(input: { candidateId: number; request: unknown }): unknown;
+  disposeCandidate(input: { candidateId: number }): string;
+  snapshot(): Fence;
+  waitForChange(input: Fence & { timeoutMs: number }): Promise<Fence>;
+  dispose(): string;
+};
+
+const INSTALLED = "__applyPilotFormFillerV1";
+const CAPABILITY = "__applyPilotProtectedBrowserCapabilityV2";
+const QUIET_MS = 400;
+const QUIET_DEADLINE_MS = 8000;
+const HIGHLIGHT = "3px solid #d97706";
+
+(() => {
+  const scope = globalThis as unknown as Record<string, unknown>;
+  if (scope[INSTALLED]) return;
+  Object.defineProperty(scope, INSTALLED, { value: true, configurable: false, enumerable: false, writable: false });
+
+  const capability = scope[CAPABILITY] as ProtectedCapability | undefined;
+  let candidateId: number | null = null;
+  let readReport: string | null = null;
+
+  function ready(): ProtectedCapability | null {
+    if (!capability) return null;
+    try {
+      const shake = capability.handshake();
+      return shake.version === 2 && shake.state === "READY" ? capability : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Wait until the form has stopped changing (a React form may still be rendering).
+  async function quiet(world: ProtectedCapability): Promise<void> {
+    let fence = world.snapshot();
+    const deadline = Date.now() + QUIET_DEADLINE_MS;
+    while (Date.now() < deadline) {
+      const next = await world.waitForChange({ ...fence, timeoutMs: QUIET_MS });
+      if (next.semanticRevision === fence.semanticRevision && next.applicantStateEpoch === fence.applicantStateEpoch) return;
+      fence = next;
+    }
+  }
+
+  function releaseCandidate(world: ProtectedCapability): void {
+    if (candidateId !== null) world.disposeCandidate({ candidateId });
+    candidateId = null;
+    readReport = null;
+  }
+
+  function normalized(text: string | null | undefined): string {
+    return (text ?? "")
+      .normalize("NFKC")
+      .replace(/\s+/g, " ")
+      .replace(/\s*\*\s*$/, "")
+      .trim()
+      .toLowerCase();
+  }
+
+  // Outline each question the user still has to answer. Visual only: no value is read.
+  function highlight(questions: readonly string[]): number {
+    const wanted = new Set(questions.map(normalized));
+    let marked = 0;
+    for (const label of Array.from(document.querySelectorAll("label, legend"))) {
+      if (!wanted.has(normalized(label.textContent))) continue;
+      const target = label instanceof HTMLLabelElement
+        ? label.control ?? label
+        : label.closest("fieldset") ?? label;
+      if (target instanceof HTMLElement) {
+        target.style.setProperty("outline", HIGHLIGHT, "important");
+        target.style.setProperty("outline-offset", "2px", "important");
+        marked += 1;
+      }
+    }
+    return marked;
+  }
+
+  async function handle(command: FillCommand): Promise<unknown> {
+    const world = ready();
+    if (!world) return { kind: "ERROR", code: "PROTECTED_WORLD_UNAVAILABLE" };
+    switch (command.command) {
+      case "READ": {
+        releaseCandidate(world);
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          await quiet(world);
+          const extracted = world.extract();
+          if (extracted.kind === "OK") {
+            candidateId = extracted.candidateId;
+            readReport = JSON.stringify(extracted.report);
+            return { kind: "OK", report: extracted.report, url: location.href };
+          }
+          if (attempt === 1) return { kind: "ERROR", code: extracted.code };
+        }
+        return { kind: "ERROR", code: "FORM_STRUCTURE_UNSUPPORTED" };
+      }
+      case "SEAL":
+        if (candidateId === null) return "INVALID";
+        return world.sealCandidateWriterTargets({ candidateId, bindings: command.bindings });
+      case "WRITE": {
+        if (candidateId === null || readReport === null) return { verified: false, results: [] };
+        // Stop if the form is no longer exactly the one that was read and published.
+        const current = world.verifyCandidate({ candidateId });
+        if (current.status !== "CURRENT" || JSON.stringify(current.report) !== readReport) {
+          return { verified: false, results: [] };
+        }
+        const results: unknown[] = [];
+        for (const request of command.writes) {
+          const result = world.writeCandidateField({ candidateId, request });
+          results.push(result);
+          if ((result as { status?: unknown } | null)?.status === "FAILED") break;
+        }
+        return { verified: true, results };
+      }
+      case "HIGHLIGHT":
+        return { marked: highlight(command.questions) };
+      case "DISPOSE":
+        releaseCandidate(world);
+        world.dispose();
+        return "DISPOSED";
+    }
+  }
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    if (!isFromOwnServiceWorker(sender, chrome.runtime.id)) return false;
+    const command = parseFillCommand(message);
+    if (!command) return false;
+    handle(command).then(sendResponse, () => sendResponse({ kind: "ERROR", code: "CONTENT_SCRIPT_FAILED" }));
+    return true;
+  });
+})();

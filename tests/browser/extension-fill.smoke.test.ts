@@ -1,0 +1,200 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+
+import type { Page } from "playwright";
+
+import { EMPLOYER_URLS, greenhouseShapedHtml } from "./extension-fixtures";
+import { RUN_IDS, startExtensionHarness, type Harness } from "./extension-harness";
+
+let harness: Harness;
+
+before(async () => {
+  harness = await startExtensionHarness();
+});
+
+after(async () => {
+  await harness?.close();
+});
+
+async function submitCounters(page: Page) {
+  return page.evaluate(() => {
+    const scope = window as unknown as Record<string, number>;
+    return { events: scope.__submitEvents, clicks: scope.__submitClicks, calls: scope.__formSubmitCalls };
+  });
+}
+
+function finalizedRun(runId: string) {
+  return harness.waitFor(async () => harness.runs.get(runId)?.finalize ?? null, `finalize of ${runId}`);
+}
+
+test("Apply on a Greenhouse-shaped form fills the empty approved fields and never presses Submit", async () => {
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+  const finalize = await finalizedRun(RUN_IDS.greenhouse) as { outcome: string; steps: Array<{ result: string }> };
+  assert.equal(finalize.outcome, "COMPLETED");
+  assert.equal(await tab.inputValue("#first_name"), "Sam");
+  assert.equal(await tab.inputValue("#last_name"), "Synthetic");
+  assert.equal(await tab.inputValue("#email"), "sam.synthetic@example.com");
+  assert.equal(await tab.inputValue("#phone"), "+1 555 0100");
+  assert.equal(await tab.inputValue("#linkedin"), "https://www.linkedin.com/in/sam-synthetic");
+  assert.equal(await tab.$eval("#work_auth", (element) => (element as HTMLSelectElement).selectedOptions[0]?.textContent), "Yes");
+  assert.equal(await tab.$eval("#certify", (element) => (element as HTMLInputElement).checked), false, "attestations stay the user's");
+
+  const navigations: string[] = [];
+  tab.on("framenavigated", (frame) => {
+    if (frame === tab.mainFrame()) navigations.push(frame.url());
+  });
+  await tab.waitForTimeout(500);
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  assert.equal(tab.url(), EMPLOYER_URLS.greenhouse);
+  assert.deepEqual(navigations, [], "the extension never navigates the employer tab");
+  assert.ok(!harness.employerRequests.some((request) => request.method !== "GET"), "nothing was sent to the employer");
+
+  // The résumé and the attestation are left for the user, and outlined on the form.
+  const outlined = await tab.$$eval("input, select, textarea", (elements) =>
+    elements.filter((element) => (element as HTMLElement).style.outline.includes("solid")).map((element) => element.id));
+  assert.deepEqual(outlined.sort(), ["certify", "resume"]);
+});
+
+test("Lever- and Ashby-shaped forms fill the same way", async () => {
+  const applyPage = await harness.openApplyPage();
+  const lever = await harness.pressApply(applyPage, "apply-lever");
+  assert.equal((await finalizedRun(RUN_IDS.lever) as { outcome: string }).outcome, "COMPLETED");
+  assert.equal(await lever.inputValue("#name"), "Sam Synthetic");
+  assert.equal(await lever.inputValue("#urls-linkedin"), "https://www.linkedin.com/in/sam-synthetic");
+  assert.equal(await lever.inputValue("#comments"), "", "no source, so left for the user");
+  assert.deepEqual(await submitCounters(lever), { events: 0, clicks: 0, calls: 0 });
+
+  const ashby = await harness.pressApply(applyPage, "apply-ashby");
+  assert.equal((await finalizedRun(RUN_IDS.ashby) as { outcome: string }).outcome, "COMPLETED");
+  assert.equal(await ashby.inputValue("#_systemfield_name"), "Sam Synthetic");
+  assert.match(await ashby.inputValue("#q-why"), /^I like building careful tools/);
+  assert.deepEqual(await submitCounters(ashby), { events: 0, clicks: 0, calls: 0 });
+});
+
+test("the extension signed in from the browser session, then used only its bearer token", () => {
+  const session = harness.records.filter((record) => record.path === "/api/browser-extension/session");
+  assert.ok(session.length >= 1);
+  assert.ok(session.every((record) => record.authorization === "cookie" && record.status === 201));
+  assert.ok(session.every((record) => record.origin?.startsWith("chrome-extension://")));
+  const runCalls = harness.records.filter((record) => record.path.startsWith("/api/application-runs/") || record.path.startsWith("/api/browser-extension/r") || record.path === "/api/browser-extension/applies");
+  assert.ok(runCalls.length > 0);
+  assert.ok(runCalls.every((record) => record.authorization === "bearer"), JSON.stringify(runCalls));
+});
+
+test("page scripts cannot reach the extension", async () => {
+  const tab = harness.context.pages().find((page) => page.url() === EMPLOYER_URLS.lever)!;
+  const before = await tab.inputValue("#comments");
+  const probe = await tab.evaluate(async () => {
+    const scope = window as unknown as Record<string, unknown> & { chrome?: { runtime?: unknown } };
+    for (let index = 0; index < 20; index += 1) {
+      window.postMessage({ channel: "apply-pilot-fill/v1", command: "WRITE", writes: [] }, "*");
+      document.dispatchEvent(new CustomEvent("apply-pilot-fill/v1", { detail: { command: "READ" } }));
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return {
+      runtime: typeof scope.chrome?.runtime,
+      capability: typeof scope.__applyPilotProtectedBrowserCapabilityV2,
+      filler: typeof scope.__applyPilotFormFillerV1
+    };
+  });
+  assert.deepEqual(probe, { runtime: "undefined", capability: "undefined", filler: "undefined" });
+  assert.equal(await tab.inputValue("#comments"), before);
+});
+
+test("preserves a value typed before Fill", async () => {
+  harness.runs.get(RUN_IDS.greenhouse)!.fillAttempted = false;
+  harness.runs.get(RUN_IDS.greenhouse)!.finalize = null;
+  harness.employerOverrides.set(EMPLOYER_URLS.greenhouse, {
+    headers: { "content-type": "text/html; charset=utf-8" },
+    body: greenhouseShapedHtml({ linkedinValue: "https://www.linkedin.com/in/typed-by-me" })
+  });
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+    const finalize = await finalizedRun(RUN_IDS.greenhouse) as { steps: Array<{ result: string }> };
+    assert.equal(await tab.inputValue("#linkedin"), "https://www.linkedin.com/in/typed-by-me");
+    assert.ok(finalize.steps.some((step) => step.result === "PRESERVED_EXISTING"));
+    assert.equal(await tab.inputValue("#first_name"), "Sam");
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.greenhouse);
+  }
+});
+
+test("stops without writing when the form changed after reading", async () => {
+  const run = harness.runs.get(RUN_IDS.lever)!;
+  run.fillAttempted = false;
+  run.finalize = null;
+  let release!: () => void;
+  run.holdAcquire = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const acquireRequested = new Promise<void>((resolve) => {
+    run.onAcquireRequested = resolve;
+  });
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-lever");
+    await acquireRequested;
+    await tab.evaluate(() => {
+      const item = document.createElement("li");
+      item.innerHTML = '<label for="late">A question added late</label><input id="late" type="text">';
+      document.querySelector("ul")!.append(item);
+    });
+    release();
+    const finalize = await finalizedRun(RUN_IDS.lever) as { outcome: string; errorCode: string; steps: Array<{ result: string }> };
+    assert.equal(finalize.outcome, "STOPPED_EARLY");
+    assert.equal(finalize.errorCode, "FILL_TARGET_TRUST_LOST");
+    assert.ok(finalize.steps.every((step) => step.result === "NOT_ATTEMPTED"));
+    assert.equal(await tab.inputValue("#name"), "");
+    assert.equal(await tab.inputValue("#lever-email"), "");
+  } finally {
+    run.holdAcquire = null;
+    run.onAcquireRequested = null;
+  }
+});
+
+test("does not inject when the committed URL differs from the run target", async () => {
+  const run = harness.runs.get(RUN_IDS.ashby)!;
+  run.fillAttempted = false;
+  run.finalize = null;
+  const moved = `${EMPLOYER_URLS.ashby}?moved=1`;
+  harness.employerOverrides.set(EMPLOYER_URLS.ashby, { status: 302, headers: { location: moved } });
+  harness.employerOverrides.set(moved, { headers: { "content-type": "text/html" }, body: "<!doctype html><title>Moved</title><input id=x>" });
+  const publishesBefore = harness.records.filter((record) => record.path.endsWith("/form-inspection")).length;
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-ashby");
+    await harness.waitForPhase((phase) => phase === "WRONG_PAGE", "WRONG_PAGE");
+    assert.equal(tab.url(), moved);
+    assert.equal(harness.records.filter((record) => record.path.endsWith("/form-inspection")).length, publishesBefore);
+    assert.equal(await tab.evaluate(() => typeof (window as unknown as Record<string, unknown>).__applyPilotProtectedBrowserCapabilityV2), "undefined");
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.ashby);
+    harness.employerOverrides.delete(moved);
+  }
+});
+
+test("does nothing on a tab the user did not open with Apply", async () => {
+  const before = harness.records.length;
+  const page = await harness.context.newPage();
+  await page.goto(EMPLOYER_URLS.lever);
+  await page.waitForTimeout(1500);
+  assert.equal(await page.inputValue("#name"), "");
+  assert.equal(harness.records.length, before, "no API call at all");
+});
+
+test("another user's run in an Apply link fills nothing", async () => {
+  const before = harness.records.filter((record) => record.path.endsWith("/form-inspection")).length;
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-foreign");
+  await tab.waitForLoadState();
+  assert.match(await tab.textContent("body") ?? "", /isn't for your account/);
+  await tab.waitForTimeout(1000);
+  assert.equal(harness.records.filter((record) => record.path.endsWith("/form-inspection")).length, before);
+  assert.equal(harness.runs.get(RUN_IDS.foreign)!.finalize, null);
+
+  const badTicket = await harness.pressApply(applyPage, "apply-bad-ticket");
+  await badTicket.waitForLoadState();
+  assert.match(await badTicket.textContent("body") ?? "", /expired/);
+});
