@@ -66,7 +66,7 @@ test("denied and unavailable auth states are safe and disclose no deployment con
   );
 });
 
-test("signup and login preserve approved-session redirects and the existing Google OAuth action", () => {
+test("signup and login keep the allowlist check; login redirects approved sessions; Google OAuth is unchanged", () => {
   const signupPath = path.join(repositoryRoot, "app/(public)/signup/page.tsx");
   const loginPath = path.join(repositoryRoot, "app/(public)/login/page.tsx");
   const googleButtonPath = path.join(repositoryRoot, "components/google-sign-in-button.tsx");
@@ -77,8 +77,9 @@ test("signup and login preserve approved-session redirects and the existing Goog
     const source = readFileSync(routePath, "utf8");
     assert.match(source, /await auth\(\)/);
     assert.match(source, /isEmailAllowedForAuth/);
-    assert.match(source, /redirect\("\/dashboard"\)/);
   }
+  // Signup is the one-question flow (QA-0): an approved session continues it instead of leaving.
+  assert.match(readFileSync(loginPath, "utf8"), /redirect\("\/dashboard"\)/);
 
   const googleButtonSource = readFileSync(googleButtonPath, "utf8");
   assert.match(
