@@ -1078,3 +1078,153 @@ test("a refused turn-on shows the server's message and keeps the switch", async 
     await mounted.cleanup();
   }
 });
+
+// After a refused Fill. Synthetic version of a live case: Assisted Fill was off, so the server
+// refused the Fill acquisition (FILL_POLICY_DENIED) before any attempt existed. The page then
+// said "couldn't confirm what Fill did" for good, until the companion restarted. A refusal the
+// companion reports as REJECTED dispatched nothing, so once Fill is on and the form is read again,
+// Fill is offered again. Ambiguous outcomes, and a durable status that shows an attempt, still block.
+
+type FillCommand = NonNullable<B1Status["fillCommand"]>;
+
+// A stand-in for the companion's Fill command record: it answers Fill with `onFill` and, like the
+// coordinator, forgets the last Fill result after a clean read of the form.
+function fakeCompanion(onFill: () => Promise<B1Status> | B1Status | FillCommand) {
+  let fillCommand: FillCommand | undefined;
+  const statusNow = () => readStatus(reviewedPacket(), fillCommand ? { fillCommand } : {});
+  return async (command: B1Command): Promise<B1Status> => {
+    if (command.type === "INSPECT_FORM") fillCommand = undefined;
+    if (command.type !== "FILL_APPROVED_FIELDS") return statusNow();
+    const result = await onFill();
+    if ("outcome" in result) {
+      fillCommand = result;
+      return statusNow();
+    }
+    return result;
+  };
+}
+
+function fillPrimary(container: HTMLElement): HTMLButtonElement | null {
+  return container.querySelector<HTMLButtonElement>('[data-primary-action="FILL"]');
+}
+
+function fillDispatches(mounted: Mounted): number {
+  return mounted.bindingCalls.filter((type) => type === "FILL_APPROVED_FIELDS").length;
+}
+
+async function readFormAgain(mounted: Mounted): Promise<void> {
+  const retry = button(mounted.container, "Retry connection");
+  if (retry) await click(retry, "Retry connection");
+  await click(button(mounted.container, "Read the form again"), "Read the form again");
+  await flush();
+}
+
+test("a refused Fill dispatched nothing: after Fill is turned on and the form is read again, Fill is offered again", async () => {
+  let mode: "PREPARE_ONLY" | "FILL_AND_REVIEW" = "PREPARE_ONLY";
+  const mounted = await mount({
+    packet: reviewedPacket(),
+    acknowledge: true,
+    onFetch: (url, init) => {
+      if (url !== POLICY_URL) return undefined;
+      if (init?.method === "PATCH") {
+        mode = "FILL_AND_REVIEW";
+        return Promise.resolve(json({ ...POLICY, mode, changed: true, revokedExecutionTokenCount: 0 }));
+      }
+      return Promise.resolve(json({ ...POLICY, mode }));
+    }
+  });
+  try {
+    mounted.setBinding(fakeCompanion(() => mode === "FILL_AND_REVIEW"
+      ? { outcome: "FINALIZED" }
+      : { outcome: "REJECTED", errorCode: "FILL_POLICY_DENIED" }));
+    await refreshStatus(mounted);
+    assert.equal(fillPrimary(mounted.container)?.disabled, false, "Fill is offered before the refusal");
+
+    await click(fillPrimary(mounted.container), "Fill");
+    await flush();
+    assert.equal(fillDispatches(mounted), 1);
+    let snapshot = primarySnapshot(mounted.container);
+    assert.equal(snapshot.action, "FILL");
+    assert.equal(snapshot.disabled, true, "Fill waits for a fresh read after the refusal");
+    assert.match(snapshot.reason, /Fill didn't start/);
+
+    await click(button(mounted.container, "Turn on Fill for this form"), "Turn on Fill for this form");
+    await click(button(mounted.container, "Turn on Fill"), "Turn on Fill");
+    await flush();
+    assert.equal(mode, "FILL_AND_REVIEW");
+
+    await readFormAgain(mounted);
+    snapshot = primarySnapshot(mounted.container);
+    assert.equal(snapshot.action, "FILL");
+    assert.equal(snapshot.disabled, false, `Fill is offered again; reason was: ${snapshot.reason}`);
+    assert.doesNotMatch(mounted.container.textContent ?? "", /couldn't confirm what Fill did/);
+
+    await click(fillPrimary(mounted.container), "Fill");
+    await flush();
+    assert.equal(fillDispatches(mounted), 2, "the second Fill is sent once");
+  } finally {
+    await mounted.cleanup();
+  }
+});
+
+test("an ambiguous Fill outcome stays blocked after reading the form again, even if the durable status shows no attempt", async () => {
+  const cases: ReadonlyArray<Readonly<{ name: string; onFill: () => Promise<B1Status> | B1Status | FillCommand }>> = [
+    { name: "the companion's answer was lost (network failure or timeout)", onFill: () => Promise.reject(new Error("binding result lost")) },
+    { name: "the companion's answer couldn't be read", onFill: () => ({ state: "TARGET_OPEN", runId: RUN_ID } as B1Status) },
+    { name: "the Fill command was dispatched and is still settling", onFill: () => ({ outcome: "RECOVERY_PENDING" }) }
+  ];
+  for (const entry of cases) {
+    const mounted = await mount({ packet: reviewedPacket(), acknowledge: true });
+    try {
+      mounted.setBinding(fakeCompanion(entry.onFill));
+      await refreshStatus(mounted);
+      await click(fillPrimary(mounted.container), "Fill");
+      await flush();
+      assert.equal(fillDispatches(mounted), 1, entry.name);
+
+      await readFormAgain(mounted);
+      assert.equal(fillPrimary(mounted.container)?.disabled ?? true, true, `${entry.name}: Fill stays blocked`);
+      const before = fillDispatches(mounted);
+      fillPrimary(mounted.container)?.click();
+      await flush();
+      assert.equal(fillDispatches(mounted), before, `${entry.name}: Fill is never sent again`);
+    } finally {
+      await mounted.cleanup();
+    }
+  }
+});
+
+test("a refused Fill is never offered again when the durable Fill status shows an attempt", async () => {
+  let attemptRecorded = false;
+  const mounted = await mount({
+    packet: reviewedPacket(),
+    acknowledge: true,
+    onFetch: (url) => {
+      if (!attemptRecorded) return undefined;
+      if (url === `/api/application-runs/${RUN_ID}/fill-attempt`) return Promise.resolve(json(completedFill()));
+      if (url === `/api/application-runs/${RUN_ID}`) {
+        return Promise.resolve(json({ run: run({ state: "READY_FOR_USER_SUBMISSION", stateVersion: 8 }) }));
+      }
+      return undefined;
+    }
+  });
+  try {
+    // Another window used this application's one Fill first.
+    mounted.setBinding(fakeCompanion(() => {
+      attemptRecorded = true;
+      return { outcome: "REJECTED", errorCode: "FILL_ALREADY_IN_PROGRESS" };
+    }));
+    await refreshStatus(mounted);
+    await click(fillPrimary(mounted.container), "Fill");
+    await flush();
+    assert.equal(fillDispatches(mounted), 1);
+
+    await readFormAgain(mounted);
+    assert.equal(fillPrimary(mounted.container)?.disabled ?? true, true, "Fill stays blocked");
+    fillPrimary(mounted.container)?.click();
+    await flush();
+    assert.equal(fillDispatches(mounted), 1, "Fill is never sent again");
+  } finally {
+    await mounted.cleanup();
+  }
+});
