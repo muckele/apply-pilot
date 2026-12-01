@@ -1,0 +1,186 @@
+// Pure (fetch is injected): bundled into the extension's service worker, the only place the
+// token ever lives. Content scripts and extension pages never call the API.
+
+export class ExtensionApiError extends Error {
+  readonly status: number;
+  readonly code: string | null;
+
+  constructor(status: number, code: string | null, message: string) {
+    super(message);
+    this.name = "ExtensionApiError";
+    this.status = status;
+    this.code = code;
+  }
+}
+
+export type TokenStore = {
+  get(): Promise<string | null>;
+  set(token: string, expiresAt: string): Promise<void>;
+  clear(): Promise<void>;
+};
+
+type FetchLike = (url: string, init: RequestInit) => Promise<Response>;
+
+export type ArmedRun = Readonly<{
+  id: string;
+  state: string;
+  stateVersion: number;
+  applyUrl: string;
+  applyHost: string;
+  formInspectionVersion: number;
+  answerPacketVersion: number;
+  jobTitle: string;
+  company: string;
+}>;
+
+const PRODUCTION_APP_ORIGIN = "https://apply-pilot-sepia.vercel.app";
+export const DEFAULT_APP_ORIGIN = PRODUCTION_APP_ORIGIN;
+
+// The Apply Pilot origins the manifest grants: production, or Apply Pilot running on this
+// computer (any localhost port).
+export function isAllowedAppOrigin(value: string): boolean {
+  if (value === PRODUCTION_APP_ORIGIN) return true;
+  try {
+    const url = new URL(value);
+    return url.protocol === "http:" && url.hostname === "localhost" && url.origin === value;
+  } catch {
+    return false;
+  }
+}
+
+async function errorFrom(response: Response): Promise<ExtensionApiError> {
+  const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
+  return new ExtensionApiError(
+    response.status,
+    typeof body?.code === "string" ? body.code : null,
+    typeof body?.error === "string" ? body.error : `Apply Pilot answered ${response.status}.`
+  );
+}
+
+export function createExtensionApiClient(input: Readonly<{
+  appOrigin: string;
+  fetch: FetchLike;
+  tokenStore: TokenStore;
+}>) {
+  if (!isAllowedAppOrigin(input.appOrigin)) throw new Error("Unsupported Apply Pilot origin.");
+  const origin = input.appOrigin;
+
+  async function mintToken(): Promise<string> {
+    const response = await input.fetch(`${origin}/api/browser-extension/session`, {
+      method: "POST",
+      credentials: "include",
+      cache: "no-store",
+      redirect: "error"
+    });
+    if (response.status === 401) {
+      throw new ExtensionApiError(401, "SIGNED_OUT", "Sign in to Apply Pilot in this browser.");
+    }
+    if (!response.ok) throw await errorFrom(response);
+    const body = await response.json() as { token?: unknown; expiresAt?: unknown };
+    if (typeof body.token !== "string" || !body.token.startsWith("jmc_") || typeof body.expiresAt !== "string") {
+      throw new ExtensionApiError(502, null, "Apply Pilot returned an unexpected sign-in.");
+    }
+    await input.tokenStore.set(body.token, body.expiresAt);
+    return body.token;
+  }
+
+  async function send(token: string, method: string, path: string, body?: unknown): Promise<Response> {
+    return input.fetch(`${origin}${path}`, {
+      method,
+      credentials: "omit",
+      cache: "no-store",
+      redirect: "error",
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { "content-type": "application/json" })
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) })
+    });
+  }
+
+  // A 401 means the token ran out or was revoked: mint one more from the browser session and
+  // retry once. A second 401 is final.
+  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    let token = await input.tokenStore.get() ?? await mintToken();
+    let response = await send(token, method, path, body);
+    if (response.status === 401) {
+      await input.tokenStore.clear();
+      token = await mintToken();
+      response = await send(token, method, path, body);
+    }
+    if (!response.ok) throw await errorFrom(response);
+    return await response.json() as T;
+  }
+
+  const run = (runId: string) => `/api/application-runs/${encodeURIComponent(runId)}`;
+
+  return {
+    origin,
+    mintToken,
+    async signOut() {
+      const token = await input.tokenStore.get();
+      await input.tokenStore.clear();
+      if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => undefined);
+    },
+    applies: (runId: string, ticket: string) =>
+      request<{ run: ArmedRun }>("POST", "/api/browser-extension/applies", { runId, ticket }),
+    getRun: (runId: string) => request<{ run: { state: string; stateVersion: number } }>("GET", run(runId)),
+    publishInspection: (runId: string, body: {
+      expectedStateVersion: number;
+      expectedFormInspectionVersion: number;
+      expectedAnswerPacketVersion: number;
+      observedUrl: string;
+      inspectionReport: unknown;
+    }) => request<{ run: { id: string; state: string; stateVersion: number }; current: PublicPacket }>(
+      "POST", `${run(runId)}/form-inspection`, body
+    ),
+    writerBindings: (runId: string, body: { observedUrl: string; inspectionReport: unknown }) =>
+      request<{ formFingerprint: string; bindings: unknown[] }>(
+        "POST", `/api/browser-extension/runs/${encodeURIComponent(runId)}/writer-bindings`, body
+      ),
+    acquireFill: (runId: string, expectedStateVersion: number) =>
+      request<unknown>("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion }),
+    finalizeFill: (runId: string, body: unknown) => request<unknown>("PATCH", `${run(runId)}/fill-attempt`, body),
+    answerPacket: (runId: string) => request<{ runId: string; current: PublicPacket | null }>("GET", `${run(runId)}/answer-packet`),
+    reviewAnswer: (runId: string, answerId: string, answerPacketVersion: number) =>
+      request<unknown>("POST", `${run(runId)}/answers/${encodeURIComponent(answerId)}/review`, {
+        status: "APPROVED",
+        answerPacketVersion
+      }),
+    completeByUser: (runId: string) =>
+      request<{ run: { state: string } }>("POST", `${run(runId)}/complete-by-user`, {
+        attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE"
+      })
+  };
+}
+
+export type ExtensionApiClient = ReturnType<typeof createExtensionApiClient>;
+
+// The owner-safe packet as GET /answer-packet and the publish route return it.
+export type PublicPacketAnswer = Readonly<{
+  id: string;
+  normalizedFieldKey: string;
+  question: string | null;
+  fieldType: string;
+  classification: unknown;
+  disposition: string;
+  dispositionReason: string | null;
+  choices: readonly Readonly<{ key: string; label: string; disabled: boolean }>[];
+  proposal: unknown;
+  required: boolean;
+  requiresReview: boolean;
+  sensitive: boolean;
+  valueRedacted: boolean;
+  status: string;
+  reviewedByUser: boolean;
+  reviewedAt: string | null;
+}>;
+
+export type PublicPacket = Readonly<{
+  inspectionVersion: number;
+  answerPacketVersion: number;
+  packetHash: string | null;
+  reviewedAt: string | null;
+  summary: Readonly<Record<string, unknown>>;
+  answers: readonly PublicPacketAnswer[];
+}>;

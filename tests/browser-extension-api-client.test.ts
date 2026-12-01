@@ -1,0 +1,108 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createExtensionApiClient, isAllowedAppOrigin } from "@/lib/browser-extension/api-client";
+
+function memoryStore(initial: string | null = null) {
+  let token = initial;
+  return {
+    get: async () => token,
+    set: async (value: string) => {
+      token = value;
+    },
+    clear: async () => {
+      token = null;
+    },
+    peek: () => token
+  };
+}
+
+type Call = { url: string; init: RequestInit };
+
+function json(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+}
+
+test("only production and this computer's Apply Pilot are allowed origins", () => {
+  assert.equal(isAllowedAppOrigin("https://apply-pilot-sepia.vercel.app"), true);
+  assert.equal(isAllowedAppOrigin("http://localhost:3000"), true);
+  assert.equal(isAllowedAppOrigin("http://localhost:51234"), true);
+  for (const bad of ["https://evil.example", "http://127.0.0.1:3000", "https://localhost:3000", "http://localhost:3000/", "javascript:alert(1)"]) {
+    assert.equal(isAllowedAppOrigin(bad), false, bad);
+  }
+  assert.throws(() => createExtensionApiClient({ appOrigin: "https://evil.example", fetch: async () => json(200, {}), tokenStore: memoryStore() }));
+});
+
+test("mints from the browser session first, then sends only the bearer token", async () => {
+  const calls: Call[] = [];
+  const store = memoryStore();
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: store,
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith("/api/browser-extension/session")) return json(201, { token: "jmc_one", expiresAt: "2026-12-01T20:00:00.000Z" });
+      return json(200, { runId: "r", current: null });
+    }
+  });
+  await client.answerPacket("clz8w7m9a0002qwer1234tyui");
+  assert.equal(calls[0].init.credentials, "include");
+  assert.equal(calls[0].init.method, "POST");
+  assert.equal(calls[1].init.credentials, "omit");
+  assert.equal(calls[1].init.redirect, "error");
+  assert.equal((calls[1].init.headers as Record<string, string>).authorization, "Bearer jmc_one");
+  assert.equal(store.peek(), "jmc_one");
+});
+
+test("re-mints once after a 401, then gives up", async () => {
+  const calls: string[] = [];
+  let minted = 0;
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_stale"),
+    fetch: async (url, init) => {
+      calls.push(`${init.method} ${url.replace("http://localhost:3000", "")} ${(init.headers as Record<string, string> | undefined)?.authorization ?? ""}`);
+      if (url.endsWith("/session")) {
+        minted += 1;
+        return json(201, { token: `jmc_fresh${minted}`, expiresAt: "2026-12-01T20:00:00.000Z" });
+      }
+      return json(401, { error: "expired" });
+    }
+  });
+  await assert.rejects(client.answerPacket("clz8w7m9a0002qwer1234tyui"), { status: 401 });
+  assert.deepEqual(calls, [
+    "GET /api/application-runs/clz8w7m9a0002qwer1234tyui/answer-packet Bearer jmc_stale",
+    "POST /api/browser-extension/session ",
+    "GET /api/application-runs/clz8w7m9a0002qwer1234tyui/answer-packet Bearer jmc_fresh1"
+  ]);
+});
+
+test("a signed-out browser is reported as SIGNED_OUT, and API errors keep their code", async () => {
+  const signedOut = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore(),
+    fetch: async () => json(401, { error: "Authentication required" })
+  });
+  await assert.rejects(signedOut.answerPacket("clz8w7m9a0002qwer1234tyui"), { code: "SIGNED_OUT" });
+
+  const gated = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async () => json(403, { error: "Fill is not allowed by the current automation policy.", code: "FILL_POLICY_DENIED" })
+  });
+  await assert.rejects(gated.acquireFill("clz8w7m9a0002qwer1234tyui", 3), { status: 403, code: "FILL_POLICY_DENIED" });
+});
+
+test("completion is the user's own attestation", async () => {
+  let sent: unknown = null;
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async (_url, init) => {
+      sent = JSON.parse(String(init.body));
+      return json(200, { run: { state: "COMPLETED_BY_USER" } });
+    }
+  });
+  await client.completeByUser("clz8w7m9a0002qwer1234tyui");
+  assert.deepEqual(sent, { attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE" });
+});
