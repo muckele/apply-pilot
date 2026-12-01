@@ -225,6 +225,33 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
    - live employer steps;
    - the non-negotiables.
 
+### D039 — Quick Apply: AI-written answers, the user's Submit, and a Chrome extension
+**Status:** owner-approved 2026-11-30 ("Yes, extension").
+
+**Why.** In the 2026-11-30 live Ashby trial, the companion flow took ten steps and Fill covered 2 of 12 fields. The owner said: "It needs to be like a quick apply button … If we leave it like this, then users are just not going to utilize the service." The design is in `docs/superpowers/specs/2026-11-30-quick-apply-design.md`.
+
+1. **AI writes the answers; the user presses Submit.**
+   - Apply Pilot drafts every answer from the user's own background, under the existing truth checks.
+   - The user presses the employer's Submit. D027 is unchanged.
+2. **The Chrome extension is the main way Fill reaches a form,** in the user's own browser.
+   - The Apply page's copy-and-paste answers stay for anyone without it, so D016's rule that no extension is required for core value still holds.
+   - The hosted managed workspace (old P2) waits for evidence that installing the extension loses users.
+   - The local companion stays as a test rig. It is not a user surface.
+3. **Details are entered once, in a sign-up that asks one question per screen** (the owner, later on 2026-11-30).
+   - The sign-up is the guided sign-up goal (G-1), moved from M2 into M1 as QA-0. It builds the profile that the résumé, tailoring, form answers and recommendations use.
+   - It asks work authorization, sponsorship and the voluntary demographic questions once. Fill then uses those answers exactly as given. They are never written by AI, never sent to AI, and never used for matching. This amends D035 D-L, and was spec §8 decision 1.
+4. **Follow-on choices, approved 2026-11-30 as recommended** ("Yes, all five"; spec §8):
+   - **Fill straight after Apply.** Apply fills the form at once, and the user checks the filled form before Submit. This amends D034 item 4 and D035 D-H for extension runs. Nothing is sent until the user presses Submit.
+   - **Credits.** AI-written answers come out of the job's existing credit, at no extra charge.
+   - **Chrome Web Store.** The developer account (about $5, one time, on the owner's Google account) is registered at QA-6, before M2. The owner self-beta uses the unpacked extension until then.
+   - **Sites.** Greenhouse, Lever and Ashby first; Workday later.
+   - **Reminder emails.** A transactional provider such as Resend or Postmark, chosen with WP2.1, sends at most three reminders, each with one-click unsubscribe. Opening the account and its spending stay the owner's own step.
+5. **Unchanged:**
+   - no auto-submit;
+   - no CAPTCHA, login or email-code handling;
+   - sensitive answers never inferred, generated or sent to AI;
+   - the budget ledger and user isolation.
+
 ## 3. Still requires an explicit decision
 
 - Provider/region/account plan, DPA/retention terms, funded experiment budget, and credentials.
