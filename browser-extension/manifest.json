@@ -3,8 +3,16 @@
   "name": "Apply Pilot Capture",
   "version": "0.1.0",
   "description": "Review and save the active job posting to Apply Pilot. Never submits applications.",
-  "permissions": ["activeTab", "scripting", "storage"],
-  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoizAZUPBRUPz74sbu6cnTD/bVJUBO0RbEaIb3yiTodaFQGp6UwKH81HTIqcWT/UlILaw2JpTW3niYrdy593nC40kEmVoY9abCKPLYR71PQRAJMmEVycJV5xQnr7/zKv85yXElzvh4gBw6wAu6MR8PXUnKVdTaARyXsETk9GQvhbU3EsyiD64UZYmWrY7ha4NqfI58Op43y1mFu6/D0tr6RAW9PRCFBWb0HUjRVOMCuCtWRv3Ozdu/06rPa2WPxYs3VlHaRHlLUm8u5SFayBiTWemag1Jxbnu5IU+Ck2f7qQdqp2L++o56h93YPTlPkMl0EpclZJMJPC23VxKS67vNQIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "action": {
     "default_title": "Save job to Apply Pilot",
     "default_popup": "popup.html"
