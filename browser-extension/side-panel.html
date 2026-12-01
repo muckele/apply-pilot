@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Apply Pilot</title>
+    <link rel="stylesheet" href="side-panel.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 58 56" xmlns="http://www.w3.org/2000/svg">
+          <rect x="1" y="34" width="8" height="20" rx="4" fill="#7EE0A7" />
+          <rect x="13" y="27" width="8" height="27" rx="4" fill="#58CC8D" />
+          <rect x="25" y="20" width="8" height="34" rx="4" fill="#35B779" />
+          <rect x="37" y="11" width="8" height="43" rx="4" fill="#1E7C54" />
+          <rect x="49" y="2" width="8" height="52" rx="4" fill="#0C3B2E" />
+        </svg>
+      </div>
+      <div>
+        <h1 id="title">Apply Pilot</h1>
+        <p>You press Submit. Apply Pilot never does.</p>
+      </div>
+    </header>
+    <main>
+      <p id="message" class="message" role="status" aria-live="polite"></p>
+      <section id="ask" class="ask hidden" aria-labelledby="ask-title">
+        <h2 id="ask-title">Did it go through?</h2>
+        <p>After you press the employer's Submit, tell Apply Pilot so it records the application.</p>
+        <div class="actions">
+          <button id="yes" class="primary" type="button">Yes, it went through</button>
+          <button id="not-yet" class="secondary" type="button">Not yet</button>
+        </div>
+      </section>
+      <section id="left" class="hidden" aria-labelledby="left-title">
+        <h2 id="left-title">Left for you</h2>
+        <ul id="left-list" class="rows"></ul>
+      </section>
+      <section id="all" class="hidden" aria-labelledby="all-title">
+        <h2 id="all-title">Every answer</h2>
+        <ul id="all-list" class="rows"></ul>
+      </section>
+    </main>
+    <script src="dist/side-panel.js"></script>
+  </body>
+</html>

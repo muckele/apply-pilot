@@ -8,6 +8,7 @@
   "permissions": [
     "activeTab",
     "scripting",
+    "sidePanel",
     "storage"
   ],
   "host_permissions": [
@@ -25,6 +26,9 @@
   "action": {
     "default_title": "Apply Pilot",
     "default_popup": "popup.html"
+  },
+  "side_panel": {
+    "default_path": "side-panel.html"
   },
   "externally_connectable": {
     "ids": [],

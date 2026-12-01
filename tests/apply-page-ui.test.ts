@@ -647,7 +647,7 @@ test("a saved empty review whose re-score failed keeps a way on: step 2's own Up
 
 test("step 5 waits for Prepare, then shows the start command for the prepared run", async () => {
   await withPage({}, async (harness) => {
-    assert.match(harness.container.querySelector("#step-5")?.textContent ?? "", /After Prepare, start the Apply Pilot browser here\./u);
+    assert.match(harness.container.querySelector("#step-5")?.textContent ?? "", /After Prepare, press Apply here\./u);
     assert.equal(harness.container.querySelector("[data-browser-step]"), null);
   });
   const prepared = prepareStateFromFacts({ ...PREPARE_FACTS, run: { id: "clz8w7m9a0004qwer1234tyui", applyHost: "jobs.example.com", state: "READY", blockingReason: null, errorCategory: null } } as never);
@@ -676,6 +676,45 @@ test("step 5 keeps the start command and sign-in code for a run anywhere from RE
       assert.equal(harness.container.querySelector("#step-5 [data-browser-step]"), null, state);
     });
   }
+});
+
+test("step 5's Apply opens the run's ticketed link in a new tab, and opens the copy-and-paste answers", async () => {
+  const href = `/apply-go/${RUN_ID}?t=123.${"a".repeat(43)}`;
+  const calls: string[] = [];
+  const harness = createDomHarness({
+    fetch: (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response("{}");
+    }) as typeof fetch,
+    confirm: () => true
+  });
+  Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
+  try {
+    await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runAt("READY"), applyHref: href })));
+    const link = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
+    assert.equal(link.textContent, "Apply");
+    assert.equal(link.getAttribute("href"), href);
+    assert.equal(link.getAttribute("target"), "_blank");
+    assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+    // The companion stays as the owner's diagnostic, folded away.
+    assert.ok(harness.container.querySelector("#step-5 details [data-browser-start-command]"));
+    const ownDetails = [...harness.container.querySelectorAll("details")].find((node) => node.querySelector("summary")?.textContent === "Apply on my own")!;
+    assert.equal(ownDetails.open, false);
+    link.addEventListener("click", (event) => event.preventDefault());
+    await act(async () => { link.click(); });
+    assert.equal(ownDetails.open, true);
+    assert.ok(calls.includes("/api/jobs/job-1/apply-return"), "records that the application was opened");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("without a ticketed link, step 5 keeps the companion as it was", async () => {
+  await withPage({ prepare: runAt("READY"), applyHref: null }, async (harness) => {
+    assert.equal(harness.container.querySelector("#step-5 [data-apply-link]"), null);
+    assert.equal(harness.container.querySelector("#step-5 details [data-browser-start-command]"), null);
+    assert.equal(harness.container.querySelector("#step-5 [data-browser-start-command]")?.textContent, START_COMMAND);
+  });
 });
 
 test("without an app origin, step 5 still says how to continue and offers the sign-in code", async () => {

@@ -8,6 +8,7 @@ import { JobDocumentWorkspace } from "@/components/job-document-workspace";
 import { MatchCard } from "@/components/job-workspace/match-card";
 import { ScoreJobButton } from "@/components/job-workspace/score-job-button";
 import { useInPageConfirm } from "@/components/ui/in-page-confirm";
+import { ApplyButton } from "@/components/apply-page/apply-button";
 import { BrowserStep } from "@/components/apply-page/browser-step";
 import { DocumentsStep } from "@/components/apply-page/documents-step";
 import { ExperienceStep } from "@/components/apply-page/experience-step";
@@ -37,6 +38,8 @@ export type ApplyPageProps = {
   tailorServer: { quote: ReturnType<typeof buildDocumentCreationQuote>; generationAvailable: boolean };
   /** The canonical origin for the companion's --app-origin (null when the server can't determine one). */
   appOrigin: string | null;
+  /** The ticketed /apply-go link for the prepared run (null when the server can't sign one). */
+  applyHref?: string | null;
   answeredYes?: boolean;
 };
 
@@ -51,8 +54,10 @@ export function matchResultLine(fit: number, confidence: number | null): string 
   return fit >= 85 && confidence !== null && confidence >= 85 ? head : `${head} Assisted Fill needs an A, with confidence of 85 or more.`;
 }
 
-export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, answeredYes = false }: ApplyPageProps) {
+export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, answeredYes = false }: ApplyPageProps) {
   const [pendingFactChanges, setPendingFactChanges] = useState(false);
+  // Pressing Apply also opens "Apply on my own", so the copy-and-paste answers are there without the extension.
+  const [applyPressed, setApplyPressed] = useState(false);
   const liveRun = useRunProgress(prepare.run?.id ?? null, progressInput?.run ?? null);
   const progress = progressInput && prepare.run ? deriveApplyProgress({ ...progressInput, run: liveRun }) : serverProgress;
   // The run's state as last read (the tab may have been away while the run moved on).
@@ -167,16 +172,26 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
       </section>
 
       <section id="step-5" className="job-card job-section" aria-labelledby="browser-heading">
-        <h2 id="browser-heading" tabIndex={-1} className="job-section-title">Open the Apply Pilot browser</h2>
+        <h2 id="browser-heading" tabIndex={-1} className="job-section-title">Apply</h2>
         {prepare.run && runState !== null && BROWSER_RUN_STATES.has(runState) ? (
-          <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
+          <>
+            {applyHref ? <ApplyButton href={applyHref} jobId={jobId} onOpened={() => setApplyPressed(true)} /> : null}
+            {applyHref ? (
+              <details className="job-disclosure">
+                <summary>Or use the Apply Pilot browser from a terminal</summary>
+                <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
+              </details>
+            ) : (
+              <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
+            )}
+          </>
         ) : (
-          <p className="job-note">After Prepare, start the Apply Pilot browser here.</p>
+          <p className="job-note">After Prepare, press Apply here.</p>
         )}
       </section>
 
       {/* Open when it's the way to apply: after "Yes, I applied", or without application automation. */}
-      <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || undefined}>
+      <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || applyPressed || undefined}>
         <summary>Apply on my own</summary>
         <ApplyKit view={kit} answeredYes={answeredYes} />
       </details>

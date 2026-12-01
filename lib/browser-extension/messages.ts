@@ -57,12 +57,14 @@ export function isFromOwnServiceWorker(sender: MessageSenderLike, runtimeId: str
 }
 
 // The service worker accepts requests only from its own extension pages (popup, side panel),
-// never from a content script or another extension.
+// never from a content script or another extension. Chrome sets sender.url to the sending
+// document's URL, so a content script (whose URL is the web page) can never pass.
 export function isFromOwnExtensionPage(sender: MessageSenderLike, runtimeId: string): boolean {
+  const origin = `chrome-extension://${runtimeId}`;
   return sender.id === runtimeId &&
-    sender.tab === undefined &&
     typeof sender.url === "string" &&
-    sender.url.startsWith(`chrome-extension://${runtimeId}/`);
+    sender.url.startsWith(`${origin}/`) &&
+    (sender.origin === undefined || sender.origin === origin);
 }
 
 export type PanelRequest =
@@ -73,7 +75,6 @@ export type PanelRequest =
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "CAPTURE_JOB"; job: Record<string, unknown> }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "TAB_STATE"; tabId: number }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "APPROVE"; tabId: number; answerId: string }>
-  | Readonly<{ channel: typeof PANEL_CHANNEL; request: "FILL_AGAIN"; tabId: number }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "COMPLETE"; tabId: number }>;
 
 export function parsePanelRequest(value: unknown): PanelRequest | null {
@@ -90,7 +91,6 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
     case "CAPTURE_JOB":
       return exactKeys(value, ["channel", "request", "job"]) && isRecord(value.job) ? value as PanelRequest : null;
     case "TAB_STATE":
-    case "FILL_AGAIN":
     case "COMPLETE":
       return exactKeys(value, ["channel", "request", "tabId"]) && validTab ? value as PanelRequest : null;
     case "APPROVE":

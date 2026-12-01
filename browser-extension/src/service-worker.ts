@@ -7,7 +7,6 @@ import {
   DEFAULT_APP_ORIGIN,
   ExtensionApiError,
   isAllowedAppOrigin,
-  type ArmedRun,
   type TokenStore
 } from "@/lib/browser-extension/api-client";
 import { runExtensionFill, type FillOutcome, type FillTabPort } from "@/lib/browser-extension/fill-session";
@@ -17,19 +16,8 @@ import {
   parsePanelRequest,
   type PanelRequest
 } from "@/lib/browser-extension/messages";
+import type { ExtensionTabPhase as Phase, ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
 import { isExactRunTarget, parseApplyGoUrl } from "@/lib/browser-extension/targets";
-
-type Phase = "ARMED" | "FILLING" | "FILLED" | "WAITING" | "WRONG_PAGE" | "FAILED" | "COMPLETED";
-
-type TabState = {
-  runId: string;
-  ticket: string;
-  phase: Phase;
-  run: ArmedRun | null;
-  outcome: FillOutcome | null;
-  error: string | null;
-  fillStarted: boolean;
-};
 
 const FILES = ["dist/protected-world.js", "dist/form-filler.js"];
 const STATE_KEY = (tabId: number) => `tab:${tabId}`;
@@ -105,6 +93,9 @@ async function arm(tabId: number, press: { runId: string; ticket: string }): Pro
   fillsInFlight.delete(tabId);
   const state: TabState = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
   await saveState(tabId, state);
+  // This tab's side panel shows its answers; the toolbar icon opens it instead of the popup.
+  await chrome.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: true }).catch(() => undefined);
+  await chrome.action.setPopup({ tabId, popup: "" }).catch(() => undefined);
   try {
     const confirmed = await (await api()).applies(press.runId, press.ticket);
     state.run = confirmed.run;
@@ -181,6 +172,10 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   })();
 });
 
+chrome.action.onClicked.addListener((tab) => {
+  if (tab.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   arming.delete(tabId);
   fillsInFlight.delete(tabId);
@@ -216,9 +211,19 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
       await saveState(request.tabId, state);
       return { state };
     }
-    case "APPROVE":
-    case "FILL_AGAIN":
-      return { error: "NOT_AVAILABLE" };
+    case "APPROVE": {
+      // Interim, until QA-5 drops re-approval for extension runs: the user's OK on one answer,
+      // through the existing review route. Filling happens on the next Apply press.
+      const state = await loadState(request.tabId);
+      const outcome = state?.outcome;
+      if (!state?.run || !outcome || !("packet" in outcome) || !outcome.packet) return { error: "NO_PACKET" };
+      const client = await api();
+      await client.reviewAnswer(state.run.id, request.answerId, outcome.packet.answerPacketVersion);
+      const refreshed = await client.answerPacket(state.run.id);
+      if (refreshed.current) state.outcome = { ...outcome, packet: refreshed.current } as FillOutcome;
+      await saveState(request.tabId, state);
+      return { state };
+    }
   }
 }
 
