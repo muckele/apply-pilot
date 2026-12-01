@@ -215,19 +215,19 @@ QA-0 comes first, because the other slices read its answers. QA-1, QA-2 and QA-3
 
 ## 8. Decisions for the owner
 
-Recommended answers are in bold.
+All six were approved by the owner on 2026-11-30: decision 1 with the sign-up direction, and decisions 2 to 6 as recommended ("Yes, all five").
 
 1. **Saved answers to sensitive questions.** Should Fill use your saved answers to work authorization, sponsorship and the optional demographic questions, exactly as you saved them and never written by AI? **Approved by the owner on 2026-11-30:** ask them at sign-up, "so AI doesn't need to kind of figure it out".
    - This amends D035 D-L.
    - Non-negotiable 3 still holds: these are always your own answers, never inferred or generated, and never sent to AI.
-2. **One click.** Should Apply open the form and fill it straight away, so you check the filled form before Submit? **Yes.**
+2. **One click.** Should Apply open the form and fill it straight away, so you check the filled form before Submit? **Approved by the owner on 2026-11-30** ("Yes, all five").
    - The alternative keeps a separate approval screen before anything is typed.
    - Nothing is sent until you press Submit either way.
    - This amends D034 item 4 and D035 D-H for extension runs.
-3. **Credits.** Should written answers use the job's existing credit, at no extra charge? **Yes.**
-4. **Chrome Web Store.** Before anyone else can install the extension, it needs a developer account on your Google account, with a one-time fee of about $5. You test it unpacked until then. **Register at QA-6, before M2.**
-5. **Sites at first.** **Greenhouse, Lever and Ashby only.** Workday comes later.
-6. **Reminder emails.** Pick an email provider for the sign-up reminders (§3). This is a new account with a small monthly cost. **Recommended:** a transactional provider such as Resend or Postmark, chosen with WP2.1 (email sign-in), with at most three reminders and one-click unsubscribe.
+3. **Credits.** Should written answers use the job's existing credit, at no extra charge? **Approved by the owner on 2026-11-30** ("Yes, all five").
+4. **Chrome Web Store.** Before anyone else can install the extension, it needs a developer account on your Google account, with a one-time fee of about $5. You test it unpacked until then. **Approved by the owner on 2026-11-30** ("Yes, all five"): register at QA-6, before M2.
+5. **Sites at first.** Greenhouse, Lever and Ashby only; Workday comes later. **Approved by the owner on 2026-11-30** ("Yes, all five").
+6. **Reminder emails.** Pick an email provider for the sign-up reminders (§3). This is a new account with a small monthly cost. **Approved by the owner on 2026-11-30** ("Yes, all five"): a transactional provider such as Resend or Postmark, chosen with WP2.1 (email sign-in), with at most three reminders and one-click unsubscribe. Opening the provider account and its spending are still the owner's own step.
 
 ## 9. Not in scope
 

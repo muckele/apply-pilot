@@ -240,11 +240,12 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
 3. **Details are entered once, in a sign-up that asks one question per screen** (the owner, later on 2026-11-30).
    - The sign-up is the guided sign-up goal (G-1), moved from M2 into M1 as QA-0. It builds the profile that the résumé, tailoring, form answers and recommendations use.
    - It asks work authorization, sponsorship and the voluntary demographic questions once. Fill then uses those answers exactly as given. They are never written by AI, never sent to AI, and never used for matching. This amends D035 D-L, and was spec §8 decision 1.
-4. **Still open** (spec §8, with recommendations):
-   - filling straight after Apply, with the check on the filled form (amends D034 item 4 and D-H for extension runs);
-   - written answers within the job's credit;
-   - the Chrome Web Store account;
-   - Greenhouse, Lever and Ashby first.
+4. **Follow-on choices, approved 2026-11-30 as recommended** ("Yes, all five"; spec §8):
+   - **Fill straight after Apply.** Apply fills the form at once, and the user checks the filled form before Submit. This amends D034 item 4 and D035 D-H for extension runs. Nothing is sent until the user presses Submit.
+   - **Credits.** AI-written answers come out of the job's existing credit, at no extra charge.
+   - **Chrome Web Store.** The developer account (about $5, one time, on the owner's Google account) is registered at QA-6, before M2. The owner self-beta uses the unpacked extension until then.
+   - **Sites.** Greenhouse, Lever and Ashby first; Workday later.
+   - **Reminder emails.** A transactional provider such as Resend or Postmark, chosen with WP2.1, sends at most three reminders, each with one-click unsubscribe. Opening the account and its spending stay the owner's own step.
 5. **Unchanged:**
    - no auto-submit;
    - no CAPTCHA, login or email-code handling;
