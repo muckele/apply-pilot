@@ -1,0 +1,416 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+
+import { GoogleMark } from "@/components/google-mark";
+import { PublicBrand } from "@/components/public-brand";
+import { FindingScreen, JobsScreen, MatchCountScreen } from "@/components/sign-up/payoff-screens";
+import {
+  ChipsInput,
+  MultiChoice,
+  ScreenFrame,
+  SingleChoice,
+  TextField,
+  type FrameControls
+} from "@/components/sign-up/screen-parts";
+import {
+  MAX_PRIORITIES,
+  PRIORITY_OPTIONS,
+  SEARCH_STATUS_OPTIONS,
+  SUGGESTED_ROLES,
+  WORK_STATUS_OPTIONS,
+  WORK_STYLE_OPTIONS,
+  echoLine,
+  type SignUpAnswers,
+  type SignUpSave,
+  type WorkStyle
+} from "@/lib/sign-up/answers";
+import { readSignUpLocal, writeSignUpLocal, type SignUpLocal } from "@/lib/sign-up/local-store";
+import type { ResumeBuilderAnswers } from "@/lib/sign-up/resume-builder";
+import {
+  SIGN_UP_CHAPTERS,
+  SIGN_UP_SCREEN_KEYS,
+  nextScreen,
+  previousScreen,
+  progressFor,
+  type NavContext,
+  type SignUpScreenKey
+} from "@/lib/sign-up/screens";
+import type { SignUpServerState } from "@/lib/sign-up/store";
+
+type Props = {
+  initial: SignUpServerState | null;
+  signedIn: boolean;
+  googleConfigured: boolean;
+  startGoogle: () => Promise<void>;
+};
+
+const order = (key: SignUpScreenKey) => SIGN_UP_SCREEN_KEYS.indexOf(key);
+const EMPTY_BUILDER: ResumeBuilderAnswers = { jobs: [], education: null, skills: [] };
+
+function ProgressBar({ step }: { step: SignUpScreenKey }) {
+  const { chapter, done } = progressFor(step);
+  return (
+    <ol className="signup-progress" aria-label="Sign-up progress">
+      {SIGN_UP_CHAPTERS.map((label, index) => (
+        <li
+          key={label}
+          className={done[index] ? "is-done" : index === chapter ? "is-current" : undefined}
+          aria-current={index === chapter ? "step" : undefined}
+        >
+          {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+async function patchSignUp(body: SignUpSave): Promise<{ ok: true } | { ok: false; error: string }> {
+  try {
+    const response = await fetch("/api/sign-up", {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    if (response.ok) return { ok: true };
+    const reply = (await response.json().catch(() => null)) as { error?: unknown } | null;
+    return { ok: false, error: typeof reply?.error === "string" ? reply.error : "That didn't save. Please try again." };
+  } catch {
+    return { ok: false, error: "That didn't save. Check your connection and try again." };
+  }
+}
+
+const subscribeNever = () => () => {};
+
+// False on the server and while hydrating, so the first client render matches the server's.
+function useHydrated() {
+  return useSyncExternalStore(subscribeNever, () => true, () => false);
+}
+
+function Page({ signedIn, children }: { signedIn: boolean; children: React.ReactNode }) {
+  return (
+    <div className="signup-page">
+      <header className="signup-header public-container">
+        <PublicBrand />
+        {signedIn ? null : <a href="/login">Sign in</a>}
+      </header>
+      <main id="public-main" className="signup-main public-container">{children}</main>
+    </div>
+  );
+}
+
+export function SignUpFlow(props: Props) {
+  // The step and early answers live in this browser, so the flow renders once it can read them.
+  return useHydrated() ? (
+    <Flow {...props} />
+  ) : (
+    <Page signedIn={props.signedIn}>
+      <div className="signup-card" aria-busy="true" />
+    </Page>
+  );
+}
+
+function startStep(local: SignUpLocal, signedIn: boolean, termsAccepted: boolean): SignUpScreenKey {
+  const stored = local.step ?? "work-status";
+  if (!signedIn) return order(stored) > order("save") ? "save" : stored;
+  // Back from Google with the terms already recorded: carry straight on.
+  return stored === "save" && termsAccepted ? "roles" : stored;
+}
+
+function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
+  const [local] = useState(readSignUpLocal);
+  const [step, setStep] = useState<SignUpScreenKey>(() => startStep(local, signedIn, initial?.termsAccepted ?? false));
+  const [answers, setAnswers] = useState<SignUpAnswers>(() => ({ ...(initial?.answers ?? {}), ...local.answers }));
+  const [nav, setNav] = useState<NonNullable<SignUpLocal["nav"]>>(local.nav ?? {});
+  const [builder, setBuilder] = useState<ResumeBuilderAnswers>(local.builder ?? EMPTY_BUILDER);
+  const [termsAcceptedAt, setTermsAcceptedAt] = useState<string | undefined>(local.termsAcceptedAt);
+  const [termsAccepted, setTermsAccepted] = useState(initial?.termsAccepted ?? false);
+  const [server, setServer] = useState(initial);
+  const [boardsChecked, setBoardsChecked] = useState(local.boardsChecked ?? 0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const ctx: NavContext = useMemo(
+    () => ({ signedIn, ...nav, jobsEntered: builder.jobs.length }),
+    [signedIn, nav, builder.jobs.length]
+  );
+
+  const go = useCallback((next: SignUpScreenKey | null) => {
+    if (!next) return;
+    setError(null);
+    setStep(next);
+  }, []);
+
+  const saveToServer = useCallback(async (body: SignUpSave) => {
+    setBusy(true);
+    setError(null);
+    const result = await patchSignUp(body);
+    setBusy(false);
+    if (!result.ok) setError(result.error);
+    return result.ok;
+  }, []);
+
+  // Back from Google: record the box the person ticked before signing in, then carry on.
+  useEffect(() => {
+    if (!signedIn || step !== "save" || termsAccepted || !local.termsAcceptedAt) return;
+    let live = true;
+    void patchSignUp({ screen: "save", termsAccepted: true }).then((result) => {
+      if (!live) return;
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      setTermsAccepted(true);
+      setStep("roles");
+    });
+    return () => { live = false; };
+    // Runs once on arrival; later changes are the person's own steps.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    writeSignUpLocal({ answers, step, termsAcceptedAt, nav, builder, boardsChecked });
+  }, [answers, step, termsAcceptedAt, nav, builder, boardsChecked]);
+
+  const setAnswer = (patch: Partial<SignUpAnswers>) => setAnswers((current) => ({ ...current, ...patch }));
+  const advance = (override?: Partial<NavContext>) => go(nextScreen(step, { ...ctx, ...override }));
+
+  // Saves the answer (when signed in) before moving on; a failed save keeps the person here.
+  async function commit(body: SignUpSave | null, override?: Partial<NavContext>) {
+    if (body && signedIn && !(await saveToServer(body))) return;
+    advance(override);
+  }
+
+  const back = previousScreen(step, ctx);
+  const controls: FrameControls = {
+    onBack: back ? () => go(back) : undefined,
+    onSkip: () => advance(),
+    busy,
+    error
+  };
+
+  const onChecked = useCallback((checked: number) => setBoardsChecked((current) => Math.max(current, checked)), []);
+
+  function renderScreen() {
+    switch (step) {
+      case "work-status":
+        return (
+          <ScreenFrame {...controls} question="What's your work status right now?">
+            <SingleChoice
+              options={WORK_STATUS_OPTIONS}
+              value={answers.workStatus}
+              onChoose={(workStatus) => { setAnswer({ workStatus }); advance(); }}
+            />
+          </ScreenFrame>
+        );
+      case "search-status":
+        return (
+          <ScreenFrame {...controls} question="Where are you in your job search?">
+            <SingleChoice
+              options={SEARCH_STATUS_OPTIONS}
+              value={answers.searchStatus}
+              onChoose={(searchStatus) => { setAnswer({ searchStatus }); advance(); }}
+            />
+          </ScreenFrame>
+        );
+      case "priorities":
+        return (
+          <ScreenFrame
+            {...controls}
+            question="What are you looking for in your next move?"
+            primary={{ label: "Continue", onClick: () => advance() }}
+          >
+            <MultiChoice
+              options={PRIORITY_OPTIONS}
+              values={answers.priorities ?? []}
+              max={MAX_PRIORITIES}
+              onChange={(priorities) => setAnswer({ priorities })}
+            />
+          </ScreenFrame>
+        );
+      case "save":
+        return renderSave();
+      case "roles":
+        return (
+          <ScreenFrame
+            {...controls}
+            question="What roles do you want?"
+            hint="Add as many as you like. Tap a suggestion or type your own."
+            primary={{
+              label: "Continue",
+              disabled: !answers.roles?.length,
+              onClick: () => void commit({ screen: "roles", roles: answers.roles ?? [] })
+            }}
+          >
+            <ChipsInput
+              label="Role"
+              values={answers.roles ?? []}
+              onChange={(roles) => setAnswer({ roles })}
+              suggestions={SUGGESTED_ROLES}
+              placeholder="e.g. Data Analyst"
+            />
+          </ScreenFrame>
+        );
+      case "where":
+        return renderWhere();
+      case "salary":
+        return (
+          <SalaryScreen
+            answers={answers}
+            controls={controls}
+            onSubmit={(salaryMin, salaryMax) => {
+              setAnswer({ salaryMin, salaryMax });
+              void commit({ screen: "salary", salaryMin, salaryMax });
+            }}
+          />
+        );
+      case "match-count":
+        return (
+          <MatchCountScreen answers={answers} from={0} onChecked={onChecked} onContinue={() => advance()} controls={controls} />
+        );
+      case "finding":
+        return (
+          <FindingScreen answers={answers} from={boardsChecked} onChecked={onChecked} onContinue={() => advance()} controls={controls} />
+        );
+      case "jobs":
+        return (
+          <JobsScreen
+            answers={answers}
+            hasMasterResume={Boolean(server?.masterResume)}
+            missingRequiredDetails={server?.details.missingRequired.length ?? 4}
+            controls={controls}
+          />
+        );
+      default:
+        return <ScreenFrame {...controls} question="Coming next" primary={{ label: "Continue", onClick: () => advance() }} />;
+    }
+  }
+
+  function renderSave() {
+    const lead = echoLine(answers.priorities);
+    const ticked = termsAccepted || Boolean(termsAcceptedAt);
+    const termsBox = termsAccepted ? null : (
+      <label className="signup-check">
+        <input
+          type="checkbox"
+          checked={Boolean(termsAcceptedAt)}
+          onChange={(event) => setTermsAcceptedAt(event.target.checked ? new Date().toISOString() : undefined)}
+        />
+        <span>I agree to Apply Pilot&apos;s terms of use.</span>
+      </label>
+    );
+    if (signedIn) {
+      return (
+        <ScreenFrame
+          {...controls}
+          onSkip={undefined}
+          lead={lead}
+          question="Save your answers and see your matches."
+          hint={server?.account.email ? `You're signed in as ${server.account.email}.` : "You're signed in."}
+          primary={{
+            label: "Continue",
+            disabled: !ticked,
+            onClick: () => void (async () => {
+              if (!termsAccepted && !(await saveToServer({ screen: "save", termsAccepted: true }))) return;
+              setTermsAccepted(true);
+              go("roles");
+            })()
+          }}
+        >
+          {termsBox}
+        </ScreenFrame>
+      );
+    }
+    return (
+      <ScreenFrame
+        {...controls}
+        onSkip={undefined}
+        lead={lead}
+        question="Save your answers and see your matches."
+        hint="Continue with Google so your answers are kept. Your Google email becomes your Apply Pilot sign-in."
+      >
+        {termsBox}
+        {googleConfigured ? (
+          <form action={startGoogle}>
+            <button type="submit" className="public-google-button" disabled={!ticked}>
+              <GoogleMark />
+              Continue with Google
+            </button>
+          </form>
+        ) : (
+          <p className="signup-error" role="status">Google sign-in isn&apos;t available right now. Please try again later.</p>
+        )}
+      </ScreenFrame>
+    );
+  }
+
+  function renderWhere() {
+    const chosen: WorkStyle | undefined =
+      answers.workStyle ?? (answers.priorities?.includes("REMOTE") ? "REMOTE" : undefined);
+    return (
+      <ScreenFrame
+        {...controls}
+        question="Where do you want to work?"
+        primary={{
+          label: "Continue",
+          disabled: !chosen,
+          onClick: () => {
+            if (!chosen) return;
+            setAnswer({ workStyle: chosen });
+            void commit({ screen: "where", workStyle: chosen, places: answers.places ?? [] });
+          }
+        }}
+      >
+        <SingleChoice options={WORK_STYLE_OPTIONS} value={chosen} onChoose={(workStyle) => setAnswer({ workStyle })} />
+        {chosen ? (
+          <ChipsInput
+            label={chosen === "REMOTE" ? "Any region? (optional)" : "Where?"}
+            values={answers.places ?? []}
+            onChange={(places) => setAnswer({ places })}
+            placeholder="City, state or country"
+            max={12}
+          />
+        ) : null}
+      </ScreenFrame>
+    );
+  }
+
+  return (
+    <Page signedIn={signedIn}>
+      <ProgressBar step={step} />
+      {renderScreen()}
+    </Page>
+  );
+}
+
+function digits(value: string): number | null {
+  const parsed = Number(value.replace(/[^0-9]/gu, ""));
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function SalaryScreen({
+  answers,
+  controls,
+  onSubmit
+}: {
+  answers: SignUpAnswers;
+  controls: FrameControls;
+  onSubmit: (salaryMin: number | null, salaryMax: number | null) => void;
+}) {
+  // Starts empty unless the person saved a salary before: no anchor.
+  const [low, setLow] = useState(answers.salaryMin ? String(answers.salaryMin) : "");
+  const [high, setHigh] = useState(answers.salaryMax ? String(answers.salaryMax) : "");
+  return (
+    <ScreenFrame
+      {...controls}
+      question="What salary are you aiming for?"
+      hint="Optional. Employers see it only if their form asks, and you check every form before you submit."
+      primary={{ label: "Continue", onClick: () => onSubmit(digits(low), digits(high)) }}
+    >
+      <div className="signup-row">
+        <TextField label="Lowest yearly pay (USD)" name="salaryMin" inputMode="numeric" value={low} onChange={setLow} />
+        <TextField label="Highest (optional)" name="salaryMax" inputMode="numeric" value={high} onChange={setHigh} />
+      </div>
+    </ScreenFrame>
+  );
+}
