@@ -548,7 +548,9 @@ test("normalizes reordered protected slots across null and classified contexts",
             heading: "Optional policy",
             fields: [
               rawField({
-                question: "Voluntary disability status",
+                // Disability status became proposable from a saved answer in QA-1; date of
+                // birth stays excluded.
+                question: "Date of birth",
                 fieldType: "TEXT",
                 autocomplete: null,
                 required: false

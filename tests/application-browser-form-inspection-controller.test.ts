@@ -83,7 +83,8 @@ function proposableTextReport(): ApplicationFormInspectionReport {
 
 // The applicant's own name is fillable since D034, so a manual-only fixture uses a relocation question.
 function manualOnlyTextReport(): ApplicationFormInspectionReport {
-  const value = report("Are you willing to relocate?");
+  // Relocation became proposable from a saved answer in QA-1; experience stays manual-only.
+  const value = report("Years of experience");
   return applicationFormInspectionReportSchema.parse({
     ...value,
     forms: [{ ...value.forms[0], sections: [{ ...value.forms[0].sections[0], fields: [{

@@ -47,7 +47,12 @@ import {
   type ExecutionTarget
 } from "@/lib/application-runs/host-policy";
 import { assertAutomationCapability, type AutomationEnv } from "@/lib/application-runs/policy";
-import { CLASSIFIER_VERSION, classifyApplicationQuestion } from "@/lib/application-runs/question-classification";
+import {
+  CLASSIFIER_VERSION,
+  classifyApplicationQuestion,
+  type ApplicationQuestionClassification
+} from "@/lib/application-runs/question-classification";
+import { selectJurisdictionMatches } from "@/lib/application-runs/saved-answer-jurisdiction";
 import { assertRunTransition } from "@/lib/application-runs/state-machine";
 import { prisma } from "@/lib/prisma";
 
@@ -751,21 +756,48 @@ export async function loadVerifiedCurrentAnswerPacketForLockedRunInTransaction(
   };
 }
 
+type AnswerVaultSourceCategory = "LINKS" | "AVAILABILITY" | "CONTACT" | "WORK_AUTHORIZATION" | "EEO" | "COMPENSATION";
+
+// The Answer Vault category each proposable family is read from. Saved work-authorization,
+// sponsorship, self-identification and salary answers (QA-1, D039) are the applicant's own rows,
+// filed under their own categories, and are never written by or sent to AI.
+const SOURCE_CATEGORY_BY_CLASSIFICATION: Readonly<
+  Partial<Record<ApplicationQuestionClassification, AnswerVaultSourceCategory>>
+> = {
+  PROFESSIONAL_LINK: "LINKS",
+  AVAILABILITY: "AVAILABILITY",
+  RELOCATION: "AVAILABILITY",
+  CONTACT: "CONTACT",
+  WORK_AUTHORIZATION: "WORK_AUTHORIZATION",
+  SPONSORSHIP: "WORK_AUTHORIZATION",
+  DEMOGRAPHIC: "EEO",
+  DISABILITY: "EEO",
+  VETERAN: "EEO",
+  COMPENSATION: "COMPENSATION"
+};
+
+function sourceCategoryFor(field: NormalizedApplicationFormField): AnswerVaultSourceCategory | null {
+  return SOURCE_CATEGORY_BY_CLASSIFICATION[field.classification] ?? null;
+}
+
 async function lockAnswerVaultRows(
   tx: ApplicationRunAnswerPacketTransaction,
   userId: string,
   fields: readonly NormalizedApplicationFormField[]
 ): Promise<AnswerVaultRow[]> {
-  const includeLinks = fields.some(
-    (field) => field.permittedDisposition === "PROPOSABLE" && field.classification === "PROFESSIONAL_LINK"
+  const needed = new Set(
+    fields.flatMap((field) => {
+      const category = field.permittedDisposition === "PROPOSABLE" ? sourceCategoryFor(field) : null;
+      return category === null ? [] : [category];
+    })
   );
-  const includeAvailability = fields.some(
-    (field) => field.permittedDisposition === "PROPOSABLE" && field.classification === "AVAILABILITY"
-  );
-  const includeContact = fields.some(
-    (field) => field.permittedDisposition === "PROPOSABLE" && field.classification === "CONTACT"
-  );
-  if (!includeLinks && !includeAvailability && !includeContact) return [];
+  const includeLinks = needed.has("LINKS");
+  const includeAvailability = needed.has("AVAILABILITY");
+  const includeContact = needed.has("CONTACT");
+  const includeWorkAuthorization = needed.has("WORK_AUTHORIZATION");
+  const includeEeo = needed.has("EEO");
+  const includeCompensation = needed.has("COMPENSATION");
+  if (needed.size === 0) return [];
   const rows = await tx.$queryRaw<AnswerVaultRow[]>`
     SELECT "id", "category", "question", "answer", "updatedAt"
     FROM "ApplicationAnswer"
@@ -776,6 +808,9 @@ async function lockAnswerVaultRows(
         (${includeLinks} = TRUE AND "category" = 'LINKS')
         OR (${includeAvailability} = TRUE AND "category" = 'AVAILABILITY')
         OR (${includeContact} = TRUE AND "category" = 'CONTACT')
+        OR (${includeWorkAuthorization} = TRUE AND "category" = 'WORK_AUTHORIZATION')
+        OR (${includeEeo} = TRUE AND "category" = 'EEO')
+        OR (${includeCompensation} = TRUE AND "category" = 'COMPENSATION')
       )
     ORDER BY "id" ASC
     LIMIT 257
@@ -872,8 +907,6 @@ function assertDisposition(field: NormalizedApplicationFormField, answer: Candid
   return answer;
 }
 
-type AnswerVaultSourceCategory = "LINKS" | "AVAILABILITY" | "CONTACT";
-
 // A "confirm your email/phone" field takes the same confirmed value as the field it repeats.
 function sourceSemanticKey(semanticFieldKey: string): string {
   return semanticFieldKey.endsWith(".confirmation")
@@ -881,12 +914,21 @@ function sourceSemanticKey(semanticFieldKey: string): string {
     : semanticFieldKey;
 }
 
-function sourceMatchesField(
+// The saved-answer keys a field may take, in order of preference. A combined "GitHub or personal
+// website" field takes the confirmed GitHub, otherwise the confirmed website (QA-1).
+function sourceKeyTiers(semanticFieldKey: string): readonly string[] {
+  return semanticFieldKey === "professional.code_profile_or_website"
+    ? ["professional.code_profile", "professional.website"]
+    : [sourceSemanticKey(semanticFieldKey)];
+}
+
+function sourceMatchesKey(
   candidate: AnswerVaultRow,
   field: NormalizedApplicationFormField,
-  expectedCategory: AnswerVaultSourceCategory
+  expectedCategory: AnswerVaultSourceCategory,
+  semanticFieldKey: string
 ): boolean {
-  if (candidate.category !== expectedCategory || field.semanticFieldKey === null) return false;
+  if (candidate.category !== expectedCategory) return false;
   try {
     const question = canonicalizeFormComparisonText(sanitizeFormDisplayText(candidate.question));
     const classification = classifyApplicationQuestion({
@@ -894,17 +936,66 @@ function sourceMatchesField(
       sectionHeading: null,
       helpText: null,
       autocomplete: null,
-      fieldType: field.fieldType
+      // An Email or Phone control type alone forces the email/phone key, so the saved question
+      // is read as text there: an unrelated contact row must not become an email source.
+      fieldType: field.fieldType === "EMAIL" || field.fieldType === "TEL" ? "TEXT" : field.fieldType
     });
     return (
       classification.classification === field.classification &&
       classification.permittedDisposition === "PROPOSABLE" &&
       classification.semanticFieldKey !== null &&
-      sourceSemanticKey(classification.semanticFieldKey) === sourceSemanticKey(field.semanticFieldKey)
+      sourceSemanticKey(classification.semanticFieldKey) === semanticFieldKey
     );
   } catch {
     return false;
   }
+}
+
+// A saved work-authorization or sponsorship answer is about one country (QA-1).
+const COUNTRY_SCOPED_CLASSIFICATIONS = new Set<ApplicationQuestionClassification>(["WORK_AUTHORIZATION", "SPONSORSHIP"]);
+
+function eligibleSources(
+  field: NormalizedApplicationFormField,
+  candidates: readonly AnswerVaultRow[],
+  expectedCategory: AnswerVaultSourceCategory
+): Readonly<{ considered: AnswerVaultRow[]; matching: AnswerVaultRow[] }> {
+  if (field.semanticFieldKey === null) return { considered: [], matching: [] };
+  const considered: AnswerVaultRow[] = [];
+  let matching: AnswerVaultRow[] = [];
+  for (const key of sourceKeyTiers(field.semanticFieldKey)) {
+    let tier = candidates.filter((candidate) => sourceMatchesKey(candidate, field, expectedCategory, key));
+    considered.push(...tier);
+    if (COUNTRY_SCOPED_CLASSIFICATIONS.has(field.classification)) {
+      tier = selectJurisdictionMatches(field.question ?? field.normalizedQuestion, tier);
+    }
+    if (matching.length === 0 && tier.length > 0) matching = tier;
+  }
+  return { considered, matching };
+}
+
+// A dropdown takes the one enabled option whose text is the saved answer; otherwise it stays
+// manual (D035 D-I guard rails). Text fields take the saved answer exactly as saved.
+function proposalForSavedValue(field: NormalizedApplicationFormField, value: string): ApplicationAnswerProposal {
+  const identity = {
+    expectedField: {
+      normalizedFieldKey: field.normalizedFieldKey,
+      fieldFingerprint: field.fieldFingerprint,
+      fieldType: field.fieldType,
+      semanticFieldKey: field.semanticFieldKey
+    },
+    frozenField: frozenField(field)
+  };
+  if (field.fieldType !== "SELECT_ONE") {
+    return parseCompatibleApplicationAnswerProposal({ kind: "SCALAR", value }, identity);
+  }
+  const wanted = canonicalizeFormComparisonText(value).trim();
+  const options = field.choices.filter(
+    (choice) => !choice.disabled && canonicalizeFormComparisonText(choice.label).trim() === wanted
+  );
+  if (wanted === "" || options.length !== 1) {
+    throw new Error("The saved answer does not match exactly one option.");
+  }
+  return parseCompatibleApplicationAnswerProposal({ kind: "OPTIONS", optionKeys: [options[0].key] }, identity);
 }
 
 function answerVaultResolution(
@@ -912,18 +1003,12 @@ function answerVaultResolution(
   candidates: readonly AnswerVaultRow[],
   sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }>
 ): CandidateAnswer {
-  const expectedCategory: AnswerVaultSourceCategory | null = field.classification === "PROFESSIONAL_LINK"
-    ? "LINKS"
-    : field.classification === "AVAILABILITY"
-      ? "AVAILABILITY"
-      : field.classification === "CONTACT"
-        ? "CONTACT"
-        : null;
+  const expectedCategory = sourceCategoryFor(field);
   if (!expectedCategory) return assertDisposition(field, downgradedAnswer(field, "NO_ELIGIBLE_SOURCE"));
   // A contact field the applicant has not confirmed keeps saying so (D034).
   const noSourceReason = expectedCategory === "CONTACT" ? "UNCONFIRMED_APPLICANT_CONTACT" : "NO_ELIGIBLE_SOURCE";
-  const matching = candidates.filter((candidate) => sourceMatchesField(candidate, field, expectedCategory));
-  const fingerprinted = matching.flatMap((candidate) => {
+  const { considered, matching } = eligibleSources(field, candidates, expectedCategory);
+  const fingerprinted = considered.flatMap((candidate) => {
     try {
       return [computeApplicationAnswerSourceFingerprint({
         sourceType: "ANSWER_VAULT",
@@ -947,15 +1032,7 @@ function answerVaultResolution(
   let proposal: ApplicationAnswerProposal;
   let sourceFingerprint: string;
   try {
-    proposal = parseCompatibleApplicationAnswerProposal({ kind: "SCALAR", value: candidate.answer }, {
-      expectedField: {
-        normalizedFieldKey: field.normalizedFieldKey,
-        fieldFingerprint: field.fieldFingerprint,
-        fieldType: field.fieldType,
-        semanticFieldKey: field.semanticFieldKey
-      },
-      frozenField: frozenField(field)
-    });
+    proposal = proposalForSavedValue(field, candidate.answer);
     sourceFingerprint = computeApplicationAnswerSourceFingerprint({
       sourceType: "ANSWER_VAULT",
       sourceId: candidate.id,
