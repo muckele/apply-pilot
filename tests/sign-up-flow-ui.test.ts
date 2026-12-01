@@ -32,6 +32,7 @@ async function mountFlow(options: {
   initial?: SignUpServerState | null;
   local?: Record<string, unknown>;
   handler?: Handler;
+  confirm?: (message: string) => boolean;
 } = {}) {
   const requests: Request[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -47,7 +48,7 @@ async function mountFlow(options: {
       headers: { "content-type": "application/json" }
     });
   }) as typeof fetch;
-  const harness = createDomHarness({ url: "https://app.example.com/signup", fetch: fetchImpl });
+  const harness = createDomHarness({ url: "https://app.example.com/signup", fetch: fetchImpl, confirm: options.confirm });
   Object.defineProperty(globalThis, "localStorage", { configurable: true, writable: true, value: harness.window.localStorage });
   if (options.local) harness.window.localStorage.setItem(LOCAL_KEY, JSON.stringify({ v: 1, answers: {}, ...options.local }));
   const signedIn = options.signedIn ?? false;
@@ -206,4 +207,182 @@ test("the job count is real: boards checked, then the number found, with the per
     [{ offset: 0 }, { offset: 6 }]
   );
   await harness.close();
+});
+
+const savedResume = {
+  title: "Master Resume",
+  jobs: [{ title: "Analyst", company: "Example Co", dates: "2020 – Present" }],
+  education: ["BS, Example University"],
+  skills: ["SQL", "Excel"]
+};
+
+const signedInAt = (step: string, overrides: Partial<SignUpServerState> = {}, answers: SignUpAnswers = {}) => ({
+  signedIn: true,
+  initial: serverState({ termsAccepted: true, ...overrides }, answers),
+  local: { step }
+});
+
+test("the résumé fork offers to keep the current résumé only when one is saved", async () => {
+  const withResume = await mountFlow(signedInAt("resume-fork", { masterResume: savedResume }));
+  assert.equal(question(withResume.harness), "Got a résumé?");
+  assert.ok(withResume.harness.maybeButton("Keep my current résumé"));
+  await withResume.harness.close();
+  const without = await mountFlow(signedInAt("resume-fork"));
+  assert.equal(without.harness.maybeButton("Keep my current résumé"), undefined);
+  assert.ok(without.harness.maybeButton("I have one"));
+  assert.ok(without.harness.maybeButton("I don't, help me build it"));
+  await without.harness.close();
+});
+
+test("keeping the saved résumé shows what was read before moving on", async () => {
+  const { harness } = await mountFlow(signedInAt("resume-fork", { masterResume: savedResume }));
+  await harness.click(harness.button("Keep my current résumé"));
+  assert.equal(question(harness), "Here's what we read");
+  assert.match(harness.text(), /Analyst · Example Co · 2020 – Present/u);
+  assert.match(harness.text(), /BS, Example University/u);
+  assert.match(harness.text(), /SQL, Excel/u);
+  await harness.click(harness.button("Looks right"));
+  assert.equal(question(harness), "Is this you?");
+  await harness.close();
+});
+
+test("an upload goes through the existing parse with its AI cost question, then shows what was read", async () => {
+  const asked: string[] = [];
+  let parses = 0;
+  const { harness, requests } = await mountFlow({
+    ...signedInAt("resume-fork"),
+    confirm: (message) => { asked.push(message); return true; },
+    handler: (request) => {
+      if (request.url === "/api/resumes/parse") {
+        parses += 1;
+        return parses === 1
+          ? { status: 428, body: { code: "AI_COST_CONFIRMATION_REQUIRED", dataType: "resume_text", provider: "gemini", maximumCostMicros: 20_000 } }
+          : { body: { resume: { id: "r1", isMaster: true }, replayed: false, parsed: { warnings: [] } } };
+      }
+      if (request.url === "/api/sign-up" && request.method === "GET") {
+        return { body: { state: serverState({ termsAccepted: true, masterResume: savedResume }) } };
+      }
+      return undefined;
+    }
+  });
+  await harness.click(harness.button("I have one"));
+  assert.equal(question(harness), "Upload your résumé");
+  const input = harness.container.querySelector<HTMLInputElement>("input[type=file]");
+  assert.ok(input);
+  const file = new File(["Sam Example\nAnalyst, Example Co"], "resume.txt", { type: "text/plain" });
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  await harness.click(harness.button("Read my résumé"));
+  await harness.waitForText(/Here's what we read/u);
+  assert.equal(asked.length, 1);
+  assert.match(asked[0], /Google Gemini/u);
+  const parse = requests.filter((request) => request.url === "/api/resumes/parse");
+  assert.equal(parse.length, 2);
+  const form = parse[1].body as FormData;
+  assert.equal(form.get("isMaster"), "true");
+  assert.equal((form.get("file") as File).name, "resume.txt");
+  await harness.close();
+});
+
+test("a refused parse shows the reason and offers to build the résumé instead", async () => {
+  const { harness } = await mountFlow({
+    ...signedInAt("resume-upload"),
+    local: { step: "resume-upload", nav: { resumeChoice: "upload" } },
+    handler: (request) =>
+      request.url === "/api/resumes/parse" ? { status: 429, body: { error: "AI is paused for this account." } } : undefined
+  });
+  const input = harness.container.querySelector<HTMLInputElement>("input[type=file]");
+  Object.defineProperty(input, "files", { configurable: true, value: [new File(["x"], "r.txt", { type: "text/plain" })] });
+  await harness.click(harness.button("Read my résumé"));
+  await harness.waitForText(/AI is paused for this account\./u);
+  await harness.click(harness.button("Build it instead"));
+  assert.equal(question(harness), "What's your most recent job?");
+  await harness.close();
+});
+
+test("the builder keeps the person's own words and saves them through the same parse", async () => {
+  const { harness, requests } = await mountFlow({
+    ...signedInAt("resume-fork"),
+    handler: (request) => {
+      if (request.url === "/api/resumes/parse") return { body: { resume: { id: "r2", isMaster: true }, replayed: false } };
+      if (request.url === "/api/sign-up" && request.method === "GET") {
+        return { body: { state: serverState({ termsAccepted: true, masterResume: savedResume }) } };
+      }
+      return undefined;
+    }
+  });
+  const field = (name: string) => harness.container.querySelector(`[name=${name}]`);
+  await harness.click(harness.button("I don't, help me build it"));
+  assert.equal(question(harness), "What's your most recent job?");
+  await harness.type(field("title"), "Shift Lead");
+  await harness.type(field("company"), "Corner Cafe");
+  await harness.type(field("start"), "2023");
+  await harness.check(field("current"));
+  await harness.click(harness.button("Continue"));
+  assert.equal(question(harness), "What did you do there?");
+  await harness.type(field("did"), "Kept the weekly schedule in Excel\nTrained new staff");
+  await harness.click(harness.button("Continue"));
+  assert.equal(question(harness), "Any earlier jobs?");
+  await harness.click(harness.button("That's all"));
+  assert.equal(question(harness), "Your education");
+  await harness.type(field("school"), "Example Community College");
+  await harness.click(harness.button("Continue"));
+  assert.equal(question(harness), "Your skills");
+  assert.ok(harness.maybeButton("Excel"), "suggested from the person's own words");
+  assert.equal(harness.maybeButton("Python"), undefined, "nothing suggested that they didn't write");
+  await harness.click(harness.button("Excel"));
+  await harness.click(harness.button("Continue"));
+  assert.equal(question(harness), "Here's your résumé");
+  const text = harness.container.querySelector(".signup-resume-text")?.textContent ?? "";
+  assert.match(text, /Shift Lead, Corner Cafe\n2023 – Present\n• Kept the weekly schedule in Excel\n• Trained new staff/u);
+  assert.match(text, /Education\nExample Community College/u);
+  assert.match(text, /Skills\nExcel/u);
+  await harness.click(harness.button("Save my résumé"));
+  await harness.waitForText(/Is this you\?/u);
+  const parse = requests.find((request) => request.url === "/api/resumes/parse");
+  assert.equal((parse?.body as FormData).get("pastedText"), text);
+  await harness.close();
+});
+
+test("details are prefilled and saved with every contact field", async () => {
+  const details = buildApplicationDetailsView({ contactInfo: { name: "Sam Example", email: "sam@example.test" }, rows: [] });
+  const { harness, requests } = await mountFlow(signedInAt("details", { details }, { location: "Austin, TX" }));
+  assert.equal(question(harness), "Is this you?");
+  assert.equal(harness.container.querySelector<HTMLInputElement>("[name=firstName]")?.value, "Sam");
+  assert.equal(harness.container.querySelector<HTMLInputElement>("[name=email]")?.value, "sam@example.test");
+  await harness.type(harness.container.querySelector("[name=phone]"), "+1 555 555 0100");
+  await harness.click(harness.button("Continue"));
+  await harness.waitForText(/How much experience do you have\?/u);
+  const [save] = saves(requests) as Array<{ screen: string; details: Record<string, string>; location: string }>;
+  assert.equal(save.screen, "details");
+  assert.deepEqual(Object.keys(save.details).sort(), [
+    "email", "firstName", "fullName", "github", "lastName", "linkedin", "phone", "portfolio", "preferredName", "website"
+  ]);
+  assert.equal(save.details.fullName, "Sam Example");
+  assert.equal(save.details.phone, "+1 555 555 0100");
+  assert.equal(save.location, "Austin, TX");
+  await harness.close();
+});
+
+test("experience is prefilled from the résumé and confirmed with one tap", async () => {
+  const { harness, requests } = await mountFlow(signedInAt("experience", {}, { yearsExperience: 6 }));
+  assert.equal(harness.container.querySelector<HTMLInputElement>("[name=years]")?.value, "6");
+  assert.equal(pressed(harness, "Senior"), "true");
+  await harness.click(harness.button("Looks right"));
+  await harness.waitForText(/Anything you're proud of/u);
+  assert.deepEqual(saves(requests), [{ screen: "experience", yearsExperience: 6 }]);
+  await harness.close();
+});
+
+test("the proud-of line is optional and saved in the person's own words", async () => {
+  const skipped = await mountFlow(signedInAt("proud"));
+  await skipped.harness.click(skipped.harness.button("Skip"));
+  assert.equal(question(skipped.harness), "Questions employers ask");
+  assert.deepEqual(saves(skipped.requests), []);
+  await skipped.harness.close();
+  const answered = await mountFlow(signedInAt("proud"));
+  await answered.harness.type(answered.harness.container.querySelector("[name=proud]"), "Ran the cafe's first charity bake sale");
+  await answered.harness.click(answered.harness.button("Continue"));
+  await answered.harness.waitForText(/Questions employers ask/u);
+  assert.deepEqual(saves(answered.requests), [{ screen: "proud", proud: "Ran the cafe's first charity bake sale" }]);
+  await answered.harness.close();
 });

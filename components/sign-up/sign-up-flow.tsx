@@ -4,6 +4,19 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 
 import { GoogleMark } from "@/components/google-mark";
 import { PublicBrand } from "@/components/public-brand";
+import {
+  BuildDidScreen,
+  BuildEducationScreen,
+  BuildJobScreen,
+  BuildMoreScreen,
+  BuildReviewScreen,
+  BuildSkillsScreen,
+  DetailsScreen,
+  ExperienceScreen,
+  ProudScreen,
+  ResumeForkScreen,
+  ResumeUploadScreen
+} from "@/components/sign-up/background-screens";
 import { FindingScreen, JobsScreen, MatchCountScreen } from "@/components/sign-up/payoff-screens";
 import {
   ChipsInput,
@@ -26,7 +39,7 @@ import {
   type WorkStyle
 } from "@/lib/sign-up/answers";
 import { readSignUpLocal, writeSignUpLocal, type SignUpLocal } from "@/lib/sign-up/local-store";
-import type { ResumeBuilderAnswers } from "@/lib/sign-up/resume-builder";
+import type { BuilderJob, ResumeBuilderAnswers } from "@/lib/sign-up/resume-builder";
 import {
   SIGN_UP_CHAPTERS,
   SIGN_UP_SCREEN_KEYS,
@@ -47,6 +60,8 @@ type Props = {
 
 const order = (key: SignUpScreenKey) => SIGN_UP_SCREEN_KEYS.indexOf(key);
 const EMPTY_BUILDER: ResumeBuilderAnswers = { jobs: [], education: null, skills: [] };
+const EMPTY_JOB: BuilderJob = { title: "", company: "", start: "", end: "", current: false, did: "" };
+const isEmptyJob = (job: BuilderJob | undefined) => !job || (!job.title.trim() && !job.company.trim() && !job.did.trim());
 
 function ProgressBar({ step }: { step: SignUpScreenKey }) {
   const { chapter, done } = progressFor(step);
@@ -129,6 +144,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
   const [boardsChecked, setBoardsChecked] = useState(local.boardsChecked ?? 0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [justParsed, setJustParsed] = useState(false);
 
   const ctx: NavContext = useMemo(
     () => ({ signedIn, ...nav, jobsEntered: builder.jobs.length }),
@@ -188,6 +204,33 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
     busy,
     error
   };
+
+  // After the résumé parse: the new résumé, the contact details it prefills, and its years.
+  async function refreshState() {
+    try {
+      const response = await fetch("/api/sign-up");
+      if (!response.ok) return;
+      const { state } = (await response.json()) as { state: SignUpServerState };
+      setServer(state);
+      setAnswers((current) => ({
+        ...current,
+        yearsExperience: current.yearsExperience ?? state.answers.yearsExperience,
+        location: current.location ?? state.answers.location
+      }));
+    } catch {
+      // The screens still work from what is already loaded.
+    }
+  }
+
+  const lastJob = builder.jobs[builder.jobs.length - 1];
+  const setLastJob = (job: BuilderJob) =>
+    setBuilder((current) => ({ ...current, jobs: [...current.jobs.slice(0, -1), job] }));
+  const startBuilder = () => {
+    setNav((current) => ({ ...current, resumeChoice: "build" }));
+    if (!builder.jobs.length) setBuilder((current) => ({ ...current, jobs: [EMPTY_JOB] }));
+    go("build-job");
+  };
+  const builderControls: FrameControls = { ...controls, onSkip: undefined };
 
   const onChecked = useCallback((checked: number) => setBoardsChecked((current) => Math.max(current, checked)), []);
 
@@ -279,6 +322,122 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
             hasMasterResume={Boolean(server?.masterResume)}
             missingRequiredDetails={server?.details.missingRequired.length ?? 4}
             controls={controls}
+          />
+        );
+      case "resume-fork":
+        return (
+          <ResumeForkScreen
+            hasResume={Boolean(server?.masterResume)}
+            controls={controls}
+            onChoose={(choice) => {
+              if (choice === "build") return startBuilder();
+              setNav((current) => ({ ...current, resumeChoice: choice }));
+              setJustParsed(false);
+              go("resume-upload");
+            }}
+          />
+        );
+      case "resume-upload":
+        return (
+          <ResumeUploadScreen
+            showSaved={nav.resumeChoice === "keep" || justParsed}
+            resume={server?.masterResume ?? null}
+            controls={controls}
+            onParsed={async () => { await refreshState(); setJustParsed(true); }}
+            onBuildInstead={startBuilder}
+            onUploadAnother={() => { setNav((current) => ({ ...current, resumeChoice: "upload" })); setJustParsed(false); }}
+            onContinue={() => go("details")}
+          />
+        );
+      case "build-job":
+        return (
+          <BuildJobScreen
+            job={lastJob}
+            first={builder.jobs.length <= 1}
+            onChange={setLastJob}
+            onContinue={() => advance()}
+            controls={{
+              ...builderControls,
+              onBack: () => {
+                if (builder.jobs.length > 1 && isEmptyJob(lastJob)) {
+                  setBuilder((current) => ({ ...current, jobs: current.jobs.slice(0, -1) }));
+                }
+                go(back);
+              }
+            }}
+          />
+        );
+      case "build-did":
+        return <BuildDidScreen job={lastJob} onChange={setLastJob} onContinue={() => advance()} controls={builderControls} />;
+      case "build-more":
+        return (
+          <BuildMoreScreen
+            controls={builderControls}
+            onChoose={(more) => {
+              if (more) setBuilder((current) => ({ ...current, jobs: [...current.jobs, EMPTY_JOB] }));
+              go(more ? "build-job" : "build-education");
+            }}
+          />
+        );
+      case "build-education":
+        return (
+          <BuildEducationScreen
+            education={builder.education}
+            onChange={(education) => setBuilder((current) => ({ ...current, education }))}
+            onContinue={() => advance()}
+            controls={controls}
+          />
+        );
+      case "build-skills":
+        return (
+          <BuildSkillsScreen
+            builder={builder}
+            onChange={(skills) => setBuilder((current) => ({ ...current, skills }))}
+            onContinue={() => advance()}
+            controls={controls}
+          />
+        );
+      case "build-review":
+        return (
+          <BuildReviewScreen
+            builder={builder}
+            account={server?.account ?? { name: null, email: null }}
+            onSaved={async () => { await refreshState(); go("details"); }}
+            controls={builderControls}
+          />
+        );
+      case "details":
+        return (
+          <DetailsScreen
+            details={server?.details}
+            location={answers.location ?? ""}
+            controls={controls}
+            onSubmit={({ details, location }) => {
+              setAnswer({ location });
+              void commit({ screen: "details", details, location });
+            }}
+          />
+        );
+      case "experience":
+        return (
+          <ExperienceScreen
+            answers={answers}
+            controls={controls}
+            onSubmit={(yearsExperience, level) => {
+              setAnswer({ yearsExperience, level });
+              void commit({ screen: "experience", yearsExperience });
+            }}
+          />
+        );
+      case "proud":
+        return (
+          <ProudScreen
+            answers={answers}
+            controls={controls}
+            onSubmit={(proud) => {
+              setAnswer({ proud });
+              void commit({ screen: "proud", proud });
+            }}
           />
         );
       default:
