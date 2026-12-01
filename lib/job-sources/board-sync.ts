@@ -116,7 +116,7 @@ export async function syncBoard({
     const job = { ...normalized, company: normalized.company || target.company };
     listedApplyUrls.push(postingApplyKey(job));
 
-    const evaluation = evaluateForImport({ job, profile, queries, remoteOnly });
+    const evaluation = evaluateForImport({ job, profile, queries, remoteOnly, now });
     if (evaluation.relevance) {
       bestRelevanceScore = Math.max(bestRelevanceScore, evaluation.relevance.score);
     }
