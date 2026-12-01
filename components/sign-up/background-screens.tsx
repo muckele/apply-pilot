@@ -333,20 +333,22 @@ const DETAIL_FIELDS: Array<{ key: ApplicationDetailKey; label: string; type: str
   { key: "website", label: "Website (optional)", type: "url", autoComplete: "url" }
 ];
 
+type Place = { city: string; region: string; country: string };
+
 export function DetailsScreen({
   details,
-  location,
+  place,
   onSubmit,
   controls
 }: {
   details: ApplicationDetailsView | undefined;
-  location: string;
-  onSubmit: (input: { details: Record<ApplicationDetailKey, string>; location: string }) => void;
+  place: Place;
+  onSubmit: (input: { details: Record<ApplicationDetailKey, string> } & Place) => void;
   controls: FrameControls;
 }) {
   const prior = Object.fromEntries((details?.fields ?? []).map((field) => [field.key, field.value])) as Partial<Record<ApplicationDetailKey, string>>;
   const [values, setValues] = useState<Partial<Record<ApplicationDetailKey, string>>>(prior);
-  const [city, setCity] = useState(location);
+  const [where, setWhere] = useState<Place>(place);
   function submit() {
     const first = (values.firstName ?? "").trim();
     const last = (values.lastName ?? "").trim();
@@ -366,9 +368,12 @@ export function DetailsScreen({
         website: (values.website ?? "").trim(),
         portfolio: prior.portfolio ?? ""
       },
-      location: city.trim()
+      city: where.city.trim(),
+      region: where.region.trim(),
+      country: where.country.trim()
     });
   }
+  const setPlace = (patch: Partial<Place>) => setWhere((current) => ({ ...current, ...patch }));
   return (
     <ScreenFrame
       {...controls}
@@ -384,7 +389,11 @@ export function DetailsScreen({
       {DETAIL_FIELDS.slice(2).map((field) => (
         <TextField key={field.key} label={field.label} name={field.key} type={field.type} autoComplete={field.autoComplete} value={values[field.key] ?? ""} onChange={(value) => setValues((current) => ({ ...current, [field.key]: value }))} />
       ))}
-      <TextField label="Where you live" name="location" placeholder="City, state" autoComplete="address-level2" value={city} onChange={setCity} />
+      <div className="signup-row">
+        <TextField label="City" name="city" autoComplete="address-level2" value={where.city} onChange={(city) => setPlace({ city })} />
+        <TextField label="State or region" name="region" autoComplete="address-level1" value={where.region} onChange={(region) => setPlace({ region })} />
+      </div>
+      <TextField label="Country" name="country" autoComplete="country-name" value={where.country} onChange={(country) => setPlace({ country })} />
     </ScreenFrame>
   );
 }

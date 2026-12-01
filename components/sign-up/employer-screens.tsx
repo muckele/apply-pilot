@@ -4,11 +4,12 @@ import { useState } from "react";
 
 import { ScreenFrame, SingleChoice, asOptions, type FrameControls } from "@/components/sign-up/screen-parts";
 import {
-  OTHER_WORK_AUTH_STATUSES,
   RELOCATE_OPTIONS,
   START_OPTIONS,
-  US_WORK_AUTH_STATUSES,
-  WORK_AUTH_COUNTRIES
+  WORK_AUTH_COUNTRIES,
+  WORK_AUTH_OPTIONS,
+  countryInQuestion,
+  type WorkAuthCountry
 } from "@/lib/sign-up/answers";
 
 /**
@@ -33,31 +34,31 @@ export function EmployerIntroScreen({ onChoose, controls }: { onChoose: (choice:
 
 export function WorkAuthScreen({
   country: savedCountry,
-  status,
+  answer,
   onSubmit,
   controls
 }: {
-  country?: string;
-  status?: string;
-  onSubmit: (country: string, status: string) => void;
+  country?: WorkAuthCountry;
+  answer?: string;
+  onSubmit: (country: WorkAuthCountry, answer: (typeof WORK_AUTH_OPTIONS)[number]) => void;
   controls: FrameControls;
 }) {
-  const [country, setCountry] = useState(savedCountry ?? "United States");
-  const statuses = country === "United States" ? US_WORK_AUTH_STATUSES : OTHER_WORK_AUTH_STATUSES;
-  const countries: readonly string[] = WORK_AUTH_COUNTRIES.some((entry) => entry === country)
-    ? WORK_AUTH_COUNTRIES
-    : [...WORK_AUTH_COUNTRIES, country];
+  const [country, setCountry] = useState<WorkAuthCountry>(savedCountry ?? "United States");
   return (
-    <ScreenFrame {...controls} question="Where are you authorized to work?" hint="Employer forms ask this, so you'll only answer it once.">
+    <ScreenFrame
+      {...controls}
+      question={`Are you legally authorized to work in ${countryInQuestion(country)}?`}
+      hint="Employer forms ask this, so you'll only answer it once. Pick the country you're applying in."
+    >
       <label className="signup-field">
         <span>Country</span>
-        <select name="country" value={country} onChange={(event) => setCountry(event.target.value)}>
-          {countries.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
+        <select name="country" value={country} onChange={(event) => setCountry(event.target.value as WorkAuthCountry)}>
+          {WORK_AUTH_COUNTRIES.map((entry) => <option key={entry} value={entry}>{entry}</option>)}
         </select>
       </label>
       <SingleChoice
-        options={asOptions(statuses)}
-        value={savedCountry === country ? status : undefined}
+        options={asOptions(WORK_AUTH_OPTIONS)}
+        value={savedCountry === country ? (answer as (typeof WORK_AUTH_OPTIONS)[number] | undefined) : undefined}
         onChoose={(chosen) => onSubmit(country, chosen)}
       />
     </ScreenFrame>

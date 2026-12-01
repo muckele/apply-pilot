@@ -109,6 +109,7 @@ export type Priority = ValueOf<typeof PRIORITY_OPTIONS>;
 export type WorkStyle = ValueOf<typeof WORK_STYLE_OPTIONS>;
 export type ExperienceLevel = ValueOf<typeof LEVEL_OPTIONS>;
 export type PainPoint = ValueOf<typeof PAIN_POINT_OPTIONS>;
+export type WorkAuthCountry = (typeof WORK_AUTH_COUNTRIES)[number];
 
 export type SignUpAnswers = {
   workStatus?: WorkStatus;
@@ -126,7 +127,7 @@ export type SignUpAnswers = {
   yearsExperience?: number | null;
   level?: ExperienceLevel;
   proud?: string;
-  workAuthCountry?: string;
+  workAuthCountry?: WorkAuthCountry;
   workAuthorized?: string;
   sponsorship?: string;
   relocate?: string;

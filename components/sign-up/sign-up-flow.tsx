@@ -46,6 +46,7 @@ import {
   SUGGESTED_ROLES,
   WORK_STATUS_OPTIONS,
   WORK_STYLE_OPTIONS,
+  countryInQuestion,
   echoLine,
   type SignUpAnswers,
   type SignUpSave,
@@ -430,11 +431,11 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
         return (
           <DetailsScreen
             details={server?.details}
-            location={answers.location ?? ""}
+            place={{ city: answers.city ?? "", region: answers.region ?? "", country: answers.country ?? "" }}
             controls={controls}
-            onSubmit={({ details, location }) => {
-              setAnswer({ location });
-              void commit({ screen: "details", details, location });
+            onSubmit={({ details, city, region, country }) => {
+              setAnswer({ city, region, country });
+              void commit({ screen: "details", details, city, region, country });
             }}
           />
         );
@@ -474,27 +475,35 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
         return (
           <WorkAuthScreen
             country={answers.workAuthCountry}
-            status={answers.workAuthStatus}
+            answer={answers.workAuthorized}
             controls={controls}
-            onSubmit={(workAuthCountry, workAuthStatus) => {
-              setAnswer({ workAuthCountry, workAuthStatus });
-              void commit({ screen: "work-auth", country: workAuthCountry, status: workAuthStatus });
+            onSubmit={(workAuthCountry, workAuthorized) => {
+              // A different country starts a different saved answer, so its sponsorship answer is asked fresh.
+              const sponsorship = workAuthCountry === answers.workAuthCountry ? answers.sponsorship : undefined;
+              setAnswer({ workAuthCountry, workAuthorized, sponsorship });
+              void commit({ screen: "work-auth", country: workAuthCountry, answer: workAuthorized });
             }}
           />
         );
-      case "sponsorship":
+      case "sponsorship": {
+        const country = answers.workAuthCountry ?? "United States";
         return (
-          <ScreenFrame {...controls} question="Will you now or in the future need visa sponsorship?" hint="For the country you chose. Saved exactly as you tap it.">
+          <ScreenFrame
+            {...controls}
+            question={`Will you now or in the future need visa sponsorship to work in ${countryInQuestion(country)}?`}
+            hint="Saved exactly as you tap it."
+          >
             <SingleChoice
               options={asOptions(SPONSORSHIP_OPTIONS)}
               value={answers.sponsorship}
               onChoose={(sponsorship) => {
                 setAnswer({ sponsorship });
-                void commit({ screen: "sponsorship", answer: sponsorship });
+                void commit({ screen: "sponsorship", country, answer: sponsorship });
               }}
             />
           </ScreenFrame>
         );
+      }
       case "start":
         return (
           <StartScreen

@@ -343,23 +343,27 @@ test("the builder keeps the person's own words and saves them through the same p
   await harness.close();
 });
 
-test("details are prefilled and saved with every contact field", async () => {
+test("details are prefilled and saved with every contact field and where the person lives", async () => {
   const details = buildApplicationDetailsView({ contactInfo: { name: "Sam Example", email: "sam@example.test" }, rows: [] });
-  const { harness, requests } = await mountFlow(signedInAt("details", { details }, { location: "Austin, TX" }));
+  const { harness, requests } = await mountFlow(signedInAt("details", { details }, { city: "Austin", region: "TX" }));
   assert.equal(question(harness), "Is this you?");
-  assert.equal(harness.container.querySelector<HTMLInputElement>("[name=firstName]")?.value, "Sam");
-  assert.equal(harness.container.querySelector<HTMLInputElement>("[name=email]")?.value, "sam@example.test");
+  const value = (name: string) => harness.container.querySelector<HTMLInputElement>(`[name=${name}]`)?.value;
+  assert.equal(value("firstName"), "Sam");
+  assert.equal(value("email"), "sam@example.test");
+  assert.equal(value("city"), "Austin");
+  assert.equal(value("region"), "TX");
   await harness.type(harness.container.querySelector("[name=phone]"), "+1 555 555 0100");
+  await harness.type(harness.container.querySelector("[name=country]"), "United States");
   await harness.click(harness.button("Continue"));
   await harness.waitForText(/How much experience do you have\?/u);
-  const [save] = saves(requests) as Array<{ screen: string; details: Record<string, string>; location: string }>;
+  const [save] = saves(requests) as Array<{ screen: string; details: Record<string, string>; city: string; region: string; country: string }>;
   assert.equal(save.screen, "details");
   assert.deepEqual(Object.keys(save.details).sort(), [
     "email", "firstName", "fullName", "github", "lastName", "linkedin", "phone", "portfolio", "preferredName", "website"
   ]);
   assert.equal(save.details.fullName, "Sam Example");
   assert.equal(save.details.phone, "+1 555 555 0100");
-  assert.equal(save.location, "Austin, TX");
+  assert.deepEqual([save.city, save.region, save.country], ["Austin", "TX", "United States"]);
   await harness.close();
 });
 
@@ -398,23 +402,24 @@ test("the employer-questions intro offers Answer now or Later, and Later goes to
   await harness.close();
 });
 
-test("work authorization is saved exactly as tapped, with its country", async () => {
+test("work authorization is a Yes or No for the chosen country, saved exactly as tapped", async () => {
   const { harness, requests } = await mountFlow(signedInAt("employer-intro"));
   await harness.click(harness.button(/^Answer now/u));
-  assert.equal(question(harness), "Where are you authorized to work?");
+  assert.equal(question(harness), "Are you legally authorized to work in the United States?");
   assert.equal(harness.container.querySelector<HTMLSelectElement>("select[name=country]")?.value, "United States");
   await harness.type(harness.container.querySelector("select[name=country]"), "Canada");
-  assert.equal(harness.maybeButton("US citizen"), undefined);
-  assert.ok(harness.maybeButton("Permanent resident"));
-  await harness.type(harness.container.querySelector("select[name=country]"), "United States");
-  await harness.click(harness.button("US citizen"));
-  await harness.waitForText(/need visa sponsorship\?/u);
-  assert.deepEqual(saves(requests), [{ screen: "work-auth", country: "United States", status: "US citizen" }]);
+  assert.equal(question(harness), "Are you legally authorized to work in Canada?");
+  assert.deepEqual([...harness.container.querySelectorAll(".signup-option")].map((option) => option.textContent), ["Yes", "No"]);
+  await harness.click(harness.button("Yes"));
+  await harness.waitForText(/visa sponsorship to work in Canada\?/u);
+  assert.deepEqual(saves(requests), [{ screen: "work-auth", country: "Canada", answer: "Yes" }]);
+  assert.doesNotMatch(harness.text(), /H-1B|citizen/iu, "no immigration status is asked");
   await harness.close();
 });
 
 test("sponsorship, relocation and start date are saved exactly as given", async () => {
   const { harness, requests } = await mountFlow(signedInAt("sponsorship"));
+  assert.equal(question(harness), "Will you now or in the future need visa sponsorship to work in the United States?");
   await harness.click(harness.button("No"));
   await harness.waitForText(/Would you relocate\?/u);
   await harness.click(harness.button("For the right role"));
@@ -422,7 +427,7 @@ test("sponsorship, relocation and start date are saved exactly as given", async 
   await harness.click(harness.button("Continue"));
   await harness.waitForText(/What's your gender\?/u);
   assert.deepEqual(saves(requests), [
-    { screen: "sponsorship", answer: "No" },
+    { screen: "sponsorship", country: "United States", answer: "No" },
     { screen: "start", relocate: "For the right role", startDate: "In 2 weeks" }
   ]);
   await harness.close();
