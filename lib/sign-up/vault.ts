@@ -1,29 +1,48 @@
 import { normalizeText } from "@/lib/normalize";
+import { WORK_AUTH_COUNTRIES, countryInQuestion } from "@/lib/sign-up/answers";
 
 /**
- * Sign-up answers kept as the person's own saved answers (Answer Vault rows). Each question was
- * checked against the form classifier, so Fill can map it without classifier changes. Sensitive
- * rows are saved exactly as given, never sent to AI and never used for matching.
+ * Sign-up answers kept as the person's own saved answers (Answer Vault rows), in the shape QA-1's
+ * Fill reads: an active, unmasked row in the right category, whose question classifies to the
+ * field it answers. Fill types the answer exactly as saved. These rows are never sent to AI and
+ * never used for matching. Work authorization and sponsorship name their country, so one
+ * country's answer is never used for another.
  */
+
+export type VaultEntry = Readonly<{ category: string; question: string }>;
+
+const entry = (category: string, question: string): VaultEntry => ({ category, question });
+
 export const SIGN_UP_VAULT_ENTRIES = {
-  yearsExperience: { category: "EXPERIENCE", question: "How many years of experience do you have?", sensitive: false },
-  proud: { category: "EXPERIENCE", question: "Something I'm proud of that isn't on my résumé", sensitive: false },
-  workAuthCountry: { category: "WORK_AUTHORIZATION", question: "Work authorization country", sensitive: true },
-  workAuthStatus: { category: "WORK_AUTHORIZATION", question: "Work authorization status", sensitive: true },
-  sponsorship: {
-    category: "WORK_AUTHORIZATION",
-    question: "Will you now or in the future require visa sponsorship?",
-    sensitive: true
-  },
-  relocate: { category: "AVAILABILITY", question: "Are you willing to relocate?", sensitive: false },
-  startDate: { category: "AVAILABILITY", question: "When can you start?", sensitive: false },
-  gender: { category: "EEO", question: "Gender", sensitive: true },
-  race: { category: "EEO", question: "Race/ethnicity", sensitive: true },
-  veteran: { category: "EEO", question: "Veteran status", sensitive: true },
-  disability: { category: "EEO", question: "Disability status", sensitive: true }
+  yearsExperience: entry("EXPERIENCE", "How many years of experience do you have?"),
+  proud: entry("EXPERIENCE", "Something I'm proud of that isn't on my résumé"),
+  city: entry("CONTACT", "City"),
+  region: entry("CONTACT", "State or region"),
+  country: entry("CONTACT", "Country"),
+  location: entry("CONTACT", "Location"),
+  salary: entry("COMPENSATION", "Desired salary"),
+  relocate: entry("AVAILABILITY", "Are you willing to relocate?"),
+  startDate: entry("AVAILABILITY", "When can you start?"),
+  gender: entry("EEO", "Gender"),
+  race: entry("EEO", "Race/Ethnicity"),
+  veteran: entry("EEO", "Veteran status"),
+  disability: entry("EEO", "Disability status")
 } as const;
 
 export type SignUpVaultKey = keyof typeof SIGN_UP_VAULT_ENTRIES;
+
+export function workAuthorizationEntry(country: string): VaultEntry {
+  return entry("WORK_AUTHORIZATION", `Are you legally authorized to work in ${countryInQuestion(country)}?`);
+}
+
+export function sponsorshipEntry(country: string): VaultEntry {
+  return entry("WORK_AUTHORIZATION", `Will you now or in the future require visa sponsorship to work in ${countryInQuestion(country)}?`);
+}
+
+export const SIGN_UP_VAULT_QUESTIONS = [
+  ...Object.values(SIGN_UP_VAULT_ENTRIES),
+  ...WORK_AUTH_COUNTRIES.flatMap((country) => [workAuthorizationEntry(country), sponsorshipEntry(country)])
+].map((vaultEntry) => normalizeText(vaultEntry.question));
 
 export type VaultRow = Readonly<{
   id: string;
@@ -40,25 +59,23 @@ export type VaultCreate = Readonly<{
   question: string;
   normalizedQuestion: string;
   answer: string;
-  sensitive: boolean;
+  sensitive: false;
   isActive: true;
 }>;
 
-export type VaultUpdate = Readonly<{ id: string; category: string; answer: string; sensitive: boolean; isActive: true }>;
+// The row's `sensitive` flag is left as it is: a row the person masked in Settings stays out of Fill.
+export type VaultUpdate = Readonly<{ id: string; category: string; answer: string; isActive: true }>;
 
 export type VaultSavePlan = { creates: VaultCreate[]; updates: VaultUpdate[]; deactivateIds: string[] };
-
-export const SIGN_UP_VAULT_QUESTIONS = Object.values(SIGN_UP_VAULT_ENTRIES).map((entry) => normalizeText(entry.question));
 
 /** Rows to create, update or turn off. A null or blank answer turns the row off; nothing is deleted. */
 export function planVaultSave(
   rows: readonly VaultRow[],
-  entries: ReadonlyArray<{ key: SignUpVaultKey; answer: string | null }>
+  entries: ReadonlyArray<{ entry: VaultEntry; answer: string | null }>
 ): VaultSavePlan {
   const plan: VaultSavePlan = { creates: [], updates: [], deactivateIds: [] };
-  for (const { key, answer } of entries) {
-    const entry = SIGN_UP_VAULT_ENTRIES[key];
-    const normalizedQuestion = normalizeText(entry.question);
+  for (const { entry: vaultEntry, answer } of entries) {
+    const normalizedQuestion = normalizeText(vaultEntry.question);
     const existing = rows.find((row) => row.normalizedQuestion === normalizedQuestion);
     const value = answer?.trim() ?? "";
     if (!value) {
@@ -67,22 +84,17 @@ export function planVaultSave(
     }
     if (!existing) {
       plan.creates.push({
-        category: entry.category,
-        question: entry.question,
+        category: vaultEntry.category,
+        question: vaultEntry.question,
         normalizedQuestion,
         answer: value,
-        sensitive: entry.sensitive,
+        sensitive: false,
         isActive: true
       });
       continue;
     }
-    const unchanged =
-      existing.answer === value &&
-      existing.category === entry.category &&
-      existing.sensitive === entry.sensitive &&
-      existing.isActive;
-    if (!unchanged) {
-      plan.updates.push({ id: existing.id, category: entry.category, answer: value, sensitive: entry.sensitive, isActive: true });
+    if (existing.answer !== value || existing.category !== vaultEntry.category || !existing.isActive) {
+      plan.updates.push({ id: existing.id, category: vaultEntry.category, answer: value, isActive: true });
     }
   }
   return plan;

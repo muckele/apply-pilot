@@ -64,30 +64,9 @@ export const WORK_AUTH_COUNTRIES = [
   "Australia"
 ] as const;
 
-// AIApply's detailed US list, which the audit recommends. Other countries get the plain list.
-export const US_WORK_AUTH_STATUSES = [
-  "US citizen",
-  "Green card holder",
-  "H-1B",
-  "H-4 EAD",
-  "OPT / STEM OPT",
-  "TN",
-  "O-1",
-  "L-1",
-  "DACA",
-  "Other EAD",
-  "E-3",
-  "Authorized, no sponsorship needed",
-  "Not yet authorized"
-] as const;
-
-export const OTHER_WORK_AUTH_STATUSES = [
-  "Citizen",
-  "Permanent resident",
-  "Work visa or permit",
-  "Authorized, no sponsorship needed",
-  "Not yet authorized"
-] as const;
+// Only "are you authorized to work there?" is saved, per country. Immigration status and
+// citizenship are never asked or stored (QA-1's Fill contract).
+export const WORK_AUTH_OPTIONS = ["Yes", "No"] as const;
 
 export const SPONSORSHIP_OPTIONS = ["No", "Yes"] as const;
 export const RELOCATE_OPTIONS = ["Yes", "No", "For the right role"] as const;
@@ -141,11 +120,14 @@ export type SignUpAnswers = {
   salaryMin?: number | null;
   salaryMax?: number | null;
   location?: string;
+  city?: string;
+  region?: string;
+  country?: string;
   yearsExperience?: number | null;
   level?: ExperienceLevel;
   proud?: string;
   workAuthCountry?: string;
-  workAuthStatus?: string;
+  workAuthorized?: string;
   sponsorship?: string;
   relocate?: string;
   startDate?: string;
@@ -171,23 +153,23 @@ export const signUpSaveSchema = z.discriminatedUnion("screen", [
   z.object({ screen: z.literal("where"), workStyle: z.enum(values(WORK_STYLE_OPTIONS)), places: listText(12) }),
   z.object({ screen: z.literal("salary"), salaryMin: salary, salaryMax: salary }),
   // Checked against applicationDetailsInputSchema on the server.
-  z.object({ screen: z.literal("details"), details: z.record(z.string()), location: z.string().trim().max(160) }),
+  z.object({
+    screen: z.literal("details"),
+    details: z.record(z.string()),
+    city: z.string().trim().max(80),
+    region: z.string().trim().max(80),
+    country: z.string().trim().max(80)
+  }),
   z.object({ screen: z.literal("experience"), yearsExperience: z.number().int().min(0).max(60).nullable() }),
   z.object({ screen: z.literal("proud"), proud: z.string().trim().max(1000) }),
-  z.object({ screen: z.literal("work-auth"), country: z.string().trim().min(2).max(80), status: z.string() }),
-  z.object({ screen: z.literal("sponsorship"), answer: offered(SPONSORSHIP_OPTIONS) }),
+  z.object({ screen: z.literal("work-auth"), country: z.enum(WORK_AUTH_COUNTRIES), answer: z.enum(WORK_AUTH_OPTIONS) }),
+  z.object({ screen: z.literal("sponsorship"), country: z.enum(WORK_AUTH_COUNTRIES), answer: offered(SPONSORSHIP_OPTIONS) }),
   z.object({ screen: z.literal("start"), relocate: offered(RELOCATE_OPTIONS), startDate: offered(START_OPTIONS) }),
   z.object({ screen: z.literal("gender"), answer: offered(GENDER_OPTIONS) }),
   z.object({ screen: z.literal("race"), answer: offered(RACE_OPTIONS) }),
   z.object({ screen: z.literal("veteran"), answer: offered(VETERAN_OPTIONS) }),
   z.object({ screen: z.literal("disability"), answer: offered(DISABILITY_OPTIONS) })
-]).superRefine((input, context) => {
-  if (input.screen !== "work-auth") return;
-  const statuses: readonly string[] = input.country === "United States" ? US_WORK_AUTH_STATUSES : OTHER_WORK_AUTH_STATUSES;
-  if (!statuses.includes(input.status)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Choose one of the listed statuses.", path: ["status"] });
-  }
-});
+]);
 
 export type SignUpSave = z.infer<typeof signUpSaveSchema>;
 
@@ -257,11 +239,28 @@ export function profileReadiness({ answers, hasMasterResume, missingRequiredDeta
     ["Résumé", hasMasterResume],
     ["Contact details", missingRequiredDetails === 0],
     ["Experience", answers.yearsExperience !== undefined && answers.yearsExperience !== null],
-    ["Work authorization", Boolean(answers.workAuthStatus && answers.sponsorship)]
+    ["Work authorization", Boolean(answers.workAuthorized && answers.sponsorship)]
   ];
   return {
     done: parts.filter(([, done]) => done).length,
     total: parts.length,
     missing: parts.filter(([, done]) => !done).map(([label]) => label)
   };
+}
+
+/** "the United States" in a question, "Canada" as is. */
+export function countryInQuestion(country: string) {
+  return country === "United States" || country === "United Kingdom" ? `the ${country}` : country;
+}
+
+/** One line for "Location" and the profile: "Austin, TX", or the country when no city or region is given. */
+export function locationLine(city: string, region: string, country: string) {
+  const local = [city.trim(), region.trim()].filter(Boolean).join(", ");
+  return local || country.trim();
+}
+
+/** The salary as the person's own "Desired salary" answer: plain digits, so number fields accept it. */
+export function desiredSalaryAnswer(salaryMin: number | null, salaryMax: number | null): string | null {
+  if (salaryMin && salaryMax) return `${salaryMin}-${salaryMax}`;
+  return salaryMin ? String(salaryMin) : salaryMax ? String(salaryMax) : null;
 }

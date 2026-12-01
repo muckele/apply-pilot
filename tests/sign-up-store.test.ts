@@ -125,23 +125,34 @@ test("an existing terms record is not written again", async (t) => {
   assert.deepEqual(db.writes(), []);
 });
 
-test("a sponsorship answer becomes one sensitive saved answer and touches nothing else", async (t) => {
+test("a sponsorship answer becomes one saved answer naming its country, and touches nothing else", async (t) => {
   const db = fakeDb(t, { profile: ownerProfile });
-  await saveSignUpScreen("user-1", { screen: "sponsorship", answer: "No" });
+  await saveSignUpScreen("user-1", { screen: "sponsorship", country: "United States", answer: "No" });
   const writes = db.writes();
   const create = writes.find((call) => call.model === "applicationAnswer")?.args as { data: Record<string, unknown> };
   assert.deepEqual(create.data, {
     userId: "user-1",
     category: "WORK_AUTHORIZATION",
-    question: "Will you now or in the future require visa sponsorship?",
-    normalizedQuestion: normalizeText("Will you now or in the future require visa sponsorship?"),
+    question: "Will you now or in the future require visa sponsorship to work in the United States?",
+    normalizedQuestion: normalizeText("Will you now or in the future require visa sponsorship to work in the United States?"),
     answer: "No",
-    sensitive: true,
+    sensitive: false,
     isActive: true
   });
   assert.equal(writes.some((call) => call.model === "userProfile" || call.model === "jobDiscoveryPreference"), false);
   const audit = writes.find((call) => call.model === "auditLog")?.args as { data: { metadata: unknown } };
   assert.doesNotMatch(JSON.stringify(audit.data.metadata), /"No"/u, "the audit record never holds the answer");
+});
+
+test("the salary is also kept as the person's own Desired salary answer", async (t) => {
+  const db = fakeDb(t, { profile: ownerProfile });
+  await saveSignUpScreen("user-1", { screen: "salary", salaryMin: 95_000, salaryMax: 110_000 });
+  const profile = db.writes().find((call) => call.model === "userProfile")?.args as { update: unknown };
+  assert.deepEqual(profile.update, { salaryTargetMin: 95_000, salaryTargetMax: 110_000 });
+  const answer = db.writes().find((call) => call.model === "applicationAnswer")?.args as { data: Record<string, unknown> };
+  assert.equal(answer.data.category, "COMPENSATION");
+  assert.equal(answer.data.question, "Desired salary");
+  assert.equal(answer.data.answer, "95000-110000");
 });
 
 test("the start-date answer fills an empty availability note but never overwrites one", async (t) => {
@@ -158,19 +169,25 @@ test("a written availability note is kept when the start date is answered", asyn
   assert.equal(db.writes().filter((call) => call.model === "applicationAnswer").length, 2);
 });
 
-test("details save the contact rows and where the person lives", async (t) => {
+test("details save the contact rows, where the person lives as City, State or region, Country and Location, and the profile location", async (t) => {
   const db = fakeDb(t, { profile: ownerProfile });
   await saveSignUpScreen("user-1", {
     screen: "details",
-    location: "Denver, CO",
+    city: "Denver",
+    region: "CO",
+    country: "United States",
     details: {
       firstName: "Sam", lastName: "Example", fullName: "Sam Example", preferredName: "", email: "sam@example.test",
       phone: "+1 555 555 0100", linkedin: "", github: "", website: "", portfolio: ""
     }
   });
-  const answers = db.writes().filter((call) => call.model === "applicationAnswer" && call.method === "create");
-  const saved = answers.map((call) => (call.args as { data: { question: string; answer: string } }).data);
+  const saved = db.writes()
+    .filter((call) => call.model === "applicationAnswer" && call.method === "create")
+    .map((call) => (call.args as { data: { category: string; question: string; answer: string; sensitive: boolean } }).data);
   assert.ok(saved.some((row) => row.question === "Email address" && row.answer === "sam@example.test"));
+  for (const [question, answer] of [["City", "Denver"], ["State or region", "CO"], ["Country", "United States"], ["Location", "Denver, CO"]]) {
+    assert.ok(saved.some((row) => row.category === "CONTACT" && row.question === question && row.answer === answer && !row.sensitive), question);
+  }
   const profile = db.writes().find((call) => call.model === "userProfile")?.args as { update: unknown };
   assert.deepEqual(profile.update, { location: "Denver, CO" });
 });
@@ -179,7 +196,9 @@ test("details that break the contact rules are refused", async (t) => {
   fakeDb(t, { profile: ownerProfile });
   await assert.rejects(saveSignUpScreen("user-1", {
     screen: "details",
-    location: "",
+    city: "",
+    region: "",
+    country: "",
     details: { firstName: "Sam", email: "not-an-email" }
   }));
 });
@@ -188,7 +207,9 @@ test("the owner's saved profile and answers prefill the flow", async (t) => {
   fakeDb(t, {
     profile: ownerProfile,
     answers: [
-      { id: "a1", category: "WORK_AUTHORIZATION", question: "Will you now or in the future require visa sponsorship?", normalizedQuestion: normalizeText("Will you now or in the future require visa sponsorship?"), answer: "No", sensitive: true, isActive: true, updatedAt: new Date() },
+      { id: "a1", category: "WORK_AUTHORIZATION", question: "Will you now or in the future require visa sponsorship to work in Canada?", normalizedQuestion: normalizeText("Will you now or in the future require visa sponsorship to work in Canada?"), answer: "No", sensitive: false, isActive: true, updatedAt: new Date() },
+      { id: "a3", category: "WORK_AUTHORIZATION", question: "Are you legally authorized to work in Canada?", normalizedQuestion: normalizeText("Are you legally authorized to work in Canada?"), answer: "Yes", sensitive: false, isActive: true, updatedAt: new Date() },
+      { id: "a4", category: "CONTACT", question: "City", normalizedQuestion: "city", answer: "Austin", sensitive: false, isActive: true, updatedAt: new Date() },
       { id: "a2", category: "EEO", question: "Gender", normalizedQuestion: "gender", answer: "Female", sensitive: true, isActive: false, updatedAt: new Date() }
     ],
     termsRow: { id: "log-1" },
@@ -203,7 +224,10 @@ test("the owner's saved profile and answers prefill the flow", async (t) => {
   assert.equal(state.answers.workStyle, "HYBRID");
   assert.deepEqual(state.answers.places, ["Austin, TX"]);
   assert.equal(state.answers.salaryMin, 90_000);
+  assert.equal(state.answers.workAuthCountry, "Canada");
+  assert.equal(state.answers.workAuthorized, "Yes");
   assert.equal(state.answers.sponsorship, "No");
+  assert.equal(state.answers.city, "Austin");
   assert.equal(state.answers.gender, undefined, "a turned-off answer is not prefilled");
   assert.equal(state.answers.yearsExperience, 6);
   assert.equal(state.termsAccepted, true);

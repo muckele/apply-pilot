@@ -51,7 +51,7 @@ test("profileReadiness counts the real parts of the profile", () => {
       roles: ["Data Analyst"],
       workStyle: "REMOTE",
       yearsExperience: 3,
-      workAuthStatus: "US citizen",
+      workAuthorized: "Yes",
       sponsorship: "No"
     },
     hasMasterResume: true,
@@ -61,18 +61,14 @@ test("profileReadiness counts the real parts of the profile", () => {
 });
 
 test("the save schema accepts only offered answers on sensitive screens", () => {
-  assert.equal(signUpSaveSchema.safeParse({ screen: "sponsorship", answer: "No" }).success, true);
-  assert.equal(signUpSaveSchema.safeParse({ screen: "sponsorship", answer: "Probably" }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "sponsorship", country: "United States", answer: "No" }).success, true);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "sponsorship", country: "United States", answer: "Probably" }).success, false);
   assert.equal(signUpSaveSchema.safeParse({ screen: "gender", answer: "Prefer not to say" }).success, true);
   assert.equal(signUpSaveSchema.safeParse({ screen: "gender", answer: null }).success, true);
-  assert.equal(
-    signUpSaveSchema.safeParse({ screen: "work-auth", country: "United States", status: "US citizen" }).success,
-    true
-  );
-  assert.equal(
-    signUpSaveSchema.safeParse({ screen: "work-auth", country: "United States", status: "Citizen of Mars" }).success,
-    false
-  );
+  assert.equal(signUpSaveSchema.safeParse({ screen: "work-auth", country: "United States", answer: "Yes" }).success, true);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "work-auth", country: "United States", answer: "H-1B" }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "work-auth", country: "Mars", answer: "Yes" }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "sponsorship", country: "Canada", answer: "No" }).success, true);
 });
 
 test("the save schema bounds roles, places and salary", () => {

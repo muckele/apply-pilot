@@ -5,13 +5,24 @@ import { applicationDetailsInputSchema, type ApplicationDetailsView } from "@/li
 import { loadApplicationDetails, saveApplicationDetails } from "@/lib/application-details-store";
 import { prisma } from "@/lib/prisma";
 import { getMasterResumeDetail, type MasterResumeDetailDto } from "@/lib/resumes/master-resume-detail";
-import { mergeTargetSearches, type SignUpAnswers, type SignUpSave, type WorkStyle } from "@/lib/sign-up/answers";
+import {
+  WORK_AUTH_COUNTRIES,
+  desiredSalaryAnswer,
+  locationLine,
+  mergeTargetSearches,
+  type SignUpAnswers,
+  type SignUpSave,
+  type WorkStyle
+} from "@/lib/sign-up/answers";
 import { yearsFromWorkHistory } from "@/lib/sign-up/resume-builder";
 import {
   SIGN_UP_VAULT_ENTRIES,
   SIGN_UP_VAULT_QUESTIONS,
   planVaultSave,
+  sponsorshipEntry,
+  workAuthorizationEntry,
   type SignUpVaultKey,
+  type VaultEntry,
   type VaultRow
 } from "@/lib/sign-up/vault";
 import { normalizeText } from "@/lib/normalize";
@@ -114,14 +125,27 @@ export async function loadSignUpState(userId: string, now: Date = new Date()): P
   const saved = new Map(
     rows.filter((row) => row.isActive).map((row) => [row.normalizedQuestion, row.answer] as const)
   );
-  for (const [key, entry] of Object.entries(SIGN_UP_VAULT_ENTRIES) as Array<[SignUpVaultKey, (typeof SIGN_UP_VAULT_ENTRIES)[SignUpVaultKey]]>) {
-    const answer = saved.get(normalizeText(entry.question));
-    if (!answer) continue;
+  const savedAnswer = (vaultEntry: VaultEntry) => saved.get(normalizeText(vaultEntry.question));
+  for (const [key, vaultEntry] of Object.entries(SIGN_UP_VAULT_ENTRIES) as Array<[SignUpVaultKey, VaultEntry]>) {
+    const answer = savedAnswer(vaultEntry);
+    if (!answer || key === "salary" || key === "location") continue;
     if (key === "yearsExperience") {
       if (/^\d{1,2}$/u.test(answer)) answers.yearsExperience = Number(answer);
     } else {
       answers[key] = answer;
     }
+  }
+  // The first country with a saved work-authorization answer, and its sponsorship answer.
+  const authorizedIn = WORK_AUTH_COUNTRIES.find((country) => savedAnswer(workAuthorizationEntry(country)));
+  if (authorizedIn) {
+    answers.workAuthCountry = authorizedIn;
+    answers.workAuthorized = savedAnswer(workAuthorizationEntry(authorizedIn));
+  }
+  const sponsorshipCountry = authorizedIn ?? WORK_AUTH_COUNTRIES.find((country) => savedAnswer(sponsorshipEntry(country)));
+  const sponsorship = sponsorshipCountry ? savedAnswer(sponsorshipEntry(sponsorshipCountry)) : undefined;
+  if (sponsorship) {
+    answers.workAuthCountry = sponsorshipCountry;
+    answers.sponsorship = sponsorship;
   }
   if (answers.yearsExperience === undefined && resume) {
     const years = yearsFromWorkHistory(resume.workHistory, now);
@@ -209,37 +233,50 @@ async function saveSalary(userId: string, salaryMin: number | null, salaryMax: n
   if (salaryMin !== null && salaryMax !== null && salaryMin > salaryMax) {
     throw new PublicApiError("The lowest salary can't be more than the highest.", 422);
   }
-  return prisma.$transaction(async (tx) => {
+  // Also kept as the person's own "Desired salary" answer, typed into a form only if it asks.
+  return saveVault(userId, "salary", [{ entry: SIGN_UP_VAULT_ENTRIES.salary, answer: desiredSalaryAnswer(salaryMin, salaryMax) }], async (tx) => {
     const profile = await tx.userProfile.findUnique({ where: { userId }, select: { salaryTargetMin: true, salaryTargetMax: true } });
-    if (profile && profile.salaryTargetMin === salaryMin && profile.salaryTargetMax === salaryMax) return { changed: false };
+    if (profile && profile.salaryTargetMin === salaryMin && profile.salaryTargetMax === salaryMax) return false;
     await tx.userProfile.upsert({
       where: { userId },
       create: profileCreate(userId, { salaryTargetMin: salaryMin, salaryTargetMax: salaryMax }),
       update: { salaryTargetMin: salaryMin, salaryTargetMax: salaryMax }
     });
-    await auditSave(tx, userId, "salary", "UserProfile");
-    return { changed: true };
+    return true;
   });
 }
 
-async function saveDetails(userId: string, details: Record<string, string>, location: string): Promise<Changed> {
+async function saveDetails(
+  userId: string,
+  details: Record<string, string>,
+  place: { city: string; region: string; country: string }
+): Promise<Changed> {
   const input = applicationDetailsInputSchema.parse(details);
   await saveApplicationDetails(userId, input);
-  const profile = await prisma.userProfile.findUnique({ where: { userId }, select: { location: true } });
-  if (!profile || profile.location !== location) {
-    await prisma.userProfile.upsert({
-      where: { userId },
-      create: profileCreate(userId, { location }),
-      update: { location }
-    });
-  }
+  const location = locationLine(place.city, place.region, place.country);
+  await saveVault(
+    userId,
+    "details",
+    [
+      { entry: SIGN_UP_VAULT_ENTRIES.city, answer: place.city },
+      { entry: SIGN_UP_VAULT_ENTRIES.region, answer: place.region },
+      { entry: SIGN_UP_VAULT_ENTRIES.country, answer: place.country },
+      { entry: SIGN_UP_VAULT_ENTRIES.location, answer: location }
+    ],
+    async (tx) => {
+      const profile = await tx.userProfile.findUnique({ where: { userId }, select: { location: true } });
+      if (profile && profile.location === location) return false;
+      await tx.userProfile.upsert({ where: { userId }, create: profileCreate(userId, { location }), update: { location } });
+      return true;
+    }
+  );
   return { changed: true };
 }
 
 async function saveVault(
   userId: string,
   screen: string,
-  entries: Array<{ key: SignUpVaultKey; answer: string | null }>,
+  entries: Array<{ entry: VaultEntry; answer: string | null }>,
   alsoSave?: (tx: Prisma.TransactionClient) => Promise<boolean>
 ): Promise<Changed> {
   return prisma.$transaction(async (tx) => {
@@ -292,33 +329,34 @@ export async function saveSignUpScreen(userId: string, input: SignUpSave): Promi
     case "salary":
       return saveSalary(userId, input.salaryMin, input.salaryMax);
     case "details":
-      return saveDetails(userId, input.details, input.location);
+      return saveDetails(userId, input.details, { city: input.city, region: input.region, country: input.country });
     case "experience":
       return saveVault(userId, input.screen, [
-        { key: "yearsExperience", answer: input.yearsExperience === null ? null : String(input.yearsExperience) }
+        {
+          entry: SIGN_UP_VAULT_ENTRIES.yearsExperience,
+          answer: input.yearsExperience === null ? null : String(input.yearsExperience)
+        }
       ]);
     case "proud":
-      return saveVault(userId, input.screen, [{ key: "proud", answer: input.proud || null }]);
+      return saveVault(userId, input.screen, [{ entry: SIGN_UP_VAULT_ENTRIES.proud, answer: input.proud || null }]);
     case "work-auth":
-      return saveVault(userId, input.screen, [
-        { key: "workAuthCountry", answer: input.country },
-        { key: "workAuthStatus", answer: input.status }
-      ]);
+      return saveVault(userId, input.screen, [{ entry: workAuthorizationEntry(input.country), answer: input.answer }]);
+    case "sponsorship":
+      return saveVault(userId, input.screen, [{ entry: sponsorshipEntry(input.country), answer: input.answer }]);
     case "start":
       return saveVault(
         userId,
         input.screen,
         [
-          { key: "relocate", answer: input.relocate },
-          { key: "startDate", answer: input.startDate }
+          { entry: SIGN_UP_VAULT_ENTRIES.relocate, answer: input.relocate },
+          { entry: SIGN_UP_VAULT_ENTRIES.startDate, answer: input.startDate }
         ],
         fillEmptyAvailability(userId, input.startDate)
       );
-    case "sponsorship":
     case "gender":
     case "race":
     case "veteran":
     case "disability":
-      return saveVault(userId, input.screen, [{ key: input.screen, answer: input.answer }]);
+      return saveVault(userId, input.screen, [{ entry: SIGN_UP_VAULT_ENTRIES[input.screen], answer: input.answer }]);
   }
 }
