@@ -519,3 +519,20 @@ test("the last screen lists real matches and an honest profile meter", async () 
   assert.ok(harness.container.querySelector("a[href='/jobs']"));
   await harness.close();
 });
+
+test("a refused save of the built résumé can be skipped, so the person is never stuck", async () => {
+  const { harness } = await mountFlow({
+    ...signedInAt("build-review"),
+    local: {
+      step: "build-review",
+      nav: { resumeChoice: "build" },
+      builder: { jobs: [{ title: "Tutor", company: "", start: "", end: "", current: false, did: "" }], education: null, skills: [] }
+    },
+    handler: (request) => (request.url === "/api/resumes/parse" ? { status: 429, body: { error: "AI is paused for this account." } } : undefined)
+  });
+  await harness.click(harness.button("Save my résumé"));
+  await harness.waitForText(/AI is paused for this account\./u);
+  await harness.click(harness.button("Skip"));
+  assert.equal(question(harness), "Is this you?");
+  await harness.close();
+});

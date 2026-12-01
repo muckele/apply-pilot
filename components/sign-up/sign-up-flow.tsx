@@ -424,7 +424,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
             builder={builder}
             account={server?.account ?? { name: null, email: null }}
             onSaved={async () => { await refreshState(); go("details"); }}
-            controls={builderControls}
+            controls={controls}
           />
         );
       case "details":
