@@ -68,12 +68,12 @@ function maxPostedAgeDays() {
   return readPositiveIntegerEnv("JOB_SOURCE_MAX_POSTED_AGE_DAYS", 30);
 }
 
-function jobPostedAgeDays(job: NormalizedJob) {
+function jobPostedAgeDays(job: NormalizedJob, now: Date) {
   if (!job.datePosted || Number.isNaN(job.datePosted.getTime())) {
     return null;
   }
 
-  return (Date.now() - job.datePosted.getTime()) / 86_400_000;
+  return (now.getTime() - job.datePosted.getTime()) / 86_400_000;
 }
 
 /**
@@ -106,14 +106,17 @@ export function getPreImportRejectionReason({
   job,
   profile,
   relevance,
-  remoteOnly
+  remoteOnly,
+  now = new Date()
 }: {
   job: NormalizedJob;
   profile: UserProfile | null;
   relevance: JobRelevanceResult;
   remoteOnly?: boolean;
+  /** The caller's clock: a sync replayed for a given night ages postings against that night. */
+  now?: Date;
 }) {
-  const ageDays = jobPostedAgeDays(job);
+  const ageDays = jobPostedAgeDays(job, now);
 
   if (ageDays !== null && ageDays > maxPostedAgeDays()) {
     return `Posting is older than ${maxPostedAgeDays()} days.`;
@@ -165,19 +168,22 @@ export function evaluateForImport({
   job,
   profile,
   queries,
-  remoteOnly
+  remoteOnly,
+  now = new Date()
 }: {
   job: NormalizedJob;
   profile: UserProfile | null;
   queries: readonly string[];
   remoteOnly?: boolean;
+  /** The caller's clock, used for the posting-age cutoff and the freshness score. */
+  now?: Date;
 }): ImportEvaluation {
   if (!job.title || !job.sourceUrl || !queryMatchesAny(job, queries) || !matchesRemoteOnly(job, remoteOnly)) {
     return { passed: false, relevance: null };
   }
 
-  const relevance = scoreJobRelevance({ job, profile, queries });
-  const rejection = getPreImportRejectionReason({ job, profile, relevance, remoteOnly });
+  const relevance = scoreJobRelevance({ job, profile, queries, now });
+  const rejection = getPreImportRejectionReason({ job, profile, relevance, remoteOnly, now });
 
   return rejection ? { passed: false, relevance } : { passed: true, relevance };
 }

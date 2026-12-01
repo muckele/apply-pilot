@@ -440,12 +440,12 @@ function scoreTechStack(text: string, profile: UserProfile | null) {
   return clampScore((matches / Math.max(4, Math.min(skills.length, 8))) * 100);
 }
 
-function scoreFreshness(job: NormalizedJob) {
+function scoreFreshness(job: NormalizedJob, now: Date) {
   if (!job.datePosted) {
     return 55;
   }
 
-  const ageDays = (Date.now() - job.datePosted.getTime()) / 86_400_000;
+  const ageDays = (now.getTime() - job.datePosted.getTime()) / 86_400_000;
 
   if (ageDays <= 7) {
     return 100;
@@ -529,13 +529,16 @@ export function scoreJobRelevance({
   job,
   profile,
   query,
-  queries = []
+  queries = [],
+  now = new Date()
 }: {
   job: NormalizedJob;
   profile: UserProfile | null;
   query?: string;
   /** The user's target searches; together with the profile's preferred roles they define the roles. */
   queries?: readonly string[];
+  /** The caller's clock for the freshness score; defaults to the machine's. */
+  now?: Date;
 }): JobRelevanceResult {
   const text = jobText(job);
   const body = bodyText(job);
@@ -556,7 +559,7 @@ export function scoreJobRelevance({
     techStackScore: scoreTechStack(body, profile),
     customerFacingScore: clampScore((countMatches(body, customerFacingTerms) / 5) * 100),
     operationsSaasScore: clampScore((countMatches(body, operationsSaasTerms) / 4) * 100),
-    freshnessScore: scoreFreshness(job)
+    freshnessScore: scoreFreshness(job, now)
   };
   const breakdown = {
     ...preliminaryBreakdown,
