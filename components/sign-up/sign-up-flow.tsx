@@ -17,18 +17,31 @@ import {
   ResumeForkScreen,
   ResumeUploadScreen
 } from "@/components/sign-up/background-screens";
-import { FindingScreen, JobsScreen, MatchCountScreen } from "@/components/sign-up/payoff-screens";
+import { EmployerIntroScreen, StartScreen, VoluntaryScreen, WorkAuthScreen } from "@/components/sign-up/employer-screens";
+import {
+  ChromeScreen,
+  FindingScreen,
+  JobsScreen,
+  MatchCountScreen,
+  PainPointsScreen
+} from "@/components/sign-up/payoff-screens";
 import {
   ChipsInput,
   MultiChoice,
   ScreenFrame,
   SingleChoice,
   TextField,
+  asOptions,
   type FrameControls
 } from "@/components/sign-up/screen-parts";
 import {
+  DISABILITY_OPTIONS,
+  GENDER_OPTIONS,
   MAX_PRIORITIES,
   PRIORITY_OPTIONS,
+  RACE_OPTIONS,
+  SPONSORSHIP_OPTIONS,
+  VETERAN_OPTIONS,
   SEARCH_STATUS_OPTIONS,
   SUGGESTED_ROLES,
   WORK_STATUS_OPTIONS,
@@ -59,6 +72,13 @@ type Props = {
 };
 
 const order = (key: SignUpScreenKey) => SIGN_UP_SCREEN_KEYS.indexOf(key);
+const VOLUNTARY = {
+  gender: { question: "What's your gender?", options: GENDER_OPTIONS },
+  race: { question: "What's your race or ethnicity?", options: RACE_OPTIONS },
+  veteran: { question: "Are you a protected veteran?", options: VETERAN_OPTIONS },
+  disability: { question: "Do you have a disability?", options: DISABILITY_OPTIONS }
+} as const;
+
 const EMPTY_BUILDER: ResumeBuilderAnswers = { jobs: [], education: null, skills: [] };
 const EMPTY_JOB: BuilderJob = { title: "", company: "", start: "", end: "", current: false, did: "" };
 const isEmptyJob = (job: BuilderJob | undefined) => !job || (!job.title.trim() && !job.company.trim() && !job.did.trim());
@@ -440,8 +460,89 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle }: Props) {
             }}
           />
         );
-      default:
-        return <ScreenFrame {...controls} question="Coming next" primary={{ label: "Continue", onClick: () => advance() }} />;
+      case "employer-intro":
+        return (
+          <EmployerIntroScreen
+            controls={controls}
+            onChoose={(employerChoice) => {
+              setNav((current) => ({ ...current, employerChoice, skipDemographics: false }));
+              go(nextScreen(step, { ...ctx, employerChoice }));
+            }}
+          />
+        );
+      case "work-auth":
+        return (
+          <WorkAuthScreen
+            country={answers.workAuthCountry}
+            status={answers.workAuthStatus}
+            controls={controls}
+            onSubmit={(workAuthCountry, workAuthStatus) => {
+              setAnswer({ workAuthCountry, workAuthStatus });
+              void commit({ screen: "work-auth", country: workAuthCountry, status: workAuthStatus });
+            }}
+          />
+        );
+      case "sponsorship":
+        return (
+          <ScreenFrame {...controls} question="Will you now or in the future need visa sponsorship?" hint="For the country you chose. Saved exactly as you tap it.">
+            <SingleChoice
+              options={asOptions(SPONSORSHIP_OPTIONS)}
+              value={answers.sponsorship}
+              onChoose={(sponsorship) => {
+                setAnswer({ sponsorship });
+                void commit({ screen: "sponsorship", answer: sponsorship });
+              }}
+            />
+          </ScreenFrame>
+        );
+      case "start":
+        return (
+          <StartScreen
+            relocate={answers.relocate}
+            startDate={answers.startDate}
+            controls={controls}
+            onSubmit={(relocate, startDate) => {
+              setAnswer({ relocate: relocate ?? undefined, startDate: startDate ?? undefined });
+              void commit({ screen: "start", relocate, startDate });
+            }}
+          />
+        );
+      case "gender":
+      case "race":
+      case "veteran":
+      case "disability": {
+        const screen = step;
+        return (
+          <VoluntaryScreen
+            question={VOLUNTARY[screen].question}
+            options={VOLUNTARY[screen].options}
+            value={answers[screen]}
+            controls={{
+              ...controls,
+              onSkip: () => {
+                setNav((current) => ({ ...current, skipDemographics: true }));
+                go("pain-points");
+              }
+            }}
+            onChoose={(answer) => {
+              setAnswer({ [screen]: answer });
+              setNav((current) => ({ ...current, skipDemographics: false }));
+              void commit({ screen, answer }, { skipDemographics: false });
+            }}
+          />
+        );
+      }
+      case "pain-points":
+        return (
+          <PainPointsScreen
+            values={answers.painPoints ?? []}
+            onChange={(painPoints) => setAnswer({ painPoints })}
+            onContinue={() => advance()}
+            controls={controls}
+          />
+        );
+      case "chrome":
+        return <ChromeScreen onContinue={() => advance()} controls={controls} />;
     }
   }
 

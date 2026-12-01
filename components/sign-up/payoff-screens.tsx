@@ -3,9 +3,51 @@
 import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
-import { ScreenFrame, type FrameControls } from "@/components/sign-up/screen-parts";
-import { WORK_STYLE_OPTIONS, planLine, profileReadiness, type SignUpAnswers } from "@/lib/sign-up/answers";
+import { MultiChoice, ScreenFrame, type FrameControls } from "@/components/sign-up/screen-parts";
+import {
+  PAIN_POINT_OPTIONS,
+  WORK_STYLE_OPTIONS,
+  planLine,
+  profileReadiness,
+  type PainPoint,
+  type SignUpAnswers
+} from "@/lib/sign-up/answers";
 import { recommendedJobCount } from "@/lib/sign-up/matches";
+
+export function PainPointsScreen({
+  values,
+  onChange,
+  onContinue,
+  controls
+}: {
+  values: PainPoint[];
+  onChange: (values: PainPoint[]) => void;
+  onContinue: () => void;
+  controls: FrameControls;
+}) {
+  return (
+    <ScreenFrame {...controls} question="What slows your applications down?" hint="Optional. Pick any." primary={{ label: "Continue", onClick: onContinue }}>
+      <MultiChoice options={PAIN_POINT_OPTIONS} values={values} onChange={onChange} />
+      {values.length ? (
+        <p className="signup-progress-line">
+          That&apos;s what Apply Pilot is for: it tailors your résumé to each job and keeps your answers ready for every form. You always press Submit.
+        </p>
+      ) : null}
+    </ScreenFrame>
+  );
+}
+
+// The extension isn't built yet (QA-4), so this says so plainly and moves on.
+export function ChromeScreen({ onContinue, controls }: { onContinue: () => void; controls: FrameControls }) {
+  return (
+    <ScreenFrame
+      {...controls}
+      question="Add Apply Pilot to Chrome"
+      hint="The Chrome extension that fills employer forms in your own browser isn't ready yet. Until then, each job's Apply page gives you your answers to copy."
+      primary={{ label: "Continue", onClick: onContinue }}
+    />
+  );
+}
 
 type Batch = { checked: number; total: number; matchCount: number };
 

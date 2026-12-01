@@ -386,3 +386,131 @@ test("the proud-of line is optional and saved in the person's own words", async 
   assert.deepEqual(saves(answered.requests), [{ screen: "proud", proud: "Ran the cafe's first charity bake sale" }]);
   await answered.harness.close();
 });
+
+test("the employer-questions intro offers Answer now or Later, and Later goes to the payoff", async () => {
+  const { harness, requests } = await mountFlow(signedInAt("employer-intro"));
+  assert.equal(question(harness), "Questions employers ask");
+  assert.match(harness.text(), /never to our AI/u);
+  assert.ok(harness.maybeButton(/^Answer now/u));
+  await harness.click(harness.button("Later"));
+  assert.equal(question(harness), "What slows your applications down?");
+  assert.deepEqual(saves(requests), []);
+  await harness.close();
+});
+
+test("work authorization is saved exactly as tapped, with its country", async () => {
+  const { harness, requests } = await mountFlow(signedInAt("employer-intro"));
+  await harness.click(harness.button(/^Answer now/u));
+  assert.equal(question(harness), "Where are you authorized to work?");
+  assert.equal(harness.container.querySelector<HTMLSelectElement>("select[name=country]")?.value, "United States");
+  await harness.type(harness.container.querySelector("select[name=country]"), "Canada");
+  assert.equal(harness.maybeButton("US citizen"), undefined);
+  assert.ok(harness.maybeButton("Permanent resident"));
+  await harness.type(harness.container.querySelector("select[name=country]"), "United States");
+  await harness.click(harness.button("US citizen"));
+  await harness.waitForText(/need visa sponsorship\?/u);
+  assert.deepEqual(saves(requests), [{ screen: "work-auth", country: "United States", status: "US citizen" }]);
+  await harness.close();
+});
+
+test("sponsorship, relocation and start date are saved exactly as given", async () => {
+  const { harness, requests } = await mountFlow(signedInAt("sponsorship"));
+  await harness.click(harness.button("No"));
+  await harness.waitForText(/Would you relocate\?/u);
+  await harness.click(harness.button("For the right role"));
+  await harness.click(harness.button("In 2 weeks"));
+  await harness.click(harness.button("Continue"));
+  await harness.waitForText(/What's your gender\?/u);
+  assert.deepEqual(saves(requests), [
+    { screen: "sponsorship", answer: "No" },
+    { screen: "start", relocate: "For the right role", startDate: "In 2 weeks" }
+  ]);
+  await harness.close();
+});
+
+test("\"Prefer not to say\" is saved as the answer, and each voluntary question says it's never used for matching", async () => {
+  const { harness, requests } = await mountFlow(signedInAt("gender"));
+  for (const [expected, tap] of [
+    ["What's your gender?", "Prefer not to say"],
+    ["What's your race or ethnicity?", "Asian"],
+    ["Are you a protected veteran?", "I am not a protected veteran"],
+    ["Do you have a disability?", "Prefer not to say"]
+  ] as const) {
+    await harness.waitForText(new RegExp(expected.replace(/[?]/gu, "\\?"), "u"));
+    assert.match(harness.text(), /Voluntary\. Never used to match or recommend jobs\./u);
+    await harness.click(harness.button(tap));
+  }
+  await harness.waitForText(/What slows your applications down\?/u);
+  assert.deepEqual(saves(requests), [
+    { screen: "gender", answer: "Prefer not to say" },
+    { screen: "race", answer: "Asian" },
+    { screen: "veteran", answer: "I am not a protected veteran" },
+    { screen: "disability", answer: "Prefer not to say" }
+  ]);
+  await harness.close();
+});
+
+test("one Skip covers all the voluntary questions and saves nothing", async () => {
+  const { harness, requests } = await mountFlow({ ...signedInAt("race"), local: { step: "race", nav: { employerChoice: "now" } } });
+  await harness.click(harness.button("Skip these questions"));
+  assert.equal(question(harness), "What slows your applications down?");
+  assert.deepEqual(saves(requests), []);
+  await harness.click(harness.button("Back"));
+  assert.equal(question(harness), "What's your gender?");
+  await harness.close();
+});
+
+test("pain points are optional, and the line after them is about what Apply Pilot really does", async () => {
+  const { harness } = await mountFlow(signedInAt("pain-points"));
+  assert.doesNotMatch(harness.text(), /That's what Apply Pilot is for/u);
+  await harness.click(harness.button("Forms take forever"));
+  assert.match(harness.text(), /That's what Apply Pilot is for: it tailors your résumé to each job and keeps your answers ready for every form\. You always press Submit\./u);
+  await harness.click(harness.button("Continue"));
+  assert.equal(question(harness), "Add Apply Pilot to Chrome");
+  assert.match(harness.text(), /isn't ready yet/u);
+  await harness.close();
+});
+
+test("finding continues from the boards already checked, then shows the plan for the search status", async () => {
+  let batches = 0;
+  const { harness, requests } = await mountFlow({
+    ...signedInAt("chrome", {}, { roles: ["Data Analyst"] }),
+    local: { step: "chrome", boardsChecked: 12, answers: { searchStatus: "ACTIVE" } },
+    handler: (request) => {
+      if (request.url === "/api/sign-up/matches" && request.method === "POST") {
+        batches += 1;
+        return { body: batches === 1 ? { checked: 18, total: 24, matchCount: 5 } : { checked: 24, total: 24, matchCount: 7 } };
+      }
+      return undefined;
+    }
+  });
+  await harness.click(harness.button("Continue"));
+  await harness.waitForText(/Your plan/u);
+  assert.match(harness.text(), /Checked 24 of 24 company job boards · 7 matches so far/u);
+  assert.match(harness.text(), /every day/u);
+  assert.match(harness.text(), /apply to the best few/u);
+  assert.deepEqual(
+    requests.filter((request) => request.url === "/api/sign-up/matches").map((request) => request.body),
+    [{ offset: 12 }, { offset: 18 }]
+  );
+  await harness.close();
+});
+
+test("the last screen lists real matches and an honest profile meter", async () => {
+  const { harness, requests } = await mountFlow({
+    ...signedInAt("finding", { masterResume: savedResume }, { roles: ["Data Analyst"], workStyle: "REMOTE" }),
+    local: { step: "jobs", answers: { searchStatus: "ACTIVE" } },
+    handler: (request) =>
+      request.url.startsWith("/api/sign-up/matches?")
+        ? { body: { count: 1, jobs: [{ id: "job-1", title: "Data Analyst", company: "Example Co", location: "Remote" }] } }
+        : undefined
+  });
+  await harness.waitForText(/Example Co · Remote/u);
+  assert.equal(question(harness), "Your recommended jobs");
+  assert.ok(requests.some((request) => request.url === "/api/sign-up/matches?limit=10"), "an active searcher sees ten");
+  assert.equal(harness.container.querySelector("a[href='/jobs/job-1']")?.textContent, "Data AnalystExample Co · Remote");
+  assert.match(harness.text(), /Profile ready: 3 of 6/u);
+  assert.match(harness.text(), /Still to add: Contact details, Experience, Work authorization/u);
+  assert.ok(harness.container.querySelector("a[href='/jobs']"));
+  await harness.close();
+});
