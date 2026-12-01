@@ -653,7 +653,7 @@ test("zero eligible leaves the permanent attempt opportunity untouched before UU
   assert.equal(state.run.fillAttemptId, null);
 });
 
-test("radio or Boolean checkbox proposals alone remain manual and consume no Fill attempt", async () => {
+test("approved radio and ticked-checkbox proposals are Fill-eligible (QA-2)", async () => {
   const optionKey = "c".repeat(64);
   const scenarios = [
     {
@@ -679,27 +679,45 @@ test("radio or Boolean checkbox proposals alone remain manual and consume no Fil
     const state = createFakeState({
       verified: { ...verified, fieldsByKey } as VerifiedCurrentAnswerPacket
     });
-    let generated = 0;
-
-    await assert.rejects(
-      serviceFor(state, {
-        attemptIdGenerator: () => {
-          generated += 1;
-          return ATTEMPT_ID;
-        }
-      }).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 }),
-      (error) => assertFillError(error, "FILL_NO_ELIGIBLE_FIELDS", 409)
-    );
-
-    assert.equal(generated, 0, scenario.fieldType);
-    assert.equal(state.operations.includes("clock"), false, scenario.fieldType);
-    assert.equal(state.writes.length, 0, scenario.fieldType);
-    assert.equal(state.stepRows.length, 0, scenario.fieldType);
-    assert.equal(state.audits.length, 0, scenario.fieldType);
-    assert.equal(state.run.state, "READY", scenario.fieldType);
-    assert.equal(state.run.fillAttemptId, null, scenario.fieldType);
-    assert.equal(state.run.fillLeaseExpiresAt, null, scenario.fieldType);
+    const result = await serviceFor(state, { attemptIdGenerator: () => ATTEMPT_ID })
+      .acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 });
+    assert.deepEqual(result.eligibleFields.map((field) => [field.fieldType, field.proposal]), [
+      [scenario.fieldType, scenario.proposal]
+    ], scenario.fieldType);
   }
+});
+
+test("an approved unticked-checkbox proposal alone has nothing to write and consumes no Fill attempt", async () => {
+  const verified = createVerifiedPacket({
+    fieldType: "CHECKBOX_BOOLEAN",
+    proposal: { kind: "BOOLEAN", value: false }
+  });
+  const frozenField = verified.fieldsByKey.get(FIELD_KEY)!;
+  const fieldsByKey = new Map(verified.fieldsByKey);
+  fieldsByKey.set(FIELD_KEY, { ...frozenField, choices: [] } as never);
+  const state = createFakeState({
+    verified: { ...verified, fieldsByKey } as VerifiedCurrentAnswerPacket
+  });
+  let generated = 0;
+
+  await assert.rejects(
+    serviceFor(state, {
+      attemptIdGenerator: () => {
+        generated += 1;
+        return ATTEMPT_ID;
+      }
+    }).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 }),
+    (error) => assertFillError(error, "FILL_NO_ELIGIBLE_FIELDS", 409)
+  );
+
+  assert.equal(generated, 0);
+  assert.equal(state.operations.includes("clock"), false);
+  assert.equal(state.writes.length, 0);
+  assert.equal(state.stepRows.length, 0);
+  assert.equal(state.audits.length, 0);
+  assert.equal(state.run.state, "READY");
+  assert.equal(state.run.fillAttemptId, null);
+  assert.equal(state.run.fillLeaseExpiresAt, null);
 });
 
 test("acquisition policy and host gates fail closed without packet verification or mutation", async () => {

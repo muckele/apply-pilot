@@ -36,8 +36,8 @@ const BASELINE_MISMATCH_MESSAGE =
  * included in that reviewed change. Manual editing is intentional friction.
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
-  [SESSION_PATH]: "75d77340ff765d67c05caf46b39927321a62cf0d6dbb4ca2046338fdf65fb6f9",
-  [WORLD_PATH]: "b2b2ce4e48e8110d1421dc52f62201ec008318bb01be26fcb5fa6eb7ee3a27f1"
+  [SESSION_PATH]: "4ae6fd96bc505088d568f759024a78a4f9aa0fd145dfd9620acbf09f7270f389",
+  [WORLD_PATH]: "98abf65fa7113fd9ee0283699b57eba0944a1561f57c7557995f0aa8a5204150"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [
@@ -942,6 +942,8 @@ const WRITER_ONLY_CURRENT_INTRINSICS = [
   "nativeInputReadOnlyGet",
   "nativeInputDisabledGet",
   "nativeInputTypeGet",
+  "nativeInputCheckedGet",
+  "nativeInputCheckedSet",
   "nativeTextAreaValueGet",
   "nativeTextAreaValueSet",
   "nativeTextAreaReadOnlyGet",
@@ -1081,7 +1083,8 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
     const setterCounts = new Map<string, number>([
       ["nativeInputValueSet", 0],
       ["nativeTextAreaValueSet", 0],
-      ["nativeOptionSelectedSet", 0]
+      ["nativeOptionSelectedSet", 0],
+      ["nativeInputCheckedSet", 0]
     ]);
     let dispatchCount = 0;
     const eventTypes: string[] = [];
@@ -1110,11 +1113,13 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
     for (const [name, countValue] of setterCounts) {
       if (countValue !== 1) violations.add(`${WORLD_PATH}: atomic writer must contain exactly one ${name} call site`);
     }
-    if (dispatchCount !== 3) {
-      violations.add(`${WORLD_PATH}: atomic writer must contain exactly three bounded event dispatch call sites`);
+    // Call sites, in source order: checkable tick (input, change), text (input), select
+    // (input, change). A checkbox group repeats its pair per approved option at run time.
+    if (dispatchCount !== 5) {
+      violations.add(`${WORLD_PATH}: atomic writer must contain exactly five bounded event dispatch call sites`);
     }
-    if (JSON.stringify(eventTypes) !== JSON.stringify(["input", "input", "change"])) {
-      violations.add(`${WORLD_PATH}: atomic writer event constructors must remain [input,input,change]`);
+    if (JSON.stringify(eventTypes) !== JSON.stringify(["input", "change", "input", "input", "change"])) {
+      violations.add(`${WORLD_PATH}: atomic writer event constructors must remain [input,change,input,input,change]`);
     }
   }
   return [...violations].sort();

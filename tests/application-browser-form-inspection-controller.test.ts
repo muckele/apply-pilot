@@ -521,6 +521,81 @@ test("acquired Fill authority mismatch fails before protected writing", async ()
   await controller.close();
 });
 
+function checkableReport(fieldType: "RADIO_GROUP" | "CHECKBOX_GROUP" | "CHECKBOX_BOOLEAN"): ApplicationFormInspectionReport {
+  const value = report("Availability");
+  return applicationFormInspectionReportSchema.parse({
+    ...value,
+    forms: [{ ...value.forms[0], sections: [{ ...value.forms[0].sections[0], fields: [{
+      ...value.forms[0].sections[0].fields[0],
+      fieldType,
+      helpText: null,
+      autocomplete: null,
+      constraints: { ...value.forms[0].sections[0].fields[0].constraints, minLength: null, maxLength: null },
+      choices: fieldType === "CHECKBOX_BOOLEAN"
+        ? []
+        : [{ label: "Immediately", disabled: false }, { label: "In two weeks", disabled: false }]
+    }] }] }]
+  });
+}
+
+test("acquired Fill authority accepts radio groups and checkboxes only with their exact writer proposals", async () => {
+  for (const fieldType of ["RADIO_GROUP", "CHECKBOX_GROUP", "CHECKBOX_BOOLEAN"] as const) {
+    const inspectionReport = checkableReport(fieldType);
+    const normalized = buildNormalizedApplicationFormInspection({
+      authoritativeApplyHost: AUTHORITATIVE_APPLY_HOST,
+      report: inspectionReport
+    });
+    const field = normalized.snapshot.forms[0].sections[0].fields[0];
+    assert.equal(field.permittedDisposition, "PROPOSABLE");
+    const identity = {
+      normalizedFieldKey: field.normalizedFieldKey,
+      fieldFingerprint: field.fieldFingerprint,
+      fieldType
+    };
+    const valid = fieldType === "CHECKBOX_BOOLEAN"
+      ? { kind: "BOOLEAN", value: true }
+      : { kind: "OPTIONS", optionKeys: fieldType === "RADIO_GROUP" ? [field.choices[0].key] : field.choices.map((choice) => choice.key) };
+    const invalidProposals = [
+      { kind: "SCALAR", value: "Immediately" },
+      fieldType === "CHECKBOX_BOOLEAN"
+        ? { kind: "BOOLEAN", value: false }
+        : { kind: "OPTIONS", optionKeys: ["c".repeat(64)] },
+      ...(fieldType === "RADIO_GROUP" ? [{ kind: "OPTIONS", optionKeys: field.choices.map((choice) => choice.key) }] : [])
+    ];
+
+    for (const proposal of invalidProposals) {
+      const fake = new FakeProtectedTarget();
+      fake.enqueueExtraction(controlledExtraction(inspectionReport).value);
+      const controller = createController(fake);
+      const generation = await controller.inspect();
+      await assert.rejects(
+        Promise.resolve().then(() => controller.assertAcquiredFillAuthority(generation.generationId, {
+          formFingerprint: normalized.formFingerprint,
+          fields: [{ ...identity, proposal }]
+        } as never)),
+        controllerError("FORM_GENERATION_INVALIDATED"),
+        `${fieldType} must refuse ${JSON.stringify(proposal)}`
+      );
+      assert.equal(fake.writeRequests.length, 0);
+      await controller.close();
+    }
+
+    const fake = new FakeProtectedTarget();
+    const extraction = controlledExtraction(inspectionReport);
+    fake.enqueueExtraction(extraction.value);
+    const controller = createController(fake);
+    const generation = await controller.inspect();
+    const request = { ...identity, proposal: valid } as unknown as ProtectedCandidateFieldWriteRequest;
+    await controller.assertAcquiredFillAuthority(generation.generationId, {
+      formFingerprint: normalized.formFingerprint,
+      fields: [request]
+    });
+    assert.deepEqual(await controller.writeApprovedField(generation.generationId, request), { status: "FILLED" });
+    assert.deepEqual(fake.writeRequests[0]?.request, request);
+    await controller.close();
+  }
+});
+
 test("protected Fill writing excludes inspection and every overlapping write", async () => {
   const fake = new FakeProtectedTarget();
   const extraction = controlledExtraction(proposableTextReport());

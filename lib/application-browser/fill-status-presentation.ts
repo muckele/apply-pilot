@@ -503,8 +503,8 @@ const STOPPED_ERROR_DESCRIPTIONS: Readonly<Partial<Record<FillErrorCode, string>
   FILL_POLICY_DENIED: "Fill stopped because the current automation policy does not permit it.",
   FILL_STALE: "Fill stopped because the reviewed evidence changed before the next field.",
   FILL_TARGET_TRUST_LOST: "Fill stopped because trust in the employer page was lost.",
-  FILL_UNEXPECTED_MUTATION: "Fill stopped because the employer field changed unexpectedly.",
-  FILL_WRITE_FAILED: "Fill stopped because a protected field write could not be completed safely.",
+  FILL_UNEXPECTED_MUTATION: "Fill stopped because the employer field changed unexpectedly. Check that question on the form before you submit.",
+  FILL_WRITE_FAILED: "Fill stopped because a protected field write could not be completed safely. Check that question on the form before you submit.",
   FILL_INTERNAL: "Fill stopped because Apply Pilot could not verify its internal Fill state."
 });
 

@@ -14,6 +14,7 @@ import {
   reconcileFillFinalization,
   STOPPED_EARLY_FILL_ERRORS
 } from "@/lib/application-runs/fill-attempt-domain";
+import { parseFillWriterProposal } from "@/lib/application-runs/fill-writer-proposal";
 
 const ATTEMPT_ID = "550e8400-e29b-41d4-a716-446655440000";
 const OTHER_ATTEMPT_ID = "c56a4180-65aa-42ec-a945-5fd21dec0538";
@@ -46,7 +47,10 @@ test("Fill constants expose only the frozen lease, field, result, outcome, and e
     "TEL",
     "URL",
     "TEXTAREA",
-    "SELECT_ONE"
+    "SELECT_ONE",
+    "RADIO_GROUP",
+    "CHECKBOX_BOOLEAN",
+    "CHECKBOX_GROUP"
   ]);
   assert.deepEqual(FILL_STEP_RESULTS, [
     "FILLED",
@@ -77,7 +81,7 @@ test("Fill constants expose only the frozen lease, field, result, outcome, and e
   ]);
 });
 
-test("verified candidate projection preserves canonical order and excludes manual radio fields", () => {
+test("verified candidate projection preserves canonical order and excludes unwritable fields", () => {
   const candidates = [
     {
       normalizedFieldKey: fieldKey(4),
@@ -119,10 +123,71 @@ test("verified candidate projection preserves canonical order and excludes manua
       fieldFingerprint: "f".repeat(64),
       fieldType: "RADIO_GROUP" as const,
       proposal: { kind: "OPTIONS" as const, optionKeys: ["1".repeat(64)] }
+    },
+    {
+      normalizedFieldKey: fieldKey(7),
+      fieldFingerprint: "7".repeat(64),
+      fieldType: "CHECKBOX_BOOLEAN" as const,
+      proposal: { kind: "BOOLEAN" as const, value: true }
+    },
+    {
+      // Unticked is a checkbox's empty state: an approved "no" is never a write.
+      normalizedFieldKey: fieldKey(8),
+      fieldFingerprint: "8".repeat(64),
+      fieldType: "CHECKBOX_BOOLEAN" as const,
+      proposal: { kind: "BOOLEAN" as const, value: false }
+    },
+    {
+      normalizedFieldKey: fieldKey(9),
+      fieldFingerprint: "9".repeat(64),
+      fieldType: "CHECKBOX_GROUP" as const,
+      proposal: { kind: "OPTIONS" as const, optionKeys: ["2".repeat(64), "3".repeat(64)] }
     }
   ];
 
-  assert.deepEqual(projectVerifiedFillCandidates(candidates), [candidates[0], candidates[3]]);
+  assert.deepEqual(projectVerifiedFillCandidates(candidates), [
+    candidates[0],
+    candidates[3],
+    candidates[5],
+    candidates[6],
+    candidates[8]
+  ]);
+});
+
+test("fill writer proposals are frozen to the exact shape each writable type accepts", () => {
+  const key = "1".repeat(64);
+  assert.deepEqual(parseFillWriterProposal({ kind: "SCALAR", value: "Ada" }, "TEXT"), { kind: "SCALAR", value: "Ada" });
+  assert.deepEqual(parseFillWriterProposal({ kind: "OPTIONS", optionKeys: [key] }, "SELECT_ONE"), {
+    kind: "OPTIONS",
+    optionKeys: [key]
+  });
+  assert.deepEqual(parseFillWriterProposal({ kind: "OPTIONS", optionKeys: [key] }, "RADIO_GROUP"), {
+    kind: "OPTIONS",
+    optionKeys: [key]
+  });
+  assert.deepEqual(
+    parseFillWriterProposal({ kind: "OPTIONS", optionKeys: ["3".repeat(64), "2".repeat(64)] }, "CHECKBOX_GROUP"),
+    { kind: "OPTIONS", optionKeys: ["2".repeat(64), "3".repeat(64)] }
+  );
+  assert.deepEqual(parseFillWriterProposal({ kind: "BOOLEAN", value: true }, "CHECKBOX_BOOLEAN"), {
+    kind: "BOOLEAN",
+    value: true
+  });
+  const frozen = parseFillWriterProposal({ kind: "OPTIONS", optionKeys: [key] }, "RADIO_GROUP");
+  assert.equal(Object.isFrozen(frozen), true);
+
+  for (const [proposal, fieldType] of [
+    [{ kind: "OPTIONS", optionKeys: [key, "2".repeat(64)] }, "RADIO_GROUP"],
+    [{ kind: "SCALAR", value: "yes" }, "RADIO_GROUP"],
+    [{ kind: "BOOLEAN", value: false }, "CHECKBOX_BOOLEAN"],
+    [{ kind: "BOOLEAN", value: true }, "CHECKBOX_GROUP"],
+    [{ kind: "OPTIONS", optionKeys: [key] }, "CHECKBOX_BOOLEAN"],
+    [{ kind: "OPTIONS", optionKeys: [key] }, "TEXT"],
+    [{ kind: "SCALAR", value: "Ada", extra: true }, "TEXT"],
+    [{ kind: "OPTIONS", optionKeys: [key] }, "FILE_UPLOAD"]
+  ] as const) {
+    assertDomainRejects(() => parseFillWriterProposal(proposal, fieldType));
+  }
 });
 
 test("safe step mapping produces only closed ApplicationRunStep persistence fields", () => {

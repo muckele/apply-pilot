@@ -102,7 +102,8 @@ const FIELD_TYPE_LABELS: Record<ApplicationFormFieldType, string> = {
 };
 
 const MANUAL_CATEGORY_LABELS: Record<ManualFieldCategory, string> = {
-  MANUAL_CONTROL_FAMILY: "Apply Pilot doesn't fill choice buttons or tick boxes",
+  // QA-2: choices and tick boxes are filled only from an answer you approved.
+  MANUAL_CONTROL_FAMILY: "Yours to pick",
   MANUAL_ONLY: "Yours to answer",
   UNSUPPORTED: "Apply Pilot can't fill this kind of field",
   INTENTIONALLY_EXCLUDED: "A question only you answer",

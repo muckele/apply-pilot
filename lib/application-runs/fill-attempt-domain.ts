@@ -9,7 +9,10 @@ export const FILL_ELIGIBLE_FIELD_TYPES = [
   "TEL",
   "URL",
   "TEXTAREA",
-  "SELECT_ONE"
+  "SELECT_ONE",
+  "RADIO_GROUP",
+  "CHECKBOX_BOOLEAN",
+  "CHECKBOX_GROUP"
 ] as const satisfies readonly ApplicationFormFieldType[];
 
 export const FILL_STEP_RESULTS = [
@@ -119,7 +122,10 @@ export function projectVerifiedFillCandidates(
 ): FillEligibleField[] {
   return candidates.filter(
     (candidate): candidate is FillEligibleField =>
-      candidate.proposal !== null && eligibleFieldTypes.has(candidate.fieldType)
+      candidate.proposal !== null &&
+      eligibleFieldTypes.has(candidate.fieldType) &&
+      // Unticked is a checkbox's empty state, so an approved "no" has nothing to write.
+      !(candidate.proposal.kind === "BOOLEAN" && candidate.proposal.value === false)
   );
 }
 

@@ -700,24 +700,31 @@ test("answer review eligibility is exactly pending proposable", () => {
   }
 });
 
-test("apparent automatable count requires every public approval signal and only six writable families", () => {
+test("apparent automatable count requires every public approval signal and only nine writable families", () => {
   const source = validPacket().answers[0];
-  const eligibleTypes = ["TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE"] as const;
+  const eligibleTypes = [
+    "TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE",
+    "RADIO_GROUP", "CHECKBOX_BOOLEAN", "CHECKBOX_GROUP"
+  ] as const;
   const eligible = eligibleTypes.map((fieldType, index) => ({
     ...source,
     id: `eligible-${index}`,
     normalizedFieldKey: index.toString(16).padStart(64, "0"),
     fieldType,
-    proposal: fieldType === "SELECT_ONE"
+    proposal: fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP"
       ? { kind: "OPTIONS" as const, optionKeys: ["option"] }
-      : { kind: "SCALAR" as const, value: "approved" },
+      : fieldType === "CHECKBOX_BOOLEAN"
+        ? { kind: "BOOLEAN" as const, value: true }
+        : { kind: "SCALAR" as const, value: "approved" },
     status: "APPROVED" as const,
     reviewedByUser: true,
     reviewedAt: "2026-09-11T17:00:00.000Z"
   }));
   const ineligible = [
-    { ...eligible[0], id: "radio", fieldType: "RADIO_GROUP" as const },
-    { ...eligible[0], id: "checkbox", fieldType: "CHECKBOX_BOOLEAN" as const },
+    { ...eligible[0], id: "radio-scalar", fieldType: "RADIO_GROUP" as const },
+    { ...eligible[0], id: "checkbox-scalar", fieldType: "CHECKBOX_BOOLEAN" as const },
+    { ...eligible[0], id: "checkbox-unticked", fieldType: "CHECKBOX_BOOLEAN" as const, proposal: { kind: "BOOLEAN" as const, value: false } },
+    { ...eligible[0], id: "file", fieldType: "FILE_UPLOAD" as const },
     { ...eligible[0], id: "pending", status: "PENDING" as const },
     { ...eligible[0], id: "rejected", status: "REJECTED" as const },
     { ...eligible[0], id: "not-reviewed", reviewedByUser: false },
@@ -728,7 +735,7 @@ test("apparent automatable count requires every public approval signal and only 
     { ...eligible[0], id: "no-proposal", proposal: null }
   ];
   const packet = { ...validPacket(), answers: [...eligible, ...ineligible] };
-  assert.equal(apparentAutomatableFieldCount(packet), 6);
+  assert.equal(apparentAutomatableFieldCount(packet), 9);
 });
 
 test("manual-field derivation exposes public metadata and closed categories without proposal values", () => {
@@ -736,6 +743,26 @@ test("manual-field derivation exposes public metadata and closed categories with
   const answers: AnswerPacket["answers"] = [
     { ...source, id: "radio", question: "Choose one", fieldType: "RADIO_GROUP" },
     { ...source, id: "checkbox", question: "Confirm", fieldType: "CHECKBOX_BOOLEAN" },
+    {
+      ...source,
+      id: "approved-radio",
+      question: "Preferred contact",
+      fieldType: "RADIO_GROUP",
+      proposal: { kind: "OPTIONS", optionKeys: ["option"] },
+      status: "APPROVED",
+      reviewedByUser: true,
+      reviewedAt: "2026-09-11T17:00:00.000Z"
+    },
+    {
+      ...source,
+      id: "approved-box",
+      question: "Email me updates",
+      fieldType: "CHECKBOX_BOOLEAN",
+      proposal: { kind: "BOOLEAN", value: true },
+      status: "APPROVED",
+      reviewedByUser: true,
+      reviewedAt: "2026-09-11T17:00:00.000Z"
+    },
     { ...source, id: "manual", question: "Résumé", fieldType: "FILE_UPLOAD", disposition: "MANUAL_ONLY", proposal: null },
     { ...source, id: "unsupported", question: "Start date", fieldType: "DATE", disposition: "UNSUPPORTED", proposal: null },
     { ...source, id: "excluded", question: "Demographic", disposition: "EXCLUDED", proposal: null },

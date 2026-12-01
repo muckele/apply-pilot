@@ -23,6 +23,11 @@ import {
   FormInspectionDomainError,
   type ApplicationFormInspectionReport
 } from "@/lib/application-runs/form-inspection";
+import {
+  parseFillWriterProposal,
+  type FillWriterProposal
+} from "@/lib/application-runs/fill-writer-proposal";
+
 
 export const RELEVANT_MUTATION_QUIET_MS = 500;
 export const SEMANTIC_EXTRACTION_GAP_MS = 250;
@@ -504,31 +509,29 @@ export function createApplicationFormInspectionControllerWithRuntime(
       ) {
         throw controllerError("FORM_GENERATION_INVALIDATED");
       }
-      const proposal = request.proposal;
-      if (request.fieldType === "SELECT_ONE") {
+      let parsed: FillWriterProposal;
+      try {
+        parsed = parseFillWriterProposal(request.proposal, request.fieldType);
+      } catch {
+        throw controllerError("FORM_GENERATION_INVALIDATED");
+      }
+      if (parsed.kind === "OPTIONS") {
+        // The request must already be in canonical (sorted, distinct) order, and every key
+        // must name an enabled choice of this exact field.
+        const requested = request.proposal.optionKeys;
         if (
-          !hasExactKeys(proposal, ["kind", "optionKeys"]) ||
-          proposal.kind !== "OPTIONS" ||
-          !Array.isArray(proposal.optionKeys) ||
-          proposal.optionKeys.length !== 1 ||
-          typeof proposal.optionKeys[0] !== "string" ||
-          !SHA256_PATTERN.test(proposal.optionKeys[0])
+          !Array.isArray(requested) ||
+          requested.length !== parsed.optionKeys.length ||
+          parsed.optionKeys.some((key, index) => requested[index] !== key || !SHA256_PATTERN.test(key))
         ) {
           throw controllerError("FORM_GENERATION_INVALIDATED");
         }
-        const optionKey = proposal.optionKeys[0];
-        const choice = normalized.choices.find(
-          (candidate) => candidate.key === optionKey
-        );
-        if (!choice || choice.disabled) {
-          throw controllerError("FORM_GENERATION_INVALIDATED");
+        for (const optionKey of parsed.optionKeys) {
+          const choice = normalized.choices.find((candidate) => candidate.key === optionKey);
+          if (!choice || choice.disabled) {
+            throw controllerError("FORM_GENERATION_INVALIDATED");
+          }
         }
-      } else if (
-        !hasExactKeys(proposal, ["kind", "value"]) ||
-        proposal.kind !== "SCALAR" ||
-        typeof proposal.value !== "string"
-      ) {
-        throw controllerError("FORM_GENERATION_INVALIDATED");
       }
       requestDigests.set(request.normalizedFieldKey, canonicalDigest(request));
     }

@@ -879,6 +879,43 @@ test("malformed successful responses never expose raw packet proposal or questio
   });
 });
 
+test("Fill acquisition accepts radio groups and checkboxes with their exact writer proposals", async () => {
+  const keys = ["1", "2", "3"].map((digit) => digit.repeat(64));
+  const fields = [
+    { fieldType: "RADIO_GROUP", proposal: { kind: "OPTIONS", optionKeys: ["a".repeat(64)] } },
+    { fieldType: "CHECKBOX_BOOLEAN", proposal: { kind: "BOOLEAN", value: true } },
+    { fieldType: "CHECKBOX_GROUP", proposal: { kind: "OPTIONS", optionKeys: ["c".repeat(64), "b".repeat(64)] } }
+  ].map((field, index) => ({
+    stepKey: `fill:${FILL_ATTEMPT_ID}:${keys[index]}`,
+    normalizedFieldKey: keys[index],
+    fieldFingerprint: String(index + 4).repeat(64),
+    ...field
+  }));
+  const client = makeClient({
+    async post(url) { return response(url, 201, fillAcquisitionResponse({ eligibleFields: fields })); }
+  });
+  const acquired = await client.acquireFillAttempt({ runId: RUN_ID, expectedStateVersion: 7 }, () => undefined);
+  assert.deepEqual(acquired.eligibleFields.map((field) => [field.fieldType, field.proposal]), [
+    ["RADIO_GROUP", { kind: "OPTIONS", optionKeys: ["a".repeat(64)] }],
+    ["CHECKBOX_BOOLEAN", { kind: "BOOLEAN", value: true }],
+    ["CHECKBOX_GROUP", { kind: "OPTIONS", optionKeys: ["b".repeat(64), "c".repeat(64)] }]
+  ]);
+
+  for (const invalid of [
+    { ...fields[1], proposal: { kind: "BOOLEAN", value: false } },
+    { ...fields[0], proposal: { kind: "OPTIONS", optionKeys: ["a".repeat(64), "b".repeat(64)] } },
+    { ...fields[2], proposal: { kind: "SCALAR", value: "Remote" } }
+  ]) {
+    const rejecting = makeClient({
+      async post(url) { return response(url, 201, fillAcquisitionResponse({ eligibleFields: [invalid] })); }
+    });
+    await assert.rejects(
+      rejecting.acquireFillAttempt({ runId: RUN_ID, expectedStateVersion: 7 }, () => undefined),
+      hasCode("INVALID_FILL_ACQUISITION_RESPONSE")
+    );
+  }
+});
+
 test("Fill acquisition uses the fixed route once and freezes exact server-issued step material", async () => {
   const calls: Array<{ url: string; options: RequestOptions }> = [];
   let dispatchChecks = 0;

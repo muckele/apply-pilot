@@ -270,7 +270,9 @@ function buildWriterTargetBindings(input: Readonly<{
       })
       .sort((left, right) => left.sourceOrdinal.choice - right.sourceOrdinal.choice);
     if (
-      normalized.fieldType === "SELECT_ONE"
+      normalized.fieldType === "SELECT_ONE" ||
+      normalized.fieldType === "RADIO_GROUP" ||
+      normalized.fieldType === "CHECKBOX_GROUP"
         ? choices.length !== rawField.choices.length || choices.length !== normalized.choices.length
         : choices.length !== 0
     ) throw correlationInvalid();

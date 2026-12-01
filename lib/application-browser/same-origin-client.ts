@@ -11,10 +11,6 @@ export type {
   BrowserFillStepResult
 } from "@/lib/application-browser/fill-status-presentation";
 import {
-  parseApplicationAnswerProposal,
-  type ApplicationAnswerProposal
-} from "@/lib/application-runs/answer-packet-domain";
-import {
   FILL_ELIGIBLE_FIELD_TYPES,
   FILL_ERROR_CODES,
   FILL_STEP_RESULTS,
@@ -24,6 +20,10 @@ import {
   type FillStepResult,
   type StoppedEarlyFillError
 } from "@/lib/application-runs/fill-attempt-domain";
+import {
+  parseFillWriterProposal,
+  type FillWriterProposal
+} from "@/lib/application-runs/fill-writer-proposal";
 import {
   MAX_FUTURE_RAW_HTTP_BODY_BYTES,
   MAX_FIELDS_TOTAL,
@@ -123,9 +123,7 @@ export type BrowserFormInspectionPublicationResult = Readonly<{
 
 export type FillMutationDispatchState = "NOT_DISPATCHED" | "MAY_HAVE_DISPATCHED";
 
-export type BrowserFillProposal =
-  | Readonly<{ kind: "SCALAR"; value: string }>
-  | Readonly<{ kind: "OPTIONS"; optionKeys: readonly [string] }>;
+export type BrowserFillProposal = FillWriterProposal;
 
 export type BrowserAcquiredFillField = Readonly<{
   stepKey: string;
@@ -591,27 +589,11 @@ function parseBrowserFillProposal(
   value: unknown,
   fieldType: FillEligibleFieldType
 ): BrowserFillProposal {
-  let proposal: ApplicationAnswerProposal;
   try {
-    proposal = parseApplicationAnswerProposal(value);
+    return parseFillWriterProposal(value, fieldType);
   } catch {
     throw invalidFillAcquisitionResponse();
   }
-  if (fieldType === "SELECT_ONE") {
-    if (
-      proposal.kind !== "OPTIONS" ||
-      proposal.optionKeys.length !== 1 ||
-      !isSha256(proposal.optionKeys[0])
-    ) {
-      throw invalidFillAcquisitionResponse();
-    }
-    return Object.freeze({
-      kind: "OPTIONS" as const,
-      optionKeys: Object.freeze([proposal.optionKeys[0]]) as readonly [string]
-    });
-  }
-  if (proposal.kind !== "SCALAR") throw invalidFillAcquisitionResponse();
-  return Object.freeze({ kind: "SCALAR" as const, value: proposal.value });
 }
 
 function parseFillAcquisitionResponse(value: unknown): BrowserFillAcquisition {
