@@ -20,7 +20,7 @@ export const UNPACKED_EXTENSION_ID = "pjhmhcgokpjogapiojdkeiljjifecnhd";
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
 
-export function allowedExtensionOrigins(env: { APPLY_PILOT_EXTENSION_IDS?: string }): ReadonlySet<string> {
+export function allowedExtensionOrigins(env: Readonly<Record<string, string | undefined>>): ReadonlySet<string> {
   const ids = [
     UNPACKED_EXTENSION_ID,
     ...(env.APPLY_PILOT_EXTENSION_IDS ?? "").split(",").map((id) => id.trim())

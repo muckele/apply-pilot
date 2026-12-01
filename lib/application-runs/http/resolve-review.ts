@@ -6,12 +6,13 @@ import {
 } from "@/lib/application-runs/contracts";
 import { resolveApplicationRunReview } from "@/lib/application-runs/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
+import { apiErrorResponse } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 type ResolveApplicationRunReviewRouteDependencies = {
-  requireUserId: typeof requireUserId;
+  requireUserId: RequireApplicationRunUserId;
   checkRateLimit: typeof checkRateLimit;
   resolveApplicationRunReview: typeof resolveApplicationRunReview;
 };
@@ -24,7 +25,7 @@ export function createResolveApplicationRunReviewRouteHandlers(
   return {
     async POST(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId();
+        const userId = await dependencies.requireUserId(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         const body = resolveApplicationRunReviewBodySchema.parse(await request.json());
         await dependencies.checkRateLimit(`application-runs:resolve-review:${userId}`, 30, 60_000);
@@ -40,7 +41,7 @@ export function createResolveApplicationRunReviewRouteHandlers(
 }
 
 const handlers = createResolveApplicationRunReviewRouteHandlers({
-  requireUserId,
+  requireUserId: requireApplicationRunUserId,
   checkRateLimit,
   resolveApplicationRunReview
 });

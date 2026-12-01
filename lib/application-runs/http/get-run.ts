@@ -3,12 +3,13 @@ import { NextResponse } from "next/server";
 import { applicationRunPathSchema } from "@/lib/application-runs/contracts";
 import { getApplicationRun } from "@/lib/application-runs/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
+import { apiErrorResponse } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 type ApplicationRunRouteDependencies = {
-  requireUserId: typeof requireUserId;
+  requireUserId: RequireApplicationRunUserId;
   checkRateLimit: typeof checkRateLimit;
   getApplicationRun: typeof getApplicationRun;
 };
@@ -17,9 +18,9 @@ type RouteContext = { params: Promise<{ id: string }> };
 
 export function createApplicationRunRouteHandlers(dependencies: ApplicationRunRouteDependencies) {
   return {
-    async GET(_request: Request, context: RouteContext) {
+    async GET(request: Request, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId();
+        const userId = await dependencies.requireUserId(request);
         const { id } = applicationRunPathSchema.parse(await context.params);
         await dependencies.checkRateLimit(`application-runs:read:${userId}`, 60, 60_000);
         const run = await dependencies.getApplicationRun(userId, id);
@@ -34,7 +35,7 @@ export function createApplicationRunRouteHandlers(dependencies: ApplicationRunRo
 }
 
 const handlers = createApplicationRunRouteHandlers({
-  requireUserId,
+  requireUserId: requireApplicationRunUserId,
   checkRateLimit,
   getApplicationRun
 });

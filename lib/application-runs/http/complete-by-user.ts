@@ -6,12 +6,13 @@ import {
 } from "@/lib/application-runs/contracts";
 import { completeApplicationRunByUser } from "@/lib/application-runs/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
+import { apiErrorResponse } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 type CompleteApplicationRunByUserRouteDependencies = {
-  requireUserId: typeof requireUserId;
+  requireUserId: RequireApplicationRunUserId;
   checkRateLimit: typeof checkRateLimit;
   completeApplicationRunByUser: typeof completeApplicationRunByUser;
 };
@@ -24,7 +25,7 @@ export function createCompleteApplicationRunByUserRouteHandlers(
   return {
     async POST(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId();
+        const userId = await dependencies.requireUserId(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         const body = completeApplicationRunByUserBodySchema.parse(await request.json());
         await dependencies.checkRateLimit(
@@ -55,7 +56,7 @@ export function createCompleteApplicationRunByUserRouteHandlers(
 }
 
 const handlers = createCompleteApplicationRunByUserRouteHandlers({
-  requireUserId,
+  requireUserId: requireApplicationRunUserId,
   checkRateLimit,
   completeApplicationRunByUser
 });

@@ -11,12 +11,13 @@ import {
   publishApplicationRunFormInspectionBodySchema
 } from "@/lib/application-runs/contracts";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
+import { apiErrorResponse } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 type PublishApplicationRunFormInspectionRouteDependencies = {
-  requireUserId: typeof requireUserId;
+  requireUserId: RequireApplicationRunUserId;
   checkRateLimit: typeof checkRateLimit;
   publishFormInspectionAndAnswerPacket: typeof publishFormInspectionAndAnswerPacket;
 };
@@ -29,7 +30,7 @@ export function createPublishApplicationRunFormInspectionRouteHandlers(
   return {
     async POST(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId();
+        const userId = await dependencies.requireUserId(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         await dependencies.checkRateLimit(
           `application-runs:form-inspection:publish:${userId}`,
@@ -71,7 +72,7 @@ export function createPublishApplicationRunFormInspectionRouteHandlers(
 }
 
 const handlers = createPublishApplicationRunFormInspectionRouteHandlers({
-  requireUserId,
+  requireUserId: requireApplicationRunUserId,
   checkRateLimit,
   publishFormInspectionAndAnswerPacket
 });
