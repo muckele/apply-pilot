@@ -28,7 +28,6 @@ test("proxy lets a Bearer jmc_ request through only on the extension's own route
     `/api/application-runs/${RUN}/answer-packet`,
     `/api/application-runs/${RUN}/fill-attempt`,
     `/api/application-runs/${RUN}/complete-by-user`,
-    `/api/application-runs/${RUN}/resolve-review`,
     `/api/application-runs/${RUN}/answers/${ANSWER}/review`
   ]) {
     assert.ok(passedThrough(proxy(bearer(path))), path);
@@ -41,6 +40,8 @@ test("proxy still refuses a Bearer request anywhere else, and any non-jmc bearer
     "/api/profile",
     "/api/application-runs",
     `/api/application-runs/${RUN}/prepare`,
+    // Acknowledging the plan's human-review reasons stays with the signed-in session.
+    `/api/application-runs/${RUN}/resolve-review`,
     `/api/application-runs/${RUN}/cancel`,
     `/api/application-runs/${RUN}/execution-token`,
     `/api/application-runs/${RUN}/companion-sign-in-code`,

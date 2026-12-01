@@ -126,7 +126,7 @@ Seam for QA-5: `requireApplicationRunActor` returns `{ userId, kind: "SESSION" |
 
 **Files:**
 - Create: `lib/application-runs/http/run-actor.ts`
-- Modify: `lib/application-runs/http/{form-inspection,answer-packet,fill-attempt,complete-by-user,get-run,answer-review,resolve-review}.ts` (dependency `requireUserId: (request: Request) => Promise<string>`; default wiring `requireApplicationRunUserId`), `proxy.ts`
+- Modify: `lib/application-runs/http/{form-inspection,answer-packet,fill-attempt,complete-by-user,get-run,answer-review}.ts (resolve-review stays session-only)` (dependency `requireUserId: (request: Request) => Promise<string>`; default wiring `requireApplicationRunUserId`), `proxy.ts`
 - Test: `tests/application-run-extension-actor.test.ts`, `tests/proxy-extension-bearer.test.ts`
 
 **Interfaces:**

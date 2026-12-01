@@ -29,7 +29,7 @@ export const EXTENSION_BEARER_PATHS: readonly RegExp[] = [
   /^\/api\/browser-capture(?:\/answers)?$/,
   /^\/api\/browser-extension\/(?:session|applies)$/,
   new RegExp(`^/api/browser-extension/runs/${ID}/writer-bindings$`),
-  new RegExp(`^/api/application-runs/${ID}(?:/(?:form-inspection|answer-packet|fill-attempt|complete-by-user|resolve-review|answers/${ID}/review))?$`)
+  new RegExp(`^/api/application-runs/${ID}(?:/(?:form-inspection|answer-packet|fill-attempt|complete-by-user|answers/${ID}/review))?$`)
 ];
 
 function hasExtensionBearerToken(request: NextRequest) {
