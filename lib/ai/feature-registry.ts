@@ -148,6 +148,18 @@ export const AI_FEATURE_REGISTRY: Readonly<Record<AiFeature, AiFeatureRegistrati
     confirmationMessage:
       "Confirm sending your practice answer, the question, and your master-resume facts, and this AI request's maximum cost, before continuing."
   }),
+  WRITTEN_ANSWERS: registration("WRITTEN_ANSWERS", {
+    status: "active",
+    entryPoint: "lib/ai/written-answers.ts#draftWrittenAnswers",
+    confirmation: "data_and_cost",
+    dataType: "written_answers_packet",
+    errorCodePrefix: "WRITTEN_ANSWERS",
+    label: "Written-answer drafting",
+    requestNoun: "written-answer",
+    outputNoun: "written answers",
+    confirmationMessage:
+      "Confirm sending this job, your résumé facts, the lines you saved for this job and the form's written questions, and this AI request's maximum cost, before continuing."
+  }),
   JOB_PARSE: registration("JOB_PARSE", {
     status: "unused",
     entryPoint: null,

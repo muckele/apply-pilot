@@ -189,6 +189,13 @@ const FEATURE_INVOKERS: Record<string, (userId: string) => Promise<unknown>> = {
       resume,
       answer: "At Prior Co I rebuilt our deploy pipeline in TypeScript so releases stopped failing."
     }, userId, confirmed);
+  },
+  WRITTEN_ANSWERS: async (userId) => {
+    const { draftWrittenAnswers } = await import("@/lib/ai/written-answers");
+    return draftWrittenAnswers({
+      evidence: { job, resume },
+      questions: [{ questionId: "field-1", question: "Why do you want to work at Example Co?", fieldType: "TEXTAREA" }]
+    }, userId, confirmed);
   }
 };
 

@@ -12,7 +12,8 @@ export type AiFeature =
   | "INTERVIEW_FEEDBACK"
   | "APPLICATION_PLAN"
   | "MOCK_INTERVIEW_QUESTIONS"
-  | "MOCK_INTERVIEW_FEEDBACK";
+  | "MOCK_INTERVIEW_FEEDBACK"
+  | "WRITTEN_ANSWERS";
 
 export type AiModelTier = "fast" | "quality";
 
@@ -52,7 +53,14 @@ export const AI_FEATURE_POLICIES: Record<AiFeature, AiFeaturePolicy> = {
   // feedback 44,000 in + 4,000 out = $0.048 ($0.096). Both stay under the fifteen-cent
   // per-request ceiling.
   MOCK_INTERVIEW_QUESTIONS: { maxOutputTokens: 4_000, maxInputTokens: 40_000, modelTier: "quality" },
-  MOCK_INTERVIEW_FEEDBACK: { maxOutputTokens: 4_000, maxInputTokens: 44_000, modelTier: "quality" }
+  MOCK_INTERVIEW_FEEDBACK: { maxOutputTokens: 4_000, maxInputTokens: 44_000, modelTier: "quality" },
+  // Written answers to an employer form's free-text questions (QA-3, D039). One request drafts at
+  // most eight questions from at most 120 applicant facts (lib/ai/written-answers.ts bounds the
+  // payload). Worst case per request on Gemini 3.8 Flash: 36,000 in + 8,000 out = $0.057
+  // ($0.114 from 2027-01-01), under the fifteen-cent per-request ceiling. It rides the job's
+  // existing credit (D039 decision 3): no user-facing charge, only the usual hard-ledger reservation.
+  // Do not raise these limits without re-pricing.
+  WRITTEN_ANSWERS: { maxOutputTokens: 8_000, maxInputTokens: 36_000, modelTier: "quality" }
 };
 
 const FIELD_LIMITS = {
