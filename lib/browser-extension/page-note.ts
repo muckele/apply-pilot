@@ -17,9 +17,13 @@ function count(value: number, one: string, many: string): string {
   return `${value} ${value === 1 ? one : many}`;
 }
 
+// Text direction controls in a label (which comes from the employer's page) could reorder what
+// Apply Pilot's note appears to say.
+const DIRECTION_CONTROLS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 function labels(questions: readonly string[]): string[] {
   const trimmed = questions.map((question) => {
-    const clean = question.replace(/\s+/g, " ").trim();
+    const clean = question.replace(DIRECTION_CONTROLS, "").replace(/\s+/g, " ").trim();
     return clean.length > PAGE_NOTE_MAX_LABEL ? `${clean.slice(0, PAGE_NOTE_MAX_LABEL - 1)}…` : clean;
   });
   if (trimmed.length <= PAGE_NOTE_MAX_LABELS) return trimmed;

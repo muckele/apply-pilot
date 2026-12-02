@@ -52,9 +52,12 @@ const RUN = {
   company: "Synthetic Co"
 };
 
-function state(phase: ExtensionTabState["phase"]): ExtensionTabState {
-  return { runId: RUN.id, ticket: "t", phase, run: RUN, outcome: null, error: null, fillStarted: phase !== "ARMED" };
+function state(phase: ExtensionTabState["phase"], run: typeof RUN | null = RUN): ExtensionTabState {
+  return { runId: RUN.id, ticket: "t", phase, run, outcome: null, error: null, fillStarted: phase !== "ARMED" };
 }
+
+const APP = "https://apply-pilot.example";
+const FORM = RUN.applyUrl;
 
 test("the Apply tab's icon opens the side panel, and says what happened", async () => {
   const chrome = fakeChrome();
@@ -69,20 +72,45 @@ test("the Apply tab's icon opens the side panel, and says what happened", async 
 test("after the tab moves from Apply Pilot to the employer's form, the icon still opens the side panel", async () => {
   const chrome = fakeChrome();
   const loadState = async (tabId: number) => (tabId === 7 ? state("ARMED") : null);
+  const deps = { chrome: chrome.api, loadState, appOrigin: async () => APP };
   await applyTabSurface(chrome.api, 7, state("ARMED"));
 
   // The /apply-go page redirects to the employer: Chrome wipes the per-tab popup override.
   chrome.commitNewDocument(7);
   assert.equal(chrome.iconOpens(7), "popup.html");
 
-  await restoreTabSurfaceOnLoad({ chrome: chrome.api, loadState }, 7, { status: "loading" });
+  await restoreTabSurfaceOnLoad(deps, 7, { status: "loading" }, FORM);
   assert.equal(chrome.iconOpens(7), "popup.html", "only a finished load restores it");
-  await restoreTabSurfaceOnLoad({ chrome: chrome.api, loadState }, 7, { status: "complete" });
+  await restoreTabSurfaceOnLoad(deps, 7, { status: "complete" }, FORM);
   assert.equal(chrome.iconOpens(7), "side panel");
   assert.equal(chrome.badge.get(7), "…");
 
   // A tab the user never pressed Apply in is left alone.
-  await restoreTabSurfaceOnLoad({ chrome: chrome.api, loadState }, 8, { status: "complete" });
+  await restoreTabSurfaceOnLoad(deps, 8, { status: "complete" }, FORM);
   assert.equal(chrome.iconOpens(8), "popup.html");
   assert.equal(chrome.panel.has(8), false);
+});
+
+test("once the tab leaves Apply Pilot and the run's own site, the icon is the Save a job popup again", async () => {
+  const chrome = fakeChrome();
+  const loadState = async () => state("COMPLETED");
+  const deps = { chrome: chrome.api, loadState, appOrigin: async () => APP };
+  await applyTabSurface(chrome.api, 7, state("COMPLETED"));
+
+  chrome.commitNewDocument(7);
+  await restoreTabSurfaceOnLoad(deps, 7, { status: "complete" }, "https://news.example.org/today");
+  assert.equal(chrome.iconOpens(7), "popup.html");
+  assert.deepEqual(chrome.panel.get(7), { path: "side-panel.html", enabled: false }, "the old run's panel is off here");
+
+  // The employer's own pages (a thank-you page, say) and Apply Pilot keep the panel.
+  for (const url of ["https://jobs.ashbyhq.com/synthetic-co/1/application/thanks", `${APP}/jobs/1/apply`]) {
+    chrome.commitNewDocument(7);
+    await restoreTabSurfaceOnLoad(deps, 7, { status: "complete" }, url);
+    assert.equal(chrome.iconOpens(7), "side panel", url);
+  }
+  // A press that failed before its run was known keeps the panel only on Apply Pilot.
+  const failed = { ...deps, loadState: async () => state("FAILED", null) };
+  chrome.commitNewDocument(7);
+  await restoreTabSurfaceOnLoad(failed, 7, { status: "complete" }, FORM);
+  assert.equal(chrome.iconOpens(7), "popup.html");
 });

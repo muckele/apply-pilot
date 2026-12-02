@@ -118,6 +118,12 @@ test("a stopped Fill, a gate, a failure or the wrong page is one plain sentence 
   assert.equal(buildPageNote(null), null);
 });
 
+test("labels are plain text: direction-override characters from the page are dropped", () => {
+  const tricky = answer("f", "Why\u202Eetis ruo\u202C us? \u2066x\u2069 \u200Fok", null);
+  const note = buildPageNote({ ...base("FILLED"), outcome: { phase: "FILLED", packet: { ...PACKET, answers: [tricky] }, fieldResults: {}, stoppedCode: null } });
+  assert.deepEqual(note?.leftForYou, ["Whyetis ruo us? x ok"]);
+});
+
 test("long label lists are cut short", () => {
   const answers = Array.from({ length: 12 }, (_, index) => answer(String.fromCharCode(102 + index), `Question ${index + 1}`, null));
   const note = buildPageNote({ ...base("FILLED"), outcome: { phase: "FILLED", packet: { ...PACKET, answers }, fieldResults: {}, stoppedCode: null } });
@@ -134,8 +140,11 @@ test("the note sits outside the employer's form, in a closed shadow root, as tex
   const doc = page();
   const note = { tone: "ok" as const, message: "Apply Pilot filled 2 answers.", leftForYou: ["<img src=x onerror=alert(1)>", "Why Linear?"] };
   const root = renderPageNote(doc, note);
-  const hosts = doc.querySelectorAll("apply-pilot-note");
+  const hosts = doc.querySelectorAll("[data-apply-pilot-note]");
   assert.equal(hosts.length, 1);
+  // A plain element: a page can't register a custom element for it and grab the closed root.
+  assert.equal(hosts[0].tagName, "DIV");
+  assert.equal(hosts[0].tagName.includes("-"), false);
   assert.equal(hosts[0].parentElement?.tagName, "HTML", "not inside the page's body or form");
   assert.equal(hosts[0].shadowRoot === null, true, "closed: page scripts can't read it");
   assert.equal(doc.getElementById("application")?.contains(hosts[0]) ?? false, false);
@@ -151,10 +160,10 @@ test("a second note replaces the first, and Hide removes it", () => {
   const doc = page();
   renderPageNote(doc, { tone: "wait", message: "First.", leftForYou: [] });
   const root = renderPageNote(doc, { tone: "error", message: "Second.", leftForYou: [] });
-  assert.equal(doc.querySelectorAll("apply-pilot-note").length, 1);
+  assert.equal(doc.querySelectorAll("[data-apply-pilot-note]").length, 1);
   assert.equal((root.textContent ?? "").includes("First."), false);
   root.querySelector("button")!.dispatchEvent(new doc.defaultView!.Event("click"));
-  assert.equal(doc.querySelectorAll("apply-pilot-note").length, 0);
+  assert.equal(doc.querySelectorAll("[data-apply-pilot-note]").length, 0);
 });
 
 test("note commands have an exact, bounded shape", () => {

@@ -27,7 +27,7 @@
   }
 
   // lib/browser-extension/page-note-dom.ts
-  var HOST_TAG = "apply-pilot-note";
+  var HOST_MARKER = "data-apply-pilot-note";
   var STYLE = `
 :host { all: initial; }
 .note { position: fixed; top: 12px; right: 12px; z-index: 2147483647; box-sizing: border-box; width: min(360px, calc(100vw - 24px));
@@ -53,7 +53,8 @@ button:hover { background: #f1f5f9; }
   var shown = /* @__PURE__ */ new WeakMap();
   function renderPageNote(doc, note) {
     shown.get(doc)?.remove();
-    const host = doc.createElement(HOST_TAG);
+    const host = doc.createElement("div");
+    host.setAttribute(HOST_MARKER, "");
     shown.set(doc, host);
     const root = host.attachShadow({ mode: "closed" });
     const style = element(doc, "style");

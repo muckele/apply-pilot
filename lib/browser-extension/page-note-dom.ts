@@ -3,7 +3,9 @@ import type { PageNote } from "@/lib/browser-extension/messages";
 // Renders Apply Pilot's note on the employer's page (dist/page-note.js, Chrome's isolated world).
 // It only adds its own element: it never reads the page, its forms or their values.
 
-const HOST_TAG = "apply-pilot-note";
+// A plain element, never a custom one: a page could register a custom element under any
+// hyphenated name first and so get hold of the closed shadow root through its internals.
+const HOST_MARKER = "data-apply-pilot-note";
 
 const STYLE = `
 :host { all: initial; }
@@ -37,7 +39,8 @@ const shown = new WeakMap<Document, Element>();
 // root, as text only. A second note replaces the first. Returns the shadow root for tests.
 export function renderPageNote(doc: Document, note: PageNote): ShadowRoot {
   shown.get(doc)?.remove();
-  const host = doc.createElement(HOST_TAG);
+  const host = doc.createElement("div");
+  host.setAttribute(HOST_MARKER, "");
   shown.set(doc, host);
   const root = host.attachShadow({ mode: "closed" });
 

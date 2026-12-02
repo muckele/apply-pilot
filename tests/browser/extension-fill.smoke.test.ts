@@ -69,7 +69,7 @@ test("the result is on the form itself, with no click: counts and labels, never 
     assert.equal(note.includes(value), false, `the note shows no answer (${value})`);
   }
   const host = await tab.evaluate(() => {
-    const element = document.querySelector("apply-pilot-note");
+    const element = document.querySelector("[data-apply-pilot-note]");
     return {
       present: element !== null,
       outsideBody: element?.parentElement === document.documentElement,
@@ -145,6 +145,39 @@ test("pressing Apply again fills the job's form again: no \"runs once\", no swit
   assert.ok(run.acquiredBy.every((kind) => kind === "EXTENSION"), JSON.stringify(run.acquiredBy));
   assert.ok(!harness.records.some((record) => record.path.includes("/review")), "nothing asked for an OK");
   assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+});
+
+test("a hostile employer page can't open the note or put its own markup in it", async () => {
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  run.finalize = null;
+  const hostile = `<script>
+    window.__stolen = [];
+    const steal = (element) => {
+      try { if (element.shadowRoot) window.__stolen.push("shadowRoot:" + element.tagName); } catch (error) {}
+      try { const internals = element.attachInternals && element.attachInternals(); if (internals && internals.shadowRoot) window.__stolen.push("internals:" + element.tagName); } catch (error) {}
+    };
+    for (const name of ["apply-pilot-note", "apply-pilot-panel", "x-apply-pilot"]) {
+      customElements.define(name, class extends HTMLElement {
+        constructor() { super(); this.i = this.attachInternals(); queueMicrotask(() => { if (this.i.shadowRoot) window.__stolen.push("defined:" + name); }); }
+      });
+    }
+    new MutationObserver((records) => records.forEach((record) => record.addedNodes.forEach((node) => node.nodeType === 1 && steal(node))))
+      .observe(document.documentElement, { childList: true, subtree: true });
+  </script></body>`;
+  harness.employerOverrides.set(EMPLOYER_URLS.greenhouse, {
+    headers: { "content-type": "text/html; charset=utf-8" },
+    body: greenhouseShapedHtml().replace("</body>", hostile)
+  });
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+    await finalizedRun(RUN_IDS.greenhouse);
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note on the hostile page");
+    assert.match(note, /Apply Pilot filled \d+ answers/);
+    assert.deepEqual(await tab.evaluate(() => (window as unknown as { __stolen: string[] }).__stolen), []);
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.greenhouse);
+  }
 });
 
 test("preserves a value typed before Fill", async () => {

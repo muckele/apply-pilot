@@ -54,12 +54,34 @@ export async function applyTabSurface(chromeApi: TabSurfaceChrome, tabId: number
   await quietly(chromeApi.action.setTitle({ tabId, title: TITLES[state.phase] }));
 }
 
+function onRunSite(url: string, state: ExtensionTabState, appOrigin: string): boolean {
+  if (url.startsWith(`${appOrigin}/`)) return true;
+  try {
+    return state.run !== null && new URL(url).hostname === state.run.applyHost;
+  } catch {
+    return false;
+  }
+}
+
+// On a finished load in a tab the user pressed Apply in: the icon opens the run's side panel
+// while the tab is on Apply Pilot or the run's own site. Anywhere else the panel is turned off for
+// the tab, and the icon is the "Save a job" popup again (Chrome has already reset the rest).
 export async function restoreTabSurfaceOnLoad(
-  dependencies: { chrome: TabSurfaceChrome; loadState(tabId: number): Promise<ExtensionTabState | null> },
+  dependencies: {
+    chrome: TabSurfaceChrome;
+    loadState(tabId: number): Promise<ExtensionTabState | null>;
+    appOrigin(): Promise<string>;
+  },
   tabId: number,
-  changeInfo: { status?: string }
+  changeInfo: { status?: string },
+  url: string
 ): Promise<void> {
   if (changeInfo.status !== "complete") return;
   const state = await dependencies.loadState(tabId);
-  if (state) await applyTabSurface(dependencies.chrome, tabId, state);
+  if (!state) return;
+  if (onRunSite(url, state, await dependencies.appOrigin())) {
+    await applyTabSurface(dependencies.chrome, tabId, state);
+  } else {
+    await dependencies.chrome.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: false }).catch(() => undefined);
+  }
 }

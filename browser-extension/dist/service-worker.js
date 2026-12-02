@@ -650,9 +650,10 @@
   function count(value, one, many) {
     return `${value} ${value === 1 ? one : many}`;
   }
+  var DIRECTION_CONTROLS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
   function labels(questions) {
     const trimmed = questions.map((question) => {
-      const clean = question.replace(/\s+/g, " ").trim();
+      const clean = question.replace(DIRECTION_CONTROLS, "").replace(/\s+/g, " ").trim();
       return clean.length > PAGE_NOTE_MAX_LABEL ? `${clean.slice(0, PAGE_NOTE_MAX_LABEL - 1)}…` : clean;
     });
     if (trimmed.length <= PAGE_NOTE_MAX_LABELS) return trimmed;
@@ -726,10 +727,23 @@
     }));
     await quietly(chromeApi.action.setTitle({ tabId, title: TITLES[state.phase] }));
   }
-  async function restoreTabSurfaceOnLoad(dependencies, tabId, changeInfo) {
+  function onRunSite(url, state, appOrigin2) {
+    if (url.startsWith(`${appOrigin2}/`)) return true;
+    try {
+      return state.run !== null && new URL(url).hostname === state.run.applyHost;
+    } catch {
+      return false;
+    }
+  }
+  async function restoreTabSurfaceOnLoad(dependencies, tabId, changeInfo, url) {
     if (changeInfo.status !== "complete") return;
     const state = await dependencies.loadState(tabId);
-    if (state) await applyTabSurface(dependencies.chrome, tabId, state);
+    if (!state) return;
+    if (onRunSite(url, state, await dependencies.appOrigin())) {
+      await applyTabSurface(dependencies.chrome, tabId, state);
+    } else {
+      await dependencies.chrome.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: false }).catch(() => void 0);
+    }
   }
 
   // browser-extension/src/service-worker.ts
@@ -775,13 +789,14 @@
   function errorCode(error) {
     return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
   }
-  async function showNote(tabId, state) {
+  async function showNote(tabId, state, documentId) {
     const note = buildPageNote(state);
     if (!note) return;
     try {
-      const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: NOTE_FILES });
-      const documentId = injected[0]?.documentId;
-      await chrome.tabs.sendMessage(tabId, { channel: NOTE_CHANNEL, command: "NOTE", note }, documentId ? { documentId } : { frameId: 0 });
+      const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
+      const injected = await chrome.scripting.executeScript({ target, files: NOTE_FILES });
+      const noteDocument = injected[0]?.documentId;
+      await chrome.tabs.sendMessage(tabId, { channel: NOTE_CHANNEL, command: "NOTE", note }, noteDocument ? { documentId: noteDocument } : { frameId: 0 });
     } catch {
     }
   }
@@ -826,9 +841,11 @@
     state.fillStarted = true;
     state.phase = "FILLING";
     await saveState(tabId, state);
+    let filledDocumentId;
     try {
       const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
-      const outcome = await runExtensionFill({ api: await api(), tab: tabPort(tabId, injected[0]?.documentId), run: state.run });
+      filledDocumentId = injected[0]?.documentId;
+      const outcome = await runExtensionFill({ api: await api(), tab: tabPort(tabId, filledDocumentId), run: state.run });
       state.outcome = outcome;
       state.phase = outcome.phase;
       state.error = outcome.phase === "FAILED" ? outcome.code : null;
@@ -837,7 +854,7 @@
       state.error = errorCode(error);
     }
     await saveState(tabId, state);
-    await showNote(tabId, state);
+    await showNote(tabId, state, filledDocumentId);
   }
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void (async () => {
@@ -851,16 +868,11 @@
           return;
         }
       }
-      await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState }, tabId, changeInfo);
-      if (changeInfo.status !== "complete" || !tab.url || tab.url.startsWith(`${origin}/`)) return;
+      if (changeInfo.status !== "complete" || !tab.url) return;
       await arming.get(tabId);
+      await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState, appOrigin: async () => origin }, tabId, changeInfo, tab.url);
+      if (tab.url.startsWith(`${origin}/`)) return;
       const state = await loadState(tabId);
-      if (state && state.phase === "FAILED" && !state.fillStarted && !state.noteShown) {
-        state.noteShown = true;
-        await saveState(tabId, state);
-        await showNote(tabId, state);
-        return;
-      }
       if (!state || state.fillStarted || state.phase !== "ARMED") return;
       await fill(tabId, state, tab.url);
     })();

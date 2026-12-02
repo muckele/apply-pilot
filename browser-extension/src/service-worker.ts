@@ -73,14 +73,17 @@ function errorCode(error: unknown): string {
 }
 
 // What happened, shown on the form itself: Chrome opens the side panel only on a click, so the
-// user would otherwise see just a badge. Counts and question labels only, never an answer.
-async function showNote(tabId: number, state: TabState): Promise<void> {
+// user would otherwise see just a badge. Counts and question labels only, never an answer. After a
+// Fill, only the very document that was filled gets its note, so another page the tab moved to
+// never sees this form's question labels.
+async function showNote(tabId: number, state: TabState, documentId?: string): Promise<void> {
   const note = buildPageNote(state);
   if (!note) return;
   try {
-    const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: NOTE_FILES });
-    const documentId = injected[0]?.documentId;
-    await chrome.tabs.sendMessage(tabId, { channel: NOTE_CHANNEL, command: "NOTE", note }, documentId ? { documentId } : { frameId: 0 });
+    const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
+    const injected = await chrome.scripting.executeScript({ target, files: NOTE_FILES });
+    const noteDocument = injected[0]?.documentId;
+    await chrome.tabs.sendMessage(tabId, { channel: NOTE_CHANNEL, command: "NOTE", note }, noteDocument ? { documentId: noteDocument } : { frameId: 0 });
   } catch {
     // A page the extension can't reach, or one already gone, simply has no note.
   }
@@ -136,9 +139,11 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
   state.fillStarted = true;
   state.phase = "FILLING";
   await saveState(tabId, state);
+  let filledDocumentId: string | undefined;
   try {
     const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
-    const outcome = await runExtensionFill({ api: await api(), tab: tabPort(tabId, injected[0]?.documentId), run: state.run });
+    filledDocumentId = injected[0]?.documentId;
+    const outcome = await runExtensionFill({ api: await api(), tab: tabPort(tabId, filledDocumentId), run: state.run });
     state.outcome = outcome;
     state.phase = outcome.phase;
     state.error = outcome.phase === "FAILED" ? outcome.code : null;
@@ -147,7 +152,7 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
     state.error = errorCode(error);
   }
   await saveState(tabId, state);
-  await showNote(tabId, state);
+  await showNote(tabId, state, filledDocumentId);
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -162,18 +167,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         return;
       }
     }
-    // Chrome clears this tab's icon settings on every new page; put them back once it loads.
-    await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState }, tabId, changeInfo);
-    if (changeInfo.status !== "complete" || !tab.url || tab.url.startsWith(`${origin}/`)) return;
+    if (changeInfo.status !== "complete" || !tab.url) return;
     await arming.get(tabId);
+    // Chrome clears this tab's icon settings on every new page: put them back once it loads, but
+    // only on Apply Pilot or the run's own site.
+    await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState, appOrigin: async () => origin }, tabId, changeInfo, tab.url);
+    if (tab.url.startsWith(`${origin}/`)) return;
     const state = await loadState(tabId);
-    // The press failed before its form loaded (signed out, say): say so on the form, once.
-    if (state && state.phase === "FAILED" && !state.fillStarted && !state.noteShown) {
-      state.noteShown = true;
-      await saveState(tabId, state);
-      await showNote(tabId, state);
-      return;
-    }
     if (!state || state.fillStarted || state.phase !== "ARMED") return;
     await fill(tabId, state, tab.url);
   })();

@@ -104,7 +104,10 @@ test("the service worker injects only the reviewed files, into the top frame", a
   assert.match(source, /executeScript\(\{ target: \{ tabId, frameIds: \[0\] \}, files: FILES \}\)/);
   // The note on the form: its own small script, never the reader or the writer.
   assert.match(source, /var NOTE_FILES = \["dist\/page-note\.js"\];/);
-  assert.match(source, /executeScript\(\{ target: \{ tabId, frameIds: \[0\] \}, files: NOTE_FILES \}\)/);
+  // After a Fill, only the very document that was filled gets its note; otherwise the top frame.
+  assert.match(source, /const target = documentId \? \{ tabId, documentIds: \[documentId\] \} : \{ tabId, frameIds: \[0\] \};/);
+  assert.match(source, /executeScript\(\{ target, files: NOTE_FILES \}\)/);
+  assert.match(source, /await showNote\(tabId, state, filledDocumentId\)/);
 });
 
 test("the note script only adds its own element: it never reads or searches the employer's page", async () => {
