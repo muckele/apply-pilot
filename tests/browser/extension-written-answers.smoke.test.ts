@@ -183,10 +183,10 @@ test("one Apply press fills an Ashby-shaped form's written questions from the ap
   // Apply Pilot never submits.
   assert.equal(await tab.evaluate(() => (window as unknown as { __submits: number }).__submits), 0);
 
-  // The side panel marks each written answer for the applicant to check.
-  const states = await harness.tabStates();
-  const entry = Object.entries(states).find(([, state]) => state.runId === RUN_IDS.ashby && state.phase === "FILLED");
-  assert.ok(entry, JSON.stringify(states));
+  // The side panel marks each written answer for the applicant to check. The extension saves its
+  // FILLED state just after the server records the Fill, so wait for it.
+  const entry = await harness.waitFor(async () => Object.entries(await harness.tabStates())
+    .find(([, state]) => state.runId === RUN_IDS.ashby && state.phase === "FILLED"), "the extension's FILLED state");
   const panel = await harness.context.newPage();
   await panel.setViewportSize({ width: 400, height: 1300 });
   await panel.goto(`chrome-extension://${EXTENSION_ID}/side-panel.html?tabId=${Number(entry[0].slice("tab:".length))}`);
