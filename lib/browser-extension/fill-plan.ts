@@ -1,10 +1,14 @@
+import { FILL_ELIGIBLE_FIELD_TYPES, type FillEligibleFieldType } from "@/lib/application-runs/fill-attempt-domain";
+
 // Pure: bundled into the extension's service worker. Turns the server's Fill acquisition into
 // the exact writes the protected world will be asked for, and the world's answers into the
 // finalize body the server expects. It mirrors fill-orchestration.ts (the companion's path):
 // same eligible types, same per-field checks, same result mapping, same stop-at-first-failure.
+// The proposal rules mirror fill-writer-proposal.ts, which can't be bundled (node:crypto);
+// tests/browser-extension-fill-plan.test.ts keeps the two in step.
 
-export const EXTENSION_WRITABLE_FIELD_TYPES = ["TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE"] as const;
-export type ExtensionWritableFieldType = (typeof EXTENSION_WRITABLE_FIELD_TYPES)[number];
+export const EXTENSION_WRITABLE_FIELD_TYPES = FILL_ELIGIBLE_FIELD_TYPES;
+export type ExtensionWritableFieldType = FillEligibleFieldType;
 
 export type StoppedEarlyCode =
   | "FILL_POLICY_DENIED"
@@ -32,7 +36,8 @@ export type ExtensionWriterBindingSet = Readonly<{
 
 export type FillProposal =
   | Readonly<{ kind: "SCALAR"; value: string }>
-  | Readonly<{ kind: "OPTIONS"; optionKeys: readonly [string] }>;
+  | Readonly<{ kind: "OPTIONS"; optionKeys: readonly string[] }>
+  | Readonly<{ kind: "BOOLEAN"; value: true }>;
 
 export type FillAcquisition = Readonly<{
   attemptId: string;
@@ -83,7 +88,10 @@ export class FillPlanError extends Error {
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const MAX_SCALAR_LENGTH = 8192;
+// answer-packet-domain.ts's scalar limits. The server already applied these, and its Unicode
+// checks, when the answer was approved; this is the extension's second line.
+const MAX_SCALAR_CODE_POINTS = 2_048;
+const MAX_SCALAR_UTF8_BYTES = 8 * 1_024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -97,27 +105,49 @@ function writableType(value: unknown): value is ExtensionWritableFieldType {
   return typeof value === "string" && (EXTENSION_WRITABLE_FIELD_TYPES as readonly string[]).includes(value);
 }
 
-function parseProposal(value: unknown, fieldType: ExtensionWritableFieldType, binding: ExtensionWriterBinding): FillProposal {
+const MAX_CHECKBOX_OPTIONS = 20;
+
+function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+}
+
+// One option for SELECT_ONE and RADIO_GROUP; 1-20 options for CHECKBOX_GROUP (sorted and
+// de-duplicated first, as the companion's parser does); a tick (never an untick) for
+// CHECKBOX_BOOLEAN; one non-blank value within the packet's size limits otherwise. Every option
+// must be one of this field's own bound choices.
+export function parseFillProposal(value: unknown, fieldType: ExtensionWritableFieldType, binding: Pick<ExtensionWriterBinding, "choices">): FillProposal {
   if (!isRecord(value)) throw new FillPlanError("proposal");
-  if (fieldType === "SELECT_ONE") {
-    const optionKeys = value.optionKeys;
+  if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
+    const raw = value.optionKeys;
     if (
       value.kind !== "OPTIONS" ||
-      Object.keys(value).length !== 2 ||
-      !Array.isArray(optionKeys) ||
-      optionKeys.length !== 1 ||
-      typeof optionKeys[0] !== "string" ||
-      !SHA256.test(optionKeys[0]) ||
-      !binding.choices.some((choice) => choice.choiceKey === optionKeys[0])
+      !exactKeys(value, ["kind", "optionKeys"]) ||
+      !Array.isArray(raw) ||
+      !raw.every((key) => typeof key === "string" && SHA256.test(key))
     ) throw new FillPlanError("option");
-    return Object.freeze({ kind: "OPTIONS", optionKeys: Object.freeze([optionKeys[0]]) as readonly [string] });
+    const optionKeys = [...new Set(raw as string[])].sort();
+    if (
+      optionKeys.length < 1 ||
+      optionKeys.length > (fieldType === "CHECKBOX_GROUP" ? MAX_CHECKBOX_OPTIONS : 1) ||
+      !optionKeys.every((key) => binding.choices.some((choice) => choice.choiceKey === key))
+    ) throw new FillPlanError("option");
+    return Object.freeze({ kind: "OPTIONS", optionKeys: Object.freeze(optionKeys) });
+  }
+  if (fieldType === "CHECKBOX_BOOLEAN") {
+    if (value.kind !== "BOOLEAN" || !exactKeys(value, ["kind", "value"]) || value.value !== true) {
+      throw new FillPlanError("boolean");
+    }
+    return Object.freeze({ kind: "BOOLEAN", value: true });
   }
   if (
     value.kind !== "SCALAR" ||
-    Object.keys(value).length !== 2 ||
+    !exactKeys(value, ["kind", "value"]) ||
     typeof value.value !== "string" ||
-    value.value.length < 1 ||
-    value.value.length > MAX_SCALAR_LENGTH
+    value.value.trim().length === 0 ||
+    [...value.value].length > MAX_SCALAR_CODE_POINTS ||
+    new TextEncoder().encode(value.value).length > MAX_SCALAR_UTF8_BYTES
   ) throw new FillPlanError("scalar");
   return Object.freeze({ kind: "SCALAR", value: value.value });
 }
@@ -158,7 +188,7 @@ export function planFillWrites(
       raw.fieldType !== binding.fieldType
     ) throw new FillPlanError("binding");
     seen.add(key);
-    const proposal = parseProposal(raw.proposal, raw.fieldType, binding);
+    const proposal = parseFillProposal(raw.proposal, raw.fieldType, binding);
     fields.push(Object.freeze({
       stepKey: raw.stepKey,
       normalizedFieldKey: key,

@@ -111,8 +111,51 @@
     };
   }
 
+  // lib/application-runs/fill-attempt-domain.ts
+  var FILL_ELIGIBLE_FIELD_TYPES = [
+    "TEXT",
+    "EMAIL",
+    "TEL",
+    "URL",
+    "TEXTAREA",
+    "SELECT_ONE",
+    "RADIO_GROUP",
+    "CHECKBOX_BOOLEAN",
+    "CHECKBOX_GROUP"
+  ];
+  var FILL_STEP_RESULTS = [
+    "FILLED",
+    "PRESERVED_EXISTING",
+    "MANUAL",
+    "FAILED",
+    "NOT_ATTEMPTED"
+  ];
+  var FILL_ERROR_CODES = [
+    "FILL_POLICY_DENIED",
+    "FILL_REVIEW_REQUIRED",
+    "FILL_ALREADY_IN_PROGRESS",
+    "FILL_NO_ELIGIBLE_FIELDS",
+    "FILL_STALE",
+    "FILL_TARGET_TRUST_LOST",
+    "FILL_UNEXPECTED_MUTATION",
+    "FILL_WRITE_FAILED",
+    "FILL_INTERNAL"
+  ];
+  var STOPPED_EARLY_FILL_ERRORS = [
+    "FILL_POLICY_DENIED",
+    "FILL_STALE",
+    "FILL_TARGET_TRUST_LOST",
+    "FILL_UNEXPECTED_MUTATION",
+    "FILL_WRITE_FAILED",
+    "FILL_INTERNAL"
+  ];
+  var eligibleFieldTypes = new Set(FILL_ELIGIBLE_FIELD_TYPES);
+  var fillStepResults = new Set(FILL_STEP_RESULTS);
+  var fillErrorCodes = new Set(FILL_ERROR_CODES);
+  var stoppedEarlyFillErrors = new Set(STOPPED_EARLY_FILL_ERRORS);
+
   // lib/browser-extension/fill-plan.ts
-  var EXTENSION_WRITABLE_FIELD_TYPES = ["TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE"];
+  var EXTENSION_WRITABLE_FIELD_TYPES = FILL_ELIGIBLE_FIELD_TYPES;
   var FillPlanError = class extends Error {
     code = "FILL_INTERNAL";
     constructor(reason) {
@@ -122,7 +165,8 @@
   };
   var SHA256 = /^[a-f0-9]{64}$/;
   var UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-  var MAX_SCALAR_LENGTH = 8192;
+  var MAX_SCALAR_CODE_POINTS = 2048;
+  var MAX_SCALAR_UTF8_BYTES = 8 * 1024;
   function isRecord(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
@@ -132,14 +176,28 @@
   function writableType(value) {
     return typeof value === "string" && EXTENSION_WRITABLE_FIELD_TYPES.includes(value);
   }
-  function parseProposal(value, fieldType, binding) {
+  var MAX_CHECKBOX_OPTIONS = 20;
+  function exactKeys(value, keys) {
+    const actual = Object.keys(value).sort();
+    const expected = [...keys].sort();
+    return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+  }
+  function parseFillProposal(value, fieldType, binding) {
     if (!isRecord(value)) throw new FillPlanError("proposal");
-    if (fieldType === "SELECT_ONE") {
-      const optionKeys = value.optionKeys;
-      if (value.kind !== "OPTIONS" || Object.keys(value).length !== 2 || !Array.isArray(optionKeys) || optionKeys.length !== 1 || typeof optionKeys[0] !== "string" || !SHA256.test(optionKeys[0]) || !binding.choices.some((choice) => choice.choiceKey === optionKeys[0])) throw new FillPlanError("option");
-      return Object.freeze({ kind: "OPTIONS", optionKeys: Object.freeze([optionKeys[0]]) });
+    if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
+      const raw = value.optionKeys;
+      if (value.kind !== "OPTIONS" || !exactKeys(value, ["kind", "optionKeys"]) || !Array.isArray(raw) || !raw.every((key) => typeof key === "string" && SHA256.test(key))) throw new FillPlanError("option");
+      const optionKeys = [...new Set(raw)].sort();
+      if (optionKeys.length < 1 || optionKeys.length > (fieldType === "CHECKBOX_GROUP" ? MAX_CHECKBOX_OPTIONS : 1) || !optionKeys.every((key) => binding.choices.some((choice) => choice.choiceKey === key))) throw new FillPlanError("option");
+      return Object.freeze({ kind: "OPTIONS", optionKeys: Object.freeze(optionKeys) });
     }
-    if (value.kind !== "SCALAR" || Object.keys(value).length !== 2 || typeof value.value !== "string" || value.value.length < 1 || value.value.length > MAX_SCALAR_LENGTH) throw new FillPlanError("scalar");
+    if (fieldType === "CHECKBOX_BOOLEAN") {
+      if (value.kind !== "BOOLEAN" || !exactKeys(value, ["kind", "value"]) || value.value !== true) {
+        throw new FillPlanError("boolean");
+      }
+      return Object.freeze({ kind: "BOOLEAN", value: true });
+    }
+    if (value.kind !== "SCALAR" || !exactKeys(value, ["kind", "value"]) || typeof value.value !== "string" || value.value.trim().length === 0 || [...value.value].length > MAX_SCALAR_CODE_POINTS || new TextEncoder().encode(value.value).length > MAX_SCALAR_UTF8_BYTES) throw new FillPlanError("scalar");
     return Object.freeze({ kind: "SCALAR", value: value.value });
   }
   function planFillWrites(value, bindingSet) {
@@ -157,7 +215,7 @@
       const binding = byKey.get(key);
       if (!binding || seen.has(key) || raw.stepKey !== `fill:${value.attemptId}:${key}` || raw.fieldFingerprint !== binding.fieldFingerprint || !writableType(raw.fieldType) || raw.fieldType !== binding.fieldType) throw new FillPlanError("binding");
       seen.add(key);
-      const proposal = parseProposal(raw.proposal, raw.fieldType, binding);
+      const proposal = parseFillProposal(raw.proposal, raw.fieldType, binding);
       fields.push(Object.freeze({
         stepKey: raw.stepKey,
         normalizedFieldKey: key,
@@ -376,7 +434,7 @@
   function isRecord2(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
-  function exactKeys(value, keys) {
+  function exactKeys2(value, keys) {
     const actual = Object.keys(value).sort();
     const expected = [...keys].sort();
     return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
@@ -392,17 +450,17 @@
       case "CONNECT":
       case "STATUS":
       case "SIGN_OUT":
-        return exactKeys(value, ["channel", "request"]) ? value : null;
+        return exactKeys2(value, ["channel", "request"]) ? value : null;
       case "SET_APP_ORIGIN":
-        return exactKeys(value, ["channel", "request", "appOrigin"]) && typeof value.appOrigin === "string" ? value : null;
+        return exactKeys2(value, ["channel", "request", "appOrigin"]) && typeof value.appOrigin === "string" ? value : null;
       case "CAPTURE_JOB":
-        return exactKeys(value, ["channel", "request", "job"]) && isRecord2(value.job) ? value : null;
+        return exactKeys2(value, ["channel", "request", "job"]) && isRecord2(value.job) ? value : null;
       case "TAB_STATE":
       case "FILL_AGAIN":
       case "COMPLETE":
-        return exactKeys(value, ["channel", "request", "tabId"]) && validTab ? value : null;
+        return exactKeys2(value, ["channel", "request", "tabId"]) && validTab ? value : null;
       case "APPROVE":
-        return exactKeys(value, ["channel", "request", "tabId", "answerId"]) && validTab && typeof value.answerId === "string" && /^[a-z0-9]{20,40}$/.test(value.answerId) ? value : null;
+        return exactKeys2(value, ["channel", "request", "tabId", "answerId"]) && validTab && typeof value.answerId === "string" && /^[a-z0-9]{20,40}$/.test(value.answerId) ? value : null;
       default:
         return null;
     }

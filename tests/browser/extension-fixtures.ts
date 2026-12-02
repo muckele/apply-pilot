@@ -35,6 +35,10 @@ export function greenhouseShapedHtml(options: { linkedinValue?: string } = {}): 
       <div><label for="linkedin">LinkedIn Profile</label><input id="linkedin" name="linkedin" type="url"${options.linkedinValue ? ` value="${options.linkedinValue}"` : ""}></div>
       <div><label for="work_auth">Are you legally authorized to work in the United States?</label>
         <select id="work_auth" name="work_auth"><option value="" disabled selected>Select...</option><option value="1">Yes</option><option value="0">No</option></select></div>
+      <fieldset id="sponsorship"><legend>Will you now or in the future require visa sponsorship?</legend>
+        <label><input type="radio" name="sponsorship" id="sponsor-yes" value="1">Yes</label>
+        <label><input type="radio" name="sponsorship" id="sponsor-no" value="0">No</label>
+      </fieldset>
       <div><label for="certify"><input id="certify" name="certify" type="checkbox" required>I certify that the information above is true</label></div>
       <button type="submit" id="submit_app" data-submit>Submit application</button>
     </form>
@@ -92,6 +96,7 @@ export const SYNTHETIC_ANSWERS: Readonly<Record<string, Readonly<{ value: string
   "LinkedIn URL": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
   "LinkedIn": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
   "Are you legally authorized to work in the United States?": { value: "Yes", source: "Your saved answer" },
+  "Will you now or in the future require visa sponsorship?": { value: "No", source: "Your saved answer" },
   "Why this team?": {
     value: "I like building careful tools that help people, and this team's work on reliable forms matches what I did on my last synthetic project.",
     source: "Your master résumé",

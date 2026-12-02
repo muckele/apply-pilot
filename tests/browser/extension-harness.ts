@@ -13,6 +13,7 @@ import { createCompleteApplicationRunByUserRouteHandlers } from "@/lib/applicati
 import { createApplicationRunFillAttemptRouteHandlers } from "@/lib/application-runs/http/fill-attempt";
 import { createPublishApplicationRunFormInspectionRouteHandlers } from "@/lib/application-runs/http/form-inspection";
 import { createApplicationRunActorResolver } from "@/lib/application-runs/http/run-actor";
+import { FILL_ELIGIBLE_FIELD_TYPES } from "@/lib/application-runs/fill-attempt-domain";
 import { buildNormalizedApplicationFormInspection } from "@/lib/application-runs/form-inspection";
 import { parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { APPLY_TICKET_TTL_MS, signApplyTicket } from "@/lib/browser-extension/apply-ticket";
@@ -90,13 +91,14 @@ function packetFor(run: StubRun) {
   const fields = normalized.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
   const answers = fields.map((field) => {
     const saved = field.question ? SYNTHETIC_ANSWERS[field.question] : undefined;
-    const writable = ["TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE"].includes(field.fieldType);
-    const choice = field.fieldType === "SELECT_ONE" && saved
+    const writable = (FILL_ELIGIBLE_FIELD_TYPES as readonly string[]).includes(field.fieldType);
+    const singleChoice = field.fieldType === "SELECT_ONE" || field.fieldType === "RADIO_GROUP";
+    const choice = singleChoice && saved
       ? field.choices.find((candidate) => candidate.label === saved.value)
       : undefined;
     const proposal = !saved || !writable
       ? null
-      : field.fieldType === "SELECT_ONE"
+      : singleChoice
         ? (choice ? { kind: "OPTIONS" as const, optionKeys: [choice.key] } : null)
         : { kind: "SCALAR" as const, value: saved.value };
     return {

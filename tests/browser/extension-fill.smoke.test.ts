@@ -38,6 +38,8 @@ test("Apply on a Greenhouse-shaped form fills the empty approved fields and neve
   assert.equal(await tab.inputValue("#phone"), "+1 555 0100");
   assert.equal(await tab.inputValue("#linkedin"), "https://www.linkedin.com/in/sam-synthetic");
   assert.equal(await tab.$eval("#work_auth", (element) => (element as HTMLSelectElement).selectedOptions[0]?.textContent), "Yes");
+  assert.equal(await tab.$eval("#sponsor-no", (element) => (element as HTMLInputElement).checked), true, "QA-2's radio writer, through the extension");
+  assert.equal(await tab.$eval("#sponsor-yes", (element) => (element as HTMLInputElement).checked), false);
   assert.equal(await tab.$eval("#certify", (element) => (element as HTMLInputElement).checked), false, "attestations stay the user's");
 
   const navigations: string[] = [];
