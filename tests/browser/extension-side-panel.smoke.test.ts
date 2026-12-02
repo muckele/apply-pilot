@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { after, before, test } from "node:test";
+
+import type { Page } from "playwright";
+
+import { EMPLOYER_URLS, type EmployerSite } from "./extension-fixtures";
+import { EXTENSION_ID, RUN_IDS, startExtensionHarness, type Harness } from "./extension-harness";
+
+// Screenshots for the PR land in output/qa4/ (gitignored).
+const SHOTS = "output/qa4";
+
+let harness: Harness;
+
+before(async () => {
+  harness = await startExtensionHarness();
+  await mkdir(SHOTS, { recursive: true });
+});
+
+after(async () => {
+  await harness?.close();
+});
+
+async function applyAndOpenPanel(site: EmployerSite): Promise<{ tab: Page; panel: Page; tabId: number }> {
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, `apply-${site}`);
+  await harness.waitFor(async () => harness.runs.get(RUN_IDS[site])?.finalize ?? null, `${site} fill`);
+  const states = await harness.tabStates();
+  const entry = Object.entries(states).find(([, state]) => state.runId === RUN_IDS[site] && state.phase === "FILLED");
+  assert.ok(entry, JSON.stringify(states));
+  const tabId = Number(entry[0].slice("tab:".length));
+  const panel = await harness.context.newPage();
+  await panel.setViewportSize({ width: 400, height: 1100 });
+  await panel.goto(`chrome-extension://${EXTENSION_ID}/side-panel.html?tabId=${tabId}`);
+  await panel.waitForSelector(".row");
+  return { tab, panel, tabId };
+}
+
+test("the side panel lists every answer and its source, and what is left for you", async () => {
+  const { panel } = await applyAndOpenPanel("greenhouse");
+  assert.equal(await panel.textContent("#title"), "Synthetic greenhouse role at Synthetic Co");
+  assert.match(await panel.textContent("#message") ?? "", /Check the form, then press the employer's Submit/);
+  const left = await panel.$$eval("#left-list .question", (nodes) => nodes.map((node) => node.textContent));
+  assert.deepEqual([...left].sort(), ["I certify that the information above is true *", "Resume/CV *"]);
+  const all = await panel.$$eval("#all-list .row", (nodes) => nodes.map((node) => node.textContent ?? ""));
+  assert.ok(all.some((text) => text.includes("First Name") && text.includes("Sam") && text.includes("Filled") && text.includes("Your application details")));
+  assert.ok(all.some((text) => text.includes("legally authorized") && text.includes("Yes") && text.includes("Your saved answer")));
+  assert.equal(await panel.isVisible("#ask"), true);
+  await panel.screenshot({ path: `${SHOTS}/side-panel-greenhouse.png`, fullPage: true });
+});
+
+test("an answer Apply Pilot wrote is marked for the user to check", async () => {
+  const { panel, tab } = await applyAndOpenPanel("ashby");
+  const marked = await panel.$$eval(".row.ai", (nodes) => nodes.map((node) => node.textContent ?? ""));
+  assert.equal(marked.length, 1);
+  assert.match(marked[0], /Why this team\?/);
+  assert.match(marked[0], /Written by Apply Pilot — check it/);
+  await panel.screenshot({ path: `${SHOTS}/side-panel-ashby.png`, fullPage: true });
+  await tab.setViewportSize({ width: 900, height: 700 });
+  await tab.screenshot({ path: `${SHOTS}/form-ashby-filled.png`, fullPage: true });
+});
+
+test("Did it go through? Yes records the user's own attestation; Not yet records nothing", async () => {
+  const { panel, tab } = await applyAndOpenPanel("lever");
+  await tab.setViewportSize({ width: 900, height: 700 });
+  await tab.screenshot({ path: `${SHOTS}/form-lever-filled.png`, fullPage: true });
+  await panel.screenshot({ path: `${SHOTS}/side-panel-lever.png`, fullPage: true });
+
+  await panel.click("#not-yet");
+  assert.equal(await panel.isVisible("#ask"), false);
+  assert.equal(harness.runs.get(RUN_IDS.lever)!.completedBy, null);
+
+  await panel.reload();
+  await panel.waitForSelector("#yes");
+  await panel.click("#yes");
+  await harness.waitFor(async () => harness.runs.get(RUN_IDS.lever)!.completedBy, "completion");
+  assert.equal(harness.runs.get(RUN_IDS.lever)!.completedBy, "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE");
+  await panel.waitForFunction(() => document.querySelector("#message")?.textContent?.includes("Recorded as applied"));
+  assert.equal(await panel.isVisible("#ask"), false);
+  assert.deepEqual(await tab.evaluate(() => (window as unknown as Record<string, number>).__submitEvents), 0);
+  await panel.screenshot({ path: `${SHOTS}/side-panel-recorded.png`, fullPage: true });
+});
+
+test("a gate the server still keeps is named, with what to do", async () => {
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  run.fillAttempted = false;
+  run.finalize = null;
+  run.gate = "FILL_POLICY_DENIED";
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+    await harness.waitForPhase((phase) => phase === "WAITING", "WAITING");
+    const states = await harness.tabStates();
+    const tabId = Number(Object.entries(states).find(([, state]) => state.phase === "WAITING")![0].slice(4));
+    const panel = await harness.context.newPage();
+    await panel.setViewportSize({ width: 400, height: 900 });
+    await panel.goto(`chrome-extension://${EXTENSION_ID}/side-panel.html?tabId=${tabId}`);
+    await panel.waitForFunction(() => document.querySelector("#message")?.textContent?.includes("Turn on Assisted Fill"));
+    assert.equal(await tab.inputValue("#first_name"), "", "nothing was typed");
+    assert.equal(tab.url(), EMPLOYER_URLS.greenhouse);
+    await panel.screenshot({ path: `${SHOTS}/side-panel-fill-off.png`, fullPage: true });
+  } finally {
+    run.gate = null;
+  }
+});

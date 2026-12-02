@@ -440,7 +440,8 @@
     return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
   }
   function isFromOwnExtensionPage(sender, runtimeId) {
-    return sender.id === runtimeId && sender.tab === void 0 && typeof sender.url === "string" && sender.url.startsWith(`chrome-extension://${runtimeId}/`);
+    const origin = `chrome-extension://${runtimeId}`;
+    return sender.id === runtimeId && typeof sender.url === "string" && sender.url.startsWith(`${origin}/`) && (sender.origin === void 0 || sender.origin === origin);
   }
   function parsePanelRequest(value) {
     if (!isRecord2(value) || value.channel !== PANEL_CHANNEL || typeof value.request !== "string") return null;
@@ -456,7 +457,6 @@
       case "CAPTURE_JOB":
         return exactKeys2(value, ["channel", "request", "job"]) && isRecord2(value.job) ? value : null;
       case "TAB_STATE":
-      case "FILL_AGAIN":
       case "COMPLETE":
         return exactKeys2(value, ["channel", "request", "tabId"]) && validTab ? value : null;
       case "APPROVE":
@@ -530,6 +530,8 @@
     fillsInFlight.delete(tabId);
     const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
     await saveState(tabId, state);
+    await chrome.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: true }).catch(() => void 0);
+    await chrome.action.setPopup({ tabId, popup: "" }).catch(() => void 0);
     try {
       const confirmed = await (await api()).applies(press.runId, press.ticket);
       state.run = confirmed.run;
@@ -597,6 +599,9 @@
       await fill(tabId, state, tab.url);
     })();
   });
+  chrome.action.onClicked.addListener((tab) => {
+    if (tab.id !== void 0) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => void 0);
+  });
   chrome.tabs.onRemoved.addListener((tabId) => {
     arming.delete(tabId);
     fillsInFlight.delete(tabId);
@@ -631,9 +636,17 @@
         await saveState(request.tabId, state);
         return { state };
       }
-      case "APPROVE":
-      case "FILL_AGAIN":
-        return { error: "NOT_AVAILABLE" };
+      case "APPROVE": {
+        const state = await loadState(request.tabId);
+        const outcome = state?.outcome;
+        if (!state?.run || !outcome || !("packet" in outcome) || !outcome.packet) return { error: "NO_PACKET" };
+        const client = await api();
+        await client.reviewAnswer(state.run.id, request.answerId, outcome.packet.answerPacketVersion);
+        const refreshed = await client.answerPacket(state.run.id);
+        if (refreshed.current) state.outcome = { ...outcome, packet: refreshed.current };
+        await saveState(request.tabId, state);
+        return { state };
+      }
     }
   }
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {

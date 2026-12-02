@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { NextRequest } from "next/server";
 
-import { APPLY_TICKET_TTL_MS, signApplyTicket, verifyApplyTicket } from "@/lib/browser-extension/apply-ticket";
+import { APPLY_TICKET_TTL_MS, applyGoHref, signApplyTicket, verifyApplyTicket } from "@/lib/browser-extension/apply-ticket";
 import { createApplyGoHandlers } from "@/lib/browser-extension/http/apply-go";
 import { createExtensionAppliesHandlers } from "@/lib/browser-extension/http/applies";
 import type { ExtensionRunRow } from "@/lib/browser-extension/http/run-lookup";
@@ -190,4 +190,13 @@ test("apply-go refuses other users, bad tickets, unsafe targets and signed-out c
   const insecure = runRow({ applyUrlSnapshot: APPLY_URL.replace("https:", "http:") });
   assert.equal((await applyGo("user-b", "user-b", insecure).GET(goRequest(ticket()), { params: Promise.resolve({ runId: RUN }) })).status, 409);
   assert.equal((await applyGo("user-b", null).GET(goRequest(ticket()), { params: Promise.resolve({ runId: RUN }) })).status, 401);
+});
+
+test("the Apply button's link carries a ticket for that user and run, or nothing without a secret", () => {
+  const href = applyGoHref({ secret: SECRET, userId: "user-b", runId: RUN, now: NOW })!;
+  const url = new URL(href, "https://app.example.com");
+  assert.equal(url.pathname, `/apply-go/${RUN}`);
+  assert.equal(verifyApplyTicket({ secret: SECRET, userId: "user-b", runId: RUN, ticket: url.searchParams.get("t"), now: NOW }), true);
+  assert.equal(applyGoHref({ secret: undefined, userId: "user-b", runId: RUN, now: NOW }), null);
+  assert.equal(applyGoHref({ secret: "short", userId: "user-b", runId: RUN, now: NOW }), null);
 });

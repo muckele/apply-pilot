@@ -1,0 +1,189 @@
+import type { ArmedRun, PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
+import type { FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
+
+// Pure: what the side panel shows for one tab. Bundled into the side panel.
+
+export const AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
+
+export type ExtensionTabPhase = "ARMED" | "FILLING" | "FILLED" | "WAITING" | "WRONG_PAGE" | "FAILED" | "COMPLETED";
+
+export type ExtensionTabState = {
+  runId: string;
+  ticket: string;
+  phase: ExtensionTabPhase;
+  run: ArmedRun | null;
+  outcome: FillOutcome | null;
+  error: string | null;
+  fillStarted: boolean;
+};
+
+export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "NEEDS_APPROVAL" | "READY";
+
+export type PanelRow = Readonly<{
+  answerId: string;
+  question: string;
+  value: string | null;
+  source: string;
+  aiWritten: boolean;
+  required: boolean;
+  state: PanelRowState;
+}>;
+
+export type PanelModel = Readonly<{
+  title: string;
+  tone: "ok" | "wait" | "error" | "idle";
+  message: string;
+  rows: readonly PanelRow[];
+  leftForYou: readonly PanelRow[];
+  askDidItGoThrough: boolean;
+  completed: boolean;
+}>;
+
+const SAVED_ANSWER_CLASSES = new Set([
+  "WORK_AUTHORIZATION", "SPONSORSHIP", "AVAILABILITY", "RELOCATION", "COMPENSATION", "DEMOGRAPHIC", "DISABILITY", "VETERAN"
+]);
+const ONLY_YOU_CLASSES = new Set(["LEGAL_ATTESTATION", "CRIMINAL_HISTORY", "CITIZENSHIP_IMMIGRATION"]);
+const WRITTEN_CLASSES = new Set(["EXPERIENCE", "EDUCATION", "SKILL", "UNKNOWN"]);
+
+function hasProposal(answer: PublicPacketAnswer): boolean {
+  return answer.proposal !== null && answer.proposal !== undefined;
+}
+
+// QA-3's drafts arrive as proposals that require review on a written question; that is the
+// only way the owner-safe packet shows AI authorship today.
+function isAiWritten(answer: PublicPacketAnswer): boolean {
+  return hasProposal(answer) && answer.requiresReview && WRITTEN_CLASSES.has(String(answer.classification));
+}
+
+function sourceOf(answer: PublicPacketAnswer): string {
+  const classification = String(answer.classification);
+  if (ONLY_YOU_CLASSES.has(classification)) return "Only you can answer this";
+  if (!hasProposal(answer)) return "No saved answer";
+  if (isAiWritten(answer)) return AI_WRITTEN_LABEL;
+  if (classification === "CONTACT" || classification === "PROFESSIONAL_LINK") return "Your application details";
+  if (SAVED_ANSWER_CLASSES.has(classification)) return "Your saved answer";
+  if (classification === "DOCUMENT") return "Your approved documents";
+  if (classification === "EXPERIENCE" || classification === "EDUCATION" || classification === "SKILL") return "Your master résumé";
+  return "Your saved answer";
+}
+
+function valueOf(answer: PublicPacketAnswer): string | null {
+  if (answer.sensitive || answer.valueRedacted) return "Hidden (your saved answer)";
+  const proposal = answer.proposal as { kind?: unknown; value?: unknown; optionKeys?: unknown } | null;
+  if (!proposal) return null;
+  if (proposal.kind === "SCALAR" && typeof proposal.value === "string") return proposal.value;
+  if (proposal.kind === "BOOLEAN") return proposal.value === true ? "Yes" : "No";
+  if (proposal.kind === "OPTIONS" && Array.isArray(proposal.optionKeys)) {
+    const labels = proposal.optionKeys
+      .map((key) => answer.choices.find((choice) => choice.key === key)?.label)
+      .filter((label): label is string => typeof label === "string");
+    return labels.length ? labels.join(", ") : null;
+  }
+  if (proposal.kind === "DOCUMENT_REFERENCE") return "Your approved document";
+  return null;
+}
+
+function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldResult>> | null): PanelRow[] {
+  return packet.answers.map((answer) => {
+    let state: PanelRowState;
+    if (results) {
+      const result = results[answer.normalizedFieldKey];
+      state = result === "FILLED" ? "FILLED" : result === "PRESERVED_EXISTING" ? "KEPT_YOURS" : "LEFT_FOR_YOU";
+    } else if (hasProposal(answer)) {
+      state = answer.status === "APPROVED" ? "READY" : "NEEDS_APPROVAL";
+    } else {
+      state = "LEFT_FOR_YOU";
+    }
+    return Object.freeze({
+      answerId: answer.id,
+      question: answer.question?.trim() || "Unlabelled question",
+      value: valueOf(answer),
+      source: sourceOf(answer),
+      aiWritten: isAiWritten(answer),
+      required: answer.required,
+      state
+    });
+  });
+}
+
+const GATE_COPY: Record<string, string> = {
+  FILL_POLICY_DENIED: "Fill is turned off for your account. Turn on Assisted Fill in Apply Pilot's Settings, then press Apply again.",
+  FILL_REVIEW_REQUIRED: "Apply Pilot needs your OK on these answers first. Press \"Use this answer\" on each one you're happy with, then press Apply again on the job's Apply page.",
+  FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot needs your OK on these answers first. Press \"Use this answer\" on each one you're happy with, then press Apply again on the job's Apply page.",
+  FILL_ALREADY_IN_PROGRESS: "This job's form was already filled once. Fill in the rest yourself; Apply Pilot won't type over anything.",
+  FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
+};
+
+const FAILURE_COPY: Record<string, string> = {
+  SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
+  APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
+  RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
+  RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page."
+};
+
+export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
+  if (!state) {
+    return Object.freeze({
+      title: "Apply Pilot",
+      tone: "idle",
+      message: "On a job's Apply page in Apply Pilot, press Apply. The form opens here, filled, and this panel shows every answer and where it came from.",
+      rows: [],
+      leftForYou: [],
+      askDidItGoThrough: false,
+      completed: false
+    });
+  }
+
+  const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
+  const outcome = state.outcome;
+  const packet = outcome && "packet" in outcome ? outcome.packet : null;
+  const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
+  const rows = packet ? rowsFor(packet, results) : [];
+  const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
+  const armed = state.run !== null;
+
+  let tone: PanelModel["tone"] = "wait";
+  let message: string;
+  switch (state.phase) {
+    case "ARMED":
+    case "FILLING":
+      message = "Filling the form…";
+      break;
+    case "FILLED":
+      if (outcome?.phase === "FILLED" && outcome.stoppedCode) {
+        message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
+      } else {
+        tone = "ok";
+        message = leftForYou.length
+          ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.`
+          : "Filled. Check the form, then press the employer's Submit.";
+      }
+      break;
+    case "WAITING":
+      message = GATE_COPY[outcome?.phase === "WAITING" ? outcome.gate : ""] ?? "Apply Pilot needs something from you before it can fill this form.";
+      break;
+    case "WRONG_PAGE":
+      message = "This isn't the exact form you opened from Apply Pilot, so nothing was filled. The employer may have moved it; use the copy-and-paste answers on the Apply page.";
+      break;
+    case "COMPLETED":
+      tone = "ok";
+      message = "Recorded as applied. Good luck!";
+      break;
+    case "FAILED":
+    default:
+      tone = "error";
+      message = FAILURE_COPY[state.error ?? ""] ??
+        `Apply Pilot couldn't fill this form (${state.error ?? "unknown"}). Nothing was submitted. Use the copy-and-paste answers on the Apply page.`;
+      break;
+  }
+
+  return Object.freeze({
+    title,
+    tone,
+    message,
+    rows: Object.freeze(rows),
+    leftForYou: Object.freeze(leftForYou),
+    askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
+    completed: state.phase === "COMPLETED"
+  });
+}

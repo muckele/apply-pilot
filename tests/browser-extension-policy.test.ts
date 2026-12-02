@@ -21,7 +21,7 @@ test("one extension named Apply Pilot, with exactly these permissions", async ()
   const value = await manifest();
   assert.equal(value.manifest_version, 3);
   assert.equal(value.name, "Apply Pilot");
-  assert.deepEqual([...value.permissions].sort(), ["activeTab", "scripting", "storage"]);
+  assert.deepEqual([...value.permissions].sort(), ["activeTab", "scripting", "sidePanel", "storage"]);
   for (const forbidden of ["tabs", "webNavigation", "webRequest", "debugger", "cookies", "history", "<all_urls>", "nativeMessaging", "management"]) {
     assert.ok(!value.permissions.includes(forbidden), forbidden);
   }
@@ -87,7 +87,7 @@ const PROHIBITED_IN_EXTENSION_CODE: ReadonlyArray<[string, RegExp]> = [
   ["injected functions", /executeScript\s*\(\s*\{[^}]*func\s*:/s]
 ];
 
-for (const file of ["dist/service-worker.js", "dist/form-filler.js"]) {
+for (const file of ["dist/service-worker.js", "dist/form-filler.js", "dist/side-panel.js"]) {
   test(`${file} never submits, navigates, clicks or talks to page scripts`, async () => {
     const source = await readFile(path.join("browser-extension", file), "utf8");
     for (const [name, pattern] of PROHIBITED_IN_EXTENSION_CODE) {

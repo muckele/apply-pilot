@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import type { PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
+import { AI_WRITTEN_LABEL, buildPanelModel, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
+
+const RUN = {
+  id: "clz8w7m9a0002qwer1234tyui",
+  state: "READY",
+  stateVersion: 4,
+  applyUrl: "https://jobs.ashbyhq.com/synthetic-co/1/application",
+  applyHost: "jobs.ashbyhq.com",
+  formInspectionVersion: 1,
+  answerPacketVersion: 1,
+  jobTitle: "Synthetic Role",
+  company: "Synthetic Co"
+};
+
+function row(key: string, overrides: Partial<PublicPacketAnswer>): PublicPacketAnswer {
+  return {
+    id: `answer${key}`.padEnd(25, "x"),
+    normalizedFieldKey: key.repeat(64).slice(0, 64),
+    question: "Question",
+    fieldType: "TEXT",
+    classification: "CONTACT",
+    disposition: "PROPOSABLE",
+    dispositionReason: null,
+    choices: [],
+    proposal: null,
+    required: false,
+    requiresReview: false,
+    sensitive: false,
+    valueRedacted: false,
+    status: "APPROVED",
+    reviewedByUser: true,
+    reviewedAt: null,
+    ...overrides
+  };
+}
+
+const PACKET: PublicPacket = {
+  inspectionVersion: 1,
+  answerPacketVersion: 1,
+  packetHash: "0".repeat(64),
+  reviewedAt: null,
+  summary: {},
+  answers: [
+    row("a", { question: "Name", classification: "CONTACT", proposal: { kind: "SCALAR", value: "Sam Synthetic" } }),
+    row("b", { question: "LinkedIn", classification: "PROFESSIONAL_LINK", proposal: { kind: "SCALAR", value: "https://www.linkedin.com/in/sam" } }),
+    row("c", { question: "Why this team?", classification: "EXPERIENCE", requiresReview: true, proposal: { kind: "SCALAR", value: "Because I like careful tools." } }),
+    row("d", {
+      question: "Are you legally authorized to work in the United States?",
+      fieldType: "SELECT_ONE",
+      classification: "WORK_AUTHORIZATION",
+      choices: [{ key: "1".repeat(64), label: "Yes", disabled: false }, { key: "2".repeat(64), label: "No", disabled: false }],
+      proposal: { kind: "OPTIONS", optionKeys: ["1".repeat(64)] }
+    }),
+    row("e", { question: "Resume/CV", fieldType: "FILE_UPLOAD", classification: "DOCUMENT", required: true, status: "PENDING", reviewedByUser: false }),
+    row("f", { question: "I certify that the information above is true", classification: "LEGAL_ATTESTATION", required: true, status: "PENDING", reviewedByUser: false })
+  ]
+};
+
+function filled(results: Record<string, string>, stoppedCode: string | null = null): ExtensionTabState {
+  return {
+    runId: RUN.id,
+    ticket: "t",
+    phase: "FILLED",
+    run: RUN,
+    outcome: { phase: "FILLED", packet: PACKET, fieldResults: results as never, stoppedCode },
+    error: null,
+    fillStarted: true
+  };
+}
+
+const key = (letter: string) => letter.repeat(64);
+
+test("lists every answer once, with its source, and marks what Apply Pilot wrote", () => {
+  const model = buildPanelModel(filled({ [key("a")]: "FILLED", [key("b")]: "PRESERVED_EXISTING", [key("c")]: "FILLED", [key("d")]: "FILLED" }));
+  assert.equal(model.title, "Synthetic Role at Synthetic Co");
+  assert.equal(model.rows.length, PACKET.answers.length);
+  const byQuestion = Object.fromEntries(model.rows.map((entry) => [entry.question, entry]));
+  assert.deepEqual(
+    [byQuestion.Name.source, byQuestion.Name.state, byQuestion.Name.value],
+    ["Your application details", "FILLED", "Sam Synthetic"]
+  );
+  assert.equal(byQuestion.LinkedIn.state, "KEPT_YOURS");
+  assert.equal(byQuestion["Why this team?"].aiWritten, true);
+  assert.equal(byQuestion["Why this team?"].source, AI_WRITTEN_LABEL);
+  assert.equal(AI_WRITTEN_LABEL, "Written by Apply Pilot — check it");
+  assert.equal(byQuestion["Are you legally authorized to work in the United States?"].value, "Yes");
+  assert.equal(byQuestion["Are you legally authorized to work in the United States?"].source, "Your saved answer");
+  assert.equal(byQuestion["Resume/CV"].state, "LEFT_FOR_YOU");
+  assert.equal(byQuestion["I certify that the information above is true"].source, "Only you can answer this");
+});
+
+test("fields left for the user come first in their own list, and the question is asked", () => {
+  const model = buildPanelModel(filled({ [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED" }));
+  assert.deepEqual(model.leftForYou.map((entry) => entry.question), ["Resume/CV", "I certify that the information above is true"]);
+  assert.equal(model.askDidItGoThrough, true);
+  assert.equal(model.tone, "ok");
+  assert.match(model.message, /Check the form, then press the employer's Submit/);
+});
+
+test("a stopped Fill says so plainly", () => {
+  const model = buildPanelModel(filled({}, "FILL_TARGET_TRUST_LOST"));
+  assert.equal(model.tone, "wait");
+  assert.match(model.message, /form changed/);
+});
+
+test("sensitive or redacted answers never show their value", () => {
+  const packet = { ...PACKET, answers: [row("z", { question: "Gender", classification: "DEMOGRAPHIC", sensitive: true, valueRedacted: true, proposal: null })] };
+  const state = filled({ [key("z")]: "FILLED" });
+  const model = buildPanelModel({ ...state, outcome: { phase: "FILLED", packet, fieldResults: { [key("z")]: "FILLED" }, stoppedCode: null } });
+  assert.equal(model.rows[0].value, "Hidden (your saved answer)");
+});
+
+test("each companion-era gate has plain copy saying what to do", () => {
+  const expectations: Array<[string, RegExp]> = [
+    ["FILL_POLICY_DENIED", /Turn on Assisted Fill/],
+    ["FILL_REVIEW_REQUIRED", /needs your OK/],
+    ["FILL_NO_ELIGIBLE_FIELDS", /needs your OK/],
+    ["FILL_ALREADY_IN_PROGRESS", /already filled once/],
+    ["FILL_STALE", /changed/]
+  ];
+  for (const [gate, copy] of expectations) {
+    const model = buildPanelModel({
+      runId: RUN.id, ticket: "t", phase: "WAITING", run: RUN, error: null, fillStarted: true,
+      outcome: { phase: "WAITING", gate: gate as never, packet: { ...PACKET, answers: [row("a", { question: "Name", status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Sam" } })] } }
+    });
+    assert.match(model.message, copy, gate);
+    assert.equal(model.tone, "wait");
+  }
+  const review = buildPanelModel({
+    runId: RUN.id, ticket: "t", phase: "WAITING", run: RUN, error: null, fillStarted: true,
+    outcome: { phase: "WAITING", gate: "FILL_REVIEW_REQUIRED", packet: { ...PACKET, answers: [row("a", { question: "Name", status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Sam" } })] } }
+  });
+  assert.equal(review.rows[0].state, "NEEDS_APPROVAL");
+});
+
+test("wrong pages, failures, completion and no run at all", () => {
+  const base = { runId: RUN.id, ticket: "t", run: RUN, outcome: null, fillStarted: true };
+  assert.match(buildPanelModel({ ...base, phase: "WRONG_PAGE", error: null }).message, /isn't the exact form/);
+  assert.match(buildPanelModel({ ...base, phase: "FAILED", error: "SIGNED_OUT" }).message, /Sign in to Apply Pilot/);
+  assert.match(buildPanelModel({ ...base, phase: "FAILED", error: "APPLY_TICKET_INVALID" }).message, /expired/);
+  assert.match(buildPanelModel({ ...base, phase: "FAILED", error: "RUN_HOST_UNSUPPORTED" }).message, /Greenhouse, Lever and Ashby/);
+  assert.match(buildPanelModel({ ...base, phase: "FAILED", error: "SOMETHING" }).message, /Nothing was submitted/);
+  const done = buildPanelModel({ ...filled({}), phase: "COMPLETED" });
+  assert.equal(done.completed, true);
+  assert.equal(done.askDidItGoThrough, false);
+  const none = buildPanelModel(null);
+  assert.match(none.message, /press Apply/);
+  assert.equal(none.rows.length, 0);
+});
