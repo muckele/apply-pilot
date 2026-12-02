@@ -560,7 +560,8 @@ test("acquisition uses locked authority, DB time, one guarded attempt, canonical
   assert.equal(state.audits[0].action, "application-run-fill-attempt.acquire");
   assert.deepEqual(Object.keys(state.audits[0].metadata as object).sort(), [
     "actorKind", "answerPacketVersion", "eligibleFieldCount", "fillAttemptId", "formInspectionVersion",
-    "leaseExpiresAt", "nextStateVersion", "previousStateVersion", "runId", "unreviewedSavedAnswerCount"
+    "leaseExpiresAt", "nextStateVersion", "previousStateVersion", "runId", "unreviewedDocumentCount",
+    "unreviewedSavedAnswerCount", "unreviewedWrittenAnswerCount"
   ]);
   assert.equal((state.audits[0].metadata as Record<string, unknown>).actorKind, "SESSION");
   assert.equal((state.audits[0].metadata as Record<string, unknown>).unreviewedSavedAnswerCount, 0);
@@ -1967,6 +1968,7 @@ type AnswerSpec = {
   sourceType?: string | null;
   disposition?: "PROPOSABLE" | "MANUAL_ONLY" | "EXCLUDED";
   classification?: string;
+  fieldType?: string;
   value?: string;
 };
 
@@ -1987,6 +1989,7 @@ function extensionPacket(specs: readonly AnswerSpec[]): VerifiedCurrentAnswerPac
       ...sourceAnswer,
       normalizedFieldKey: spec.key,
       fieldFingerprint: spec.fingerprint,
+      fieldType: spec.fieldType ?? sourceAnswer.fieldType,
       classification: spec.classification ?? "CONTACT",
       disposition,
       dispositionReason: disposition === "MANUAL_ONLY" ? "LEGAL_ATTESTATION" : disposition === "EXCLUDED" ? "POLICY_EXCLUDED" : null,
@@ -2014,6 +2017,7 @@ function extensionPacket(specs: readonly AnswerSpec[]): VerifiedCurrentAnswerPac
       ...sourceField,
       normalizedFieldKey: spec.key,
       fieldFingerprint: spec.fingerprint,
+      fieldType: answer.fieldType,
       classification: answer.classification,
       permittedDisposition: disposition
     };
@@ -2411,4 +2415,41 @@ test("QA-5 actor kind: omitted means SESSION, and anything else is refused befor
     );
     assert.equal(state.transactionOptions.length, 0);
   }
+});
+
+test("QA-5 written answers (the owner's rule): an AI draft that passed the truth checks fills an extension run unreviewed; a session run must approve it", async () => {
+  const keys = ["1", "2", "3"].map((digit) => digit.repeat(64));
+  const written = (key: string, fingerprint: string, overrides: Partial<AnswerSpec> = {}): AnswerSpec => ({
+    key,
+    fingerprint,
+    sourceType: "GENERATED_WITH_EVIDENCE",
+    classification: "EXPERIENCE",
+    fieldType: "TEXTAREA",
+    value: "I built careful tools for small teams.",
+    ...overrides
+  });
+  const verified = extensionPacket([
+    written(keys[0], "7".repeat(64)),
+    written(keys[1], "8".repeat(64), { classification: "EDUCATION" }),
+    written(keys[2], "9".repeat(64), { value: "Rejected draft" })
+  ]);
+  const state = createFakeState({
+    policy: switchOffPolicy(),
+    run: createRun({ state: "REVIEW_REQUIRED" }),
+    verified,
+    rejectedFieldKeys: [keys[2]]
+  });
+  const result = await extensionAcquire(state);
+  assert.deepEqual(result.eligibleFields.map((field) => [field.normalizedFieldKey, field.proposal]), [
+    [keys[0], { kind: "SCALAR", value: "I built careful tools for small teams." }]
+  ]);
+  const metadata = state.audits[0].metadata as Record<string, unknown>;
+  assert.deepEqual(
+    [metadata.unreviewedSavedAnswerCount, metadata.unreviewedWrittenAnswerCount, metadata.unreviewedDocumentCount],
+    [0, 1, 0]
+  );
+
+  const session = createFakeState({ run: createRun(), verified: extensionPacket([written(keys[0], "7".repeat(64))]) });
+  await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
+  assert.equal(session.writes.length, 0);
 });

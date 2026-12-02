@@ -17,6 +17,7 @@
     "DISABILITY",
     "VETERAN"
   ]);
+  var WRITTEN_ANSWER_FILL_CLASSIFICATIONS = /* @__PURE__ */ new Set(["UNKNOWN", "EXPERIENCE", "SKILL"]);
 
   // lib/browser-extension/panel-model.ts
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
@@ -63,9 +64,12 @@
     return null;
   }
   function readyToFill(answer) {
-    if (!hasProposal(answer) || answer.proposal.kind === "DOCUMENT_REFERENCE") return false;
+    const kind = answer.proposal?.kind;
+    if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
     if (answer.status === "APPROVED") return true;
-    return answer.status === "PENDING" && SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification));
+    if (answer.status !== "PENDING") return false;
+    const classification = String(answer.classification);
+    return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) || WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" && (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA");
   }
   function rowsFor(packet, results) {
     return packet.answers.map((answer) => {

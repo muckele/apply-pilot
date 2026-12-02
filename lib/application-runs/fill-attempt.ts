@@ -32,7 +32,7 @@ import {
 import { MAX_FIELDS_TOTAL } from "@/lib/application-runs/form-inspection";
 import { isHostAllowedForExecution, parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { isApplicationAutomationEnabled, type AutomationEnv } from "@/lib/application-runs/policy";
-import { SAVED_ANSWER_FILL_CLASSIFICATIONS } from "@/lib/application-runs/saved-answer-fill";
+import { extensionUnreviewedFillKind, type UnreviewedFillKind } from "@/lib/application-runs/saved-answer-fill";
 import {
   assertRunTransition,
   buildAcquireRunFillData,
@@ -376,8 +376,8 @@ const NEVER_UNREVIEWED_CLASSIFICATIONS = new Set<string>(["LEGAL_ATTESTATION", "
 
 type EligibleFill = Readonly<{
   fields: ReturnType<typeof projectVerifiedFillCandidates>;
-  // Fields filled from the user's saved answers without a per-answer review (extension runs).
-  unreviewedKeys: ReadonlySet<string>;
+  // Fields an extension run fills without a per-answer review, by what they are.
+  unreviewed: ReadonlyMap<string, UnreviewedFillKind>;
 }>;
 
 function eligibleCandidates(
@@ -409,7 +409,7 @@ function eligibleCandidates(
 
   const rowsByKey = new Map(verified.answerRows.map((row) => [row.normalizedFieldKey, row]));
   if (rowsByKey.size !== verified.answerRows.length) throw fillInternal();
-  const unreviewedKeys = new Set<string>();
+  const unreviewed = new Map<string, UnreviewedFillKind>();
 
   const candidates: VerifiedFillCandidate[] = verified.packet.answers.map((answer) => {
     const row = rowsByKey.get(answer.normalizedFieldKey);
@@ -427,11 +427,11 @@ function eligibleCandidates(
     const userApproved = row.status === "APPROVED" && row.reviewedByUser && row.reviewedAt !== null;
     if (!userApproved) {
       if (actorKind === "SESSION") throw reviewRequired();
-      // QA-5: an extension run fills the user's own saved answers (their confirmed application
-      // details and sign-up answers, all from the Answer Vault) without asking for their OK again.
-      // A proposal from any other source or family, or one the user rejected anywhere in this run,
-      // waits for the user's own OK and is left for them here. The row stays PENDING: nothing
-      // records a review the user didn't give.
+      // QA-5: an extension run fills what saved-answer-fill.ts allows (the user's own saved
+      // answers, an AI-written answer that passed the truth checks, the run's own approved
+      // documents) without asking for their OK on each. Anything else, or anything the user
+      // rejected anywhere in this run, waits for their own OK and is left for them here. The row
+      // stays PENDING: nothing records a review the user didn't give.
       if (
         row.status !== "PENDING" ||
         row.reviewedByUser ||
@@ -443,14 +443,9 @@ function eligibleCandidates(
         throw fillInternal();
       }
       if (NEVER_UNREVIEWED_CLASSIFICATIONS.has(String(answer.classification))) throw fillInternal();
-      if (
-        answer.sourceType !== "ANSWER_VAULT" ||
-        !SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification)) ||
-        rejectedInRun.has(answer.normalizedFieldKey)
-      ) {
-        return leftForUser;
-      }
-      unreviewedKeys.add(answer.normalizedFieldKey);
+      const kind = extensionUnreviewedFillKind(answer, run);
+      if (kind === null || rejectedInRun.has(answer.normalizedFieldKey)) return leftForUser;
+      unreviewed.set(answer.normalizedFieldKey, kind);
     }
     if (
       row.runId !== run.id ||
@@ -513,7 +508,11 @@ function eligibleCandidates(
       proposal
     };
   });
-  return { fields: projectVerifiedFillCandidates(candidates), unreviewedKeys };
+  return { fields: projectVerifiedFillCandidates(candidates), unreviewed };
+}
+
+function countUnreviewed(eligible: EligibleFill, kind: UnreviewedFillKind): number {
+  return eligible.fields.filter((field) => eligible.unreviewed.get(field.normalizedFieldKey) === kind).length;
 }
 
 // Every field the user rejected in any packet of this run: an extension Fill never fills a saved
@@ -847,7 +846,9 @@ export function createApplicationRunFillAttemptService(
               runId: run.id,
               fillAttemptId: attemptId,
               actorKind: parsed.actorKind,
-              unreviewedSavedAnswerCount: eligibleFields.filter((field) => eligible.unreviewedKeys.has(field.normalizedFieldKey)).length,
+              unreviewedSavedAnswerCount: countUnreviewed(eligible, "SAVED_ANSWER"),
+              unreviewedWrittenAnswerCount: countUnreviewed(eligible, "WRITTEN_ANSWER"),
+              unreviewedDocumentCount: countUnreviewed(eligible, "DOCUMENT"),
               previousStateVersion: run.stateVersion,
               nextStateVersion: run.stateVersion + 1,
               formInspectionVersion: run.currentFormInspectionVersion,

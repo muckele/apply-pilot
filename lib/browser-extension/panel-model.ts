@@ -1,4 +1,7 @@
-import { SAVED_ANSWER_FILL_CLASSIFICATIONS } from "@/lib/application-runs/saved-answer-fill";
+import {
+  SAVED_ANSWER_FILL_CLASSIFICATIONS,
+  WRITTEN_ANSWER_FILL_CLASSIFICATIONS
+} from "@/lib/application-runs/saved-answer-fill";
 import type { ArmedRun, PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
 import type { FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
 
@@ -84,12 +87,18 @@ function valueOf(answer: PublicPacketAnswer): string | null {
   return null;
 }
 
-// Before a Fill, the rows an extension Fill would type (QA-5): an answer the user approved, or a
-// pending one from their own saved answers. Documents and anything else are left for the user.
+// Before a Fill, the rows an extension Fill would type (QA-5, mirroring saved-answer-fill.ts): an
+// answer the user approved, a pending one from their own saved answers, or a pending AI-written
+// one (still marked for them to check). Documents aren't Fill-eligible yet, so they are left.
 function readyToFill(answer: PublicPacketAnswer): boolean {
-  if (!hasProposal(answer) || (answer.proposal as { kind?: unknown }).kind === "DOCUMENT_REFERENCE") return false;
+  const kind = (answer.proposal as { kind?: unknown } | null)?.kind;
+  if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
   if (answer.status === "APPROVED") return true;
-  return answer.status === "PENDING" && SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification));
+  if (answer.status !== "PENDING") return false;
+  const classification = String(answer.classification);
+  return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) ||
+    (WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" &&
+      (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA"));
 }
 
 function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldResult>> | null): PanelRow[] {

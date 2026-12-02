@@ -148,12 +148,14 @@ test("no answer ever waits for the user's OK in the panel, and only what will be
     row("c", { question: "Why this team?", classification: "EXPERIENCE", requiresReview: true, status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Because." } }),
     row("d", { question: "Phone", status: "APPROVED", proposal: { kind: "SCALAR", value: "+1 555 0100" } })
   ]));
+  assert.equal(model.rows.find((entry) => entry.question === "Why this team?")?.source, AI_WRITTEN_LABEL);
   assert.deepEqual(model.rows.map((entry) => [entry.question, entry.state]), [
     ["Name", "READY"],
     ["LinkedIn", "LEFT_FOR_YOU"],
     ["I certify that the information above is true", "LEFT_FOR_YOU"],
     ["Resume/CV", "LEFT_FOR_YOU"],
-    ["Why this team?", "LEFT_FOR_YOU"],
+    // An AI-written answer is typed too, and keeps its "check it" marker (QA-3, the owner's rule).
+    ["Why this team?", "READY"],
     ["Phone", "READY"]
   ]);
 });
