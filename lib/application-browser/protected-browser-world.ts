@@ -2300,7 +2300,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         event.isTrusted &&
         event.type === "change" &&
         event.target instanceof NativeHTMLInputElement &&
-        inputKind(event.target) === "file"
+        event.target.type === "file"
       ) applicantChoseFile = true;
       const owned = ownedWriterEventWindow;
       if (owned) {
