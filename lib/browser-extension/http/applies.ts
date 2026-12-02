@@ -61,7 +61,10 @@ export function createExtensionAppliesHandlers(dependencies: Dependencies) {
             formInspectionVersion: run.currentFormInspectionVersion,
             answerPacketVersion: run.currentAnswerPacketVersion,
             jobTitle: run.jobPosting.title,
-            company: run.jobPosting.company
+            company: run.jobPosting.company,
+            // The verified press. The extension's form read carries it back as the user's consent
+            // to draft the form's written questions (QA-3, http/form-inspection.ts).
+            applyTicket: body.ticket
           }
         }, { headers: NO_STORE });
       } catch (error) {

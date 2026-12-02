@@ -1,6 +1,7 @@
 "use client";
 
 import { recordApplicationOpened } from "@/components/apply-kit/apply-return-card";
+import { APPLY_SENDS_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
 
 /**
  * Step 5's Apply: opens the employer's form for this prepared run in a new tab, through the
@@ -27,6 +28,10 @@ export function ApplyButton({ href, jobId, onOpened }: { href: string; jobId: st
         The employer&apos;s form opens in a new tab. With the Apply Pilot extension it fills itself, and the
         extension&apos;s side panel shows every answer and where it came from. Check the form, then press the
         employer&apos;s Submit yourself. No extension? Your answers are under &ldquo;Apply on my own&rdquo; below.
+      </p>
+      <p className="job-card-copy">
+        With the extension, Apply also sends {APPLY_SENDS_TO_GEMINI} to Google Gemini to draft the written answers,
+        at no extra charge. The side panel marks each one &ldquo;Written by Apply Pilot — check it&rdquo;.
       </p>
     </div>
   );

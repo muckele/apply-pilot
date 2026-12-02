@@ -53,6 +53,9 @@ export type PublicApplicationRunAnswerPacketAnswer = {
   status: "PENDING" | "APPROVED" | "REJECTED";
   reviewedByUser: boolean;
   reviewedAt: string | null;
+  // "Written by Apply Pilot — check it": drafted from the user's own facts (QA-3, D039). The
+  // server always sets it; it is optional only so older readers of the packet type still fit.
+  writtenByApplyPilot?: boolean;
 };
 
 export type PublicApplicationRunAnswerPacket = {
@@ -208,7 +211,8 @@ export function toPublicApplicationRunAnswerPacket(
       valueRedacted: answer.valueRedacted,
       status: answer.status,
       reviewedByUser: answer.reviewedByUser,
-      reviewedAt: answer.reviewedAt?.toISOString() ?? null
+      reviewedAt: answer.reviewedAt?.toISOString() ?? null,
+      writtenByApplyPilot: answer.writtenByApplyPilot === true
     }))
   };
 }

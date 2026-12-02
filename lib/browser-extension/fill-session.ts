@@ -118,7 +118,7 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
       expectedAnswerPacketVersion: run.answerPacketVersion,
       observedUrl: read.url,
       inspectionReport: read.report
-    });
+    }, run.applyTicket);
     packet = published.current;
 
     const bindings = await api.writerBindings(run.id, { observedUrl: read.url, inspectionReport: read.report }) as ExtensionWriterBindingSet;

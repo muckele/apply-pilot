@@ -981,7 +981,7 @@ test("form-inspection publication authenticates and validates the path before ch
   let rateCalls = 0;
   let serviceCalls = 0;
   const handlers = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: async () => USER_ID,
+    requireActor: async () => ({ userId: USER_ID, kind: "SESSION" as const, tokenId: null }),
     checkRateLimit: async () => { rateCalls += 1; },
     publishFormInspectionAndAnswerPacket: async () => {
       serviceCalls += 1;
@@ -999,7 +999,7 @@ test("form-inspection publication authenticates and validates the path before ch
   assert.equal(serviceCalls, 0);
 
   const unauthenticated = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: async () => { throw new UnauthorizedError(); },
+    requireActor: async () => { throw new UnauthorizedError(); },
     checkRateLimit: async () => { rateCalls += 1; },
     publishFormInspectionAndAnswerPacket: async () => {
       serviceCalls += 1;
@@ -1019,9 +1019,9 @@ test("form-inspection publication authenticates and validates the path before ch
 test("form-inspection publication charges rate before media, body, and schema failures", async () => {
   const calls: string[] = [];
   const handlers = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: async () => {
+    requireActor: async () => {
       calls.push("auth");
-      return USER_ID;
+      return { userId: USER_ID, kind: "SESSION" as const, tokenId: null };
     },
     checkRateLimit: async (key, limit, windowMs) => {
       calls.push("rate");
@@ -1095,7 +1095,7 @@ test("form-inspection publication forwards exact server authority and returns na
     inspectionReport: report
   };
   const handlers = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: async () => USER_ID,
+    requireActor: async () => ({ userId: USER_ID, kind: "SESSION" as const, tokenId: null }),
     checkRateLimit: async () => undefined,
     publishFormInspectionAndAnswerPacket: async (input) => {
       assert.deepEqual(input, { userId: USER_ID, runId: RUN_ID, ...body });
@@ -1133,7 +1133,7 @@ test("form-inspection publication forwards exact server authority and returns na
 
 test("form-inspection publication preserves F3a target errors with no-store", async () => {
   const handlers = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: async () => USER_ID,
+    requireActor: async () => ({ userId: USER_ID, kind: "SESSION" as const, tokenId: null }),
     checkRateLimit: async () => undefined,
     publishFormInspectionAndAnswerPacket: async () => {
       throw new PublicApiError("The observed application target is invalid.", 422, {
@@ -1159,7 +1159,7 @@ test("form-inspection publication preserves F3a target errors with no-store", as
   });
 
   const otherFailure = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: async () => USER_ID,
+    requireActor: async () => ({ userId: USER_ID, kind: "SESSION" as const, tokenId: null }),
     checkRateLimit: async () => undefined,
     publishFormInspectionAndAnswerPacket: async () => {
       throw new PublicApiError("The publication is stale.", 409, { code: "RUN_VERSION_CONFLICT" });

@@ -7,6 +7,8 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import { chromium, type BrowserContext, type Page } from "playwright";
 
+import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
+import { buildWrittenAnswersRequest, type WrittenAnswersPayload } from "@/lib/ai/written-answers";
 import { PublicApiError } from "@/lib/api-errors";
 import { createApplicationRunAnswerPacketRouteHandlers } from "@/lib/application-runs/http/answer-packet";
 import { createCompleteApplicationRunByUserRouteHandlers } from "@/lib/application-runs/http/complete-by-user";
@@ -14,11 +16,16 @@ import { createApplicationRunFillAttemptRouteHandlers } from "@/lib/application-
 import { createFillAttemptDocumentRouteHandlers } from "@/lib/application-runs/http/fill-attempt-document";
 import { FILL_DOCUMENT_MEDIA_TYPE } from "@/lib/application-runs/fill-document-delivery";
 import { renderCanonicalApplicationDocumentV1 } from "@/lib/documents/export-renderer";
-import { createPublishApplicationRunFormInspectionRouteHandlers } from "@/lib/application-runs/http/form-inspection";
+import {
+  createApplyPressWrittenAnswersConsent,
+  createPublishApplicationRunFormInspectionRouteHandlers
+} from "@/lib/application-runs/http/form-inspection";
 import { createApplicationRunActorResolver } from "@/lib/application-runs/http/run-actor";
 import { FILL_ELIGIBLE_FIELD_TYPES } from "@/lib/application-runs/fill-attempt-domain";
 import { buildNormalizedApplicationFormInspection } from "@/lib/application-runs/form-inspection";
 import { parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
+import { draftedPacketAnswer, writtenAnswerDraftsFor, type WrittenAnswerDrafts } from "@/lib/application-runs/written-answer-packet";
+import { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-answers";
 import { APPLY_TICKET_TTL_MS, signApplyTicket } from "@/lib/browser-extension/apply-ticket";
 import { createApplyGoHandlers } from "@/lib/browser-extension/http/apply-go";
 import { createExtensionAppliesHandlers } from "@/lib/browser-extension/http/applies";
@@ -88,6 +95,10 @@ export type StubRun = {
   documentOverride: ((delivery: Record<string, unknown>) => unknown) | null;
   onDocumentRequested: (() => Promise<void> | void) | null;
   attempt: { id: string; fileKeys: Set<string>; sent: Set<string> } | null;
+  // QA-3: whether each publish carried the Apply press's consent, what went to "Gemini", and the drafts.
+  writtenAnswersConsented?: boolean[];
+  geminiPayloads?: WrittenAnswersPayload[];
+  drafts?: WrittenAnswerDrafts | null;
 };
 
 // The synthetic approved résumé (QA-2c), rendered by the real canonical renderer.
@@ -95,6 +106,14 @@ export const SYNTHETIC_RESUME = {
   id: "clw0000000000000000000031",
   text: "Sam Synthetic\nsam.synthetic@example.com\n\nEXPERIENCE\nEngineer, Synthetic Co\n- Built careful synthetic tools"
 } as const;
+
+// QA-3 written answers: the applicant's synthetic evidence, and a scripted stand-in for Gemini.
+// The real request builder and truth checks (lib/ai/written-answers.ts) and the real packet
+// conversion (written-answer-packet.ts) run on its reply; nothing leaves this computer.
+export type HarnessWrittenAnswers = Readonly<{
+  evidence: ApplicationDocumentPayload;
+  respond: (payload: WrittenAnswersPayload) => unknown;
+}>;
 
 export type ApiRecord = { method: string; path: string; status: number; authorization: "bearer" | "cookie" | "none"; origin: string | null };
 
@@ -106,6 +125,30 @@ function packetFor(run: StubRun) {
   const normalized = run.normalized!;
   const fields = normalized.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
   const answers = fields.map((field) => {
+    const drafted = draftedPacketAnswer(field, run.drafts ?? null);
+    if (drafted) {
+      return {
+        id: `ans${field.normalizedFieldKey.slice(0, 22)}`,
+        normalizedFieldKey: field.normalizedFieldKey,
+        originalQuestion: field.question ?? "",
+        normalizedQuestion: field.normalizedQuestion,
+        semanticFieldKey: field.semanticFieldKey,
+        fieldType: field.fieldType,
+        classification: field.classification,
+        disposition: "PROPOSABLE",
+        dispositionReason: null,
+        choices: [],
+        proposal: drafted.proposal,
+        required: field.required,
+        requiresReview: true,
+        sensitive: false,
+        valueRedacted: false,
+        status: "PENDING" as const,
+        reviewedByUser: false,
+        reviewedAt: null,
+        writtenByApplyPilot: true
+      };
+    }
     const saved = field.question ? SYNTHETIC_ANSWERS[field.question] : undefined;
     const writable = (FILL_ELIGIBLE_FIELD_TYPES as readonly string[]).includes(field.fieldType);
     const singleChoice = field.fieldType === "SELECT_ONE" || field.fieldType === "RADIO_GROUP";
@@ -175,7 +218,7 @@ function packetFor(run: StubRun) {
 
 export type Harness = Awaited<ReturnType<typeof startExtensionHarness>>;
 
-export async function startExtensionHarness(options: { headless?: boolean } = {}) {
+export async function startExtensionHarness(options: { headless?: boolean; writtenAnswers?: HarnessWrittenAnswers } = {}) {
   const tokens: StoredToken[] = [];
   const records: ApiRecord[] = [];
   const now = () => new Date();
@@ -292,10 +335,12 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
 
   const noRateLimit = async () => {};
   const publish = createPublishApplicationRunFormInspectionRouteHandlers({
-    requireUserId: runUserId,
+    requireActor: runActor,
     checkRateLimit: noRateLimit,
+    writtenAnswersConsent: createApplyPressWrittenAnswersConsent({ secret: () => SECRET, now }),
     publishFormInspectionAndAnswerPacket: (async (input: {
       userId: string; runId: string; expectedStateVersion: number; observedUrl: string; inspectionReport: unknown;
+      writtenAnswers?: unknown;
     }) => {
       const run = ownedRun(input.userId, input.runId);
       if (input.expectedStateVersion !== run.stateVersion) throw new PublicApiError("stale", 409, { code: "RUN_STALE" });
@@ -304,11 +349,27 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
         authoritativeApplyHost: parseExecutionTargetUrl(run.applyUrl)!.host,
         report: input.inspectionReport
       });
+      (run.writtenAnswersConsented ??= []).push(Boolean(input.writtenAnswers));
+      run.drafts = null;
+      if (input.writtenAnswers && options.writtenAnswers) {
+        const snapshot = run.normalized.snapshot;
+        const request = buildWrittenAnswersRequest(options.writtenAnswers.evidence, writtenQuestionsFromSnapshot(snapshot));
+        (run.geminiPayloads ??= []).push(request.payload);
+        const reply = request.payload.questions.length ? options.writtenAnswers.respond(request.payload) : null;
+        run.drafts = writtenAnswerDraftsFor(
+          snapshot,
+          { sourceId: "clz8w7m9a0099qwer1234tyui", sourceRevision: "2026-12-01T09:00:00.000Z" },
+          request.finalize(reply as never)
+        );
+      }
       run.inspectionVersion += 1;
       run.packetVersion += 1;
       run.stateVersion += 1;
       const packet = packetFor(run);
-      return { replayed: false, runId: run.id, state: run.state, stateVersion: run.stateVersion, inspectionVersion: run.inspectionVersion, packetVersion: run.packetVersion, packetHash: packet.packetHash, packet };
+      const writtenAnswers = input.writtenAnswers
+        ? { draftedCount: packet.answers.filter((answer) => "writtenByApplyPilot" in answer).length, unavailableCode: null }
+        : null;
+      return { replayed: false, runId: run.id, state: run.state, stateVersion: run.stateVersion, inspectionVersion: run.inspectionVersion, packetVersion: run.packetVersion, packetHash: packet.packetHash, packet, writtenAnswers };
     }) as never
   });
 

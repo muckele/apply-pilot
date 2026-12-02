@@ -111,7 +111,7 @@ const routeCases: RouteCase[] = [
     name: "POST form-inspection",
     okStatus: 201,
     call: (token, seen) => createPublishApplicationRunFormInspectionRouteHandlers({
-      requireUserId: tokenUserId,
+      requireActor: tokenActor,
       checkRateLimit: noRateLimit,
       publishFormInspectionAndAnswerPacket: (async (input: { userId: string; runId: string }) => {
         await ownerScoped(seen, null)(input);

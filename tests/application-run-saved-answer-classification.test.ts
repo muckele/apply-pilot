@@ -267,7 +267,10 @@ test("the classifier, packet builder and saved-answer matching never import AI c
   for (const path of [
     "lib/application-runs/question-classification.ts",
     "lib/application-runs/answer-packet-service.ts",
-    "lib/application-runs/saved-answer-jurisdiction.ts"
+    "lib/application-runs/saved-answer-jurisdiction.ts",
+    // QA-3's drafts reach the packet as data through these two, with no AI code (D039).
+    "lib/application-runs/written-answer-packet.ts",
+    "lib/application-runs/written-question-screen.ts"
   ]) {
     const source = readFileSync(path, "utf8");
     const imports = [...source.matchAll(/from\s+["']([^"']+)["']/g)].map((match) => match[1]);

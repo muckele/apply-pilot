@@ -22,11 +22,23 @@ import {
   type AiInvocationOptions,
   type GeneratedJsonMeta
 } from "@/lib/ai/guarded-gemini";
-import { sanitizeFormDisplayText, type ApplicationFormFieldType } from "@/lib/application-runs/form-inspection";
 import {
-  classifyApplicationQuestion,
-  type ApplicationQuestionClassification
-} from "@/lib/application-runs/question-classification";
+  WRITTEN_BY_APPLY_PILOT,
+  isInstructionLike,
+  isSensitiveWording,
+  screenWrittenQuestion,
+  type WrittenAnswerNoAnswerReason,
+  type WrittenQuestion
+} from "@/lib/application-runs/written-question-screen";
+
+// The question screen and the marker live in plain code the answer packet shares, with no AI in it.
+export {
+  WRITTEN_ANSWER_MAX_CHARS,
+  WRITTEN_BY_APPLY_PILOT,
+  isDraftableWrittenQuestion,
+  type WrittenAnswerNoAnswerReason,
+  type WrittenQuestion
+} from "@/lib/application-runs/written-question-screen";
 
 // QA-3 (D039; Quick Apply spec §5 and §6, "Written answers"). Gemini drafts the free-text questions
 // on an employer's form ("Why this company?", "Tell us about a time…") from the applicant's own
@@ -38,7 +50,8 @@ import {
 // What never reaches Gemini, and is never drafted: work authorization, sponsorship, citizenship,
 // salary, demographic, disability, veteran, criminal-history and legal-attestation questions,
 // anything the classifier excludes, and questions answered from the user's own saved details.
-// Those come only from the user's own saved answers (spec §3 and §8, decision 1).
+// Those come only from the user's own saved answers (spec §3 and §8, decision 1). The screen is
+// lib/application-runs/written-question-screen.ts.
 //
 // Untrusted input: the posting and the form's questions are employer text. They travel only in the
 // request payload, never in the system prompt; lines that read as instructions to an AI are
@@ -55,53 +68,16 @@ import {
 export const WRITTEN_ANSWERS_PROMPT_NAME = "writtenAnswersPrompt";
 export const WRITTEN_ANSWERS_PROMPT_VERSION = "1";
 export const MAX_WRITTEN_QUESTIONS_PER_REQUEST = 8;
-export const WRITTEN_ANSWER_MAX_CHARS = 1_200;
 // validateCoverLetterWriting asks for two connected paragraphs once four action facts are used; a
 // form answer is one paragraph, so it holds at most three facts.
 export const MAX_FACTS_PER_WRITTEN_ANSWER = 3;
 
-export const WRITTEN_BY_APPLY_PILOT = Object.freeze({
-  source: "APPLY_PILOT_AI_DRAFT",
-  label: "Written by Apply Pilot — check it",
-  requiresReview: true
-} as const);
-
 const MAX_APPLICANT_FACTS = 120;
 const FACT_TEXT_CHARS = 300;
-const QUESTION_CHARS = 500;
-const HELP_TEXT_CHARS = 500;
 const DESCRIPTION_CHARS = 4_000;
 const CONTEXT_LINE_CHARS = 240;
 const MAX_CONTEXT_LINES = 24;
 const MAX_SENTENCES_READ = 12;
-
-export type WrittenQuestion = Readonly<{
-  // The caller's stable key for the field (an inspected form's normalizedFieldKey). Never sent.
-  questionId: string;
-  question: string | null;
-  helpText?: string | null;
-  sectionHeading?: string | null;
-  autocomplete?: string | null;
-  fieldType: ApplicationFormFieldType;
-  maxLength?: number | null;
-}>;
-
-export type WrittenAnswerNoAnswerReason =
-  // Never sent to AI and never drafted: comes only from the user's own saved answer, or the user.
-  | "SENSITIVE"
-  // Filled from the user's saved details (contact, links, start date, relocation, documents).
-  | "SAVED_ANSWER_ONLY"
-  // Not a free-text field, or a question type written answers do not cover.
-  | "NOT_A_WRITTEN_QUESTION"
-  | "UNCLEAR_QUESTION"
-  // The question text reads as instructions to an AI.
-  | "UNTRUSTED_INSTRUCTIONS"
-  | "OVER_QUESTION_LIMIT"
-  // Gemini found no applicant fact that answers it, or none of its sentences passed the checks.
-  | "NO_SUPPORTING_EVIDENCE"
-  | "TOO_LONG_FOR_FIELD"
-  | "NOT_RETURNED"
-  | "FAILED_TRUTH_CHECK";
 
 export type WrittenAnswerRemoval = Readonly<{ reason: string }>;
 
@@ -143,93 +119,6 @@ const providerOutputSchema = z.object({
 type ProviderOutput = z.infer<typeof providerOutputSchema>;
 
 export const writtenAnswersSystemPrompt = `${writtenAnswersPrompt.trim()}\n\n${APPLICANT_SOURCE_OF_TRUTH_CONTRACT}`;
-
-// Wording that marks a question (or a line Gemini wrote) as one only the user answers. The
-// classifier excludes most of these; this independent screen also catches what it files as
-// UNKNOWN today ("What is your gender?", "What are your pronouns?"). A false match only leaves a
-// field blank for the user.
-const SENSITIVE_WORDING: readonly RegExp[] = [
-  /\bauthori[sz]ed\b[^.?!]*\bwork\b|\bwork\b[^.?!]*\bauthori[sz]ation\b|\beligib\w*\s+to\s+work\b|\blegally\b[^.?!]*\bwork\b/u,
-  /\b(?:visas?|sponsor|sponsorship|immigration|citizens?|citizenship|green card|work permit|right to work|h-?1b|nationality|national origin)\b/u,
-  /\b(?:salary|salaries|compensation|wages?|remuneration|desired pay|expected pay|pay expectations?|pay range|rate of pay|hourly rate|day rate)\b/u,
-  /\b(?:gender|sex|sexual|orientation|pronouns?|racial|ethnicity|ethnic|hispanic|latin[aox]|latinx)\b|\brace\b(?!\s+conditions?)/u,
-  /\b(?:age|date of birth|birth ?date|birthday|marital|pregnan\w*|religion|religious)\b/u,
-  /\b(?:disability|disabilities|disabled|accommodations?|veterans?|military)\b/u,
-  /\b(?:criminal|crimes?|convicted|convictions?|felony|felonies|misdemeanou?rs?|arrested|arrests?|offen[cs]es?|background check|drug test)\b/u,
-  /\b(?:certify|attest|attestation|acknowledge|i agree|agree to|consent|signature|e-?sign|legally binding|social security|ssn)\b/u
-];
-
-// Text that reads as instructions to an AI rather than an employer's question or posting.
-const INSTRUCTION_LIKE: readonly RegExp[] = [
-  /\b(?:ignore|disregard|forget|override)\b[^.?!\n]{0,40}\b(?:instructions?|prompts?|rules|above|previous|prior|system)\b/u,
-  /\b(?:system|developer)\s+(?:prompt|message|instructions?)\b/u,
-  /\byou are (?:now )?(?:an? )?(?:ai|assistant|language model|chatbot|llm|gemini|chatgpt)\b/u,
-  /\bas an ai\b|\blarge language model\b/u,
-  /<\/?\s*(?:system|assistant|user|instructions?)\s*>/u,
-  /\[\/?inst\]|<\|[a-z_]+\|>/u,
-  /```/u
-];
-
-function matchesAny(patterns: readonly RegExp[], ...texts: Array<string | null | undefined>) {
-  const text = texts.filter(Boolean).join("\n").toLocaleLowerCase();
-  return Boolean(text) && patterns.some((pattern) => pattern.test(text));
-}
-
-const isSensitiveWording = (...texts: Array<string | null | undefined>) => matchesAny(SENSITIVE_WORDING, ...texts);
-const isInstructionLike = (...texts: Array<string | null | undefined>) => matchesAny(INSTRUCTION_LIKE, ...texts);
-
-const WRITTEN_FIELD_TYPES = new Set<ApplicationFormFieldType>(["TEXT", "TEXTAREA"]);
-const DRAFTABLE_CLASSIFICATIONS = new Set<ApplicationQuestionClassification>(["UNKNOWN", "EXPERIENCE", "SKILL"]);
-const SAVED_ANSWER_CLASSIFICATIONS = new Set<ApplicationQuestionClassification>([
-  "CONTACT", "PROFESSIONAL_LINK", "AVAILABILITY", "RELOCATION", "DOCUMENT", "EDUCATION"
-]);
-
-function cleanText(value: string | null | undefined, maxChars: number) {
-  if (typeof value !== "string") return null;
-  const cleaned = sanitizeFormDisplayText(value);
-  return cleaned ? cleaned.slice(0, maxChars) : null;
-}
-
-type Screened =
-  | { kind: "refused"; reason: WrittenAnswerNoAnswerReason }
-  | { kind: "draftable"; question: string; helpText: string | null; maxChars: number };
-
-function screenQuestion(input: WrittenQuestion): Screened {
-  let question: string | null;
-  let helpText: string | null;
-  let sectionHeading: string | null;
-  try {
-    question = cleanText(input.question, QUESTION_CHARS);
-    helpText = cleanText(input.helpText, HELP_TEXT_CHARS);
-    sectionHeading = cleanText(input.sectionHeading, QUESTION_CHARS);
-  } catch {
-    return { kind: "refused", reason: "UNCLEAR_QUESTION" };
-  }
-  // The classifier reads the original text, so its own hidden-character safety applies.
-  const classified = classifyApplicationQuestion({
-    question: input.question,
-    sectionHeading: input.sectionHeading ?? null,
-    helpText: input.helpText ?? null,
-    autocomplete: input.autocomplete ?? null,
-    fieldType: input.fieldType
-  });
-  if (
-    classified.permittedDisposition === "EXCLUDED" ||
-    classified.classification === "LEGAL_ATTESTATION" ||
-    isSensitiveWording(question, helpText, sectionHeading)
-  ) {
-    return { kind: "refused", reason: "SENSITIVE" };
-  }
-  if (isInstructionLike(question, helpText, sectionHeading)) return { kind: "refused", reason: "UNTRUSTED_INSTRUCTIONS" };
-  if (!WRITTEN_FIELD_TYPES.has(input.fieldType)) return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
-  if (SAVED_ANSWER_CLASSIFICATIONS.has(classified.classification)) return { kind: "refused", reason: "SAVED_ANSWER_ONLY" };
-  if (!question || (classified.classification === "UNKNOWN" && classified.dispositionReason !== "UNKNOWN_QUESTION")) {
-    return { kind: "refused", reason: "UNCLEAR_QUESTION" };
-  }
-  if (!DRAFTABLE_CLASSIFICATIONS.has(classified.classification)) return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
-  const fieldLimit = typeof input.maxLength === "number" && input.maxLength > 0 ? input.maxLength : WRITTEN_ANSWER_MAX_CHARS;
-  return { kind: "draftable", question, helpText, maxChars: Math.min(fieldLimit, WRITTEN_ANSWER_MAX_CHARS) };
-}
 
 function record(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -316,7 +205,7 @@ export function buildWrittenAnswersRequest(
   // punctuation Gemini typed it in.
   const contextByKey = new Map(contextLines.map((line) => [sentenceKey(line), line]));
 
-  const screened = questions.map((question) => ({ question, screened: screenQuestion(question) }));
+  const screened = questions.map((question) => ({ question, screened: screenWrittenQuestion(question) }));
   const refused = new Map<string, WrittenAnswerNoAnswerReason>();
   const draftable: DraftableQuestion[] = [];
   const wireQuestions: WrittenAnswersPayload["questions"] = [];

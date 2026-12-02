@@ -54,26 +54,27 @@
       await input.tokenStore.set(body2.token, body2.expiresAt);
       return body2.token;
     }
-    async function send(token, method, path, body2) {
+    async function send(token, method, path, body2, extraHeaders = {}) {
       return input.fetch(`${origin}${path}`, {
         method,
         credentials: "omit",
         cache: "no-store",
         redirect: "error",
         headers: {
+          ...extraHeaders,
           authorization: `Bearer ${token}`,
           ...body2 === void 0 ? {} : { "content-type": "application/json" }
         },
         ...body2 === void 0 ? {} : { body: JSON.stringify(body2) }
       });
     }
-    async function request(method, path, body2) {
+    async function request(method, path, body2, extraHeaders) {
       let token = await input.tokenStore.get() ?? await mintToken();
-      let response = await send(token, method, path, body2);
+      let response = await send(token, method, path, body2, extraHeaders);
       if (response.status === 401) {
         await input.tokenStore.clear();
         token = await mintToken();
-        response = await send(token, method, path, body2);
+        response = await send(token, method, path, body2, extraHeaders);
       }
       if (!response.ok) throw await errorFrom(response);
       return await response.json();
@@ -90,10 +91,12 @@
       captureJob: (job) => request("POST", "/api/browser-capture", job),
       applies: (runId, ticket) => request("POST", "/api/browser-extension/applies", { runId, ticket }),
       getRun: (runId) => request("GET", run(runId)),
-      publishInspection: (runId, body2) => request(
+      publishInspection: (runId, body2, applyTicket) => request(
         "POST",
         `${run(runId)}/form-inspection`,
-        body2
+        body2,
+        // The press's ticket is the consent to draft the form's written answers with Gemini (QA-3).
+        applyTicket ? { "x-apply-ticket": applyTicket } : void 0
       ),
       writerBindings: (runId, body2) => request(
         "POST",
@@ -593,7 +596,7 @@
         expectedAnswerPacketVersion: run.answerPacketVersion,
         observedUrl: read.url,
         inspectionReport: read.report
-      });
+      }, run.applyTicket);
       packet = published.current;
       const bindings = await api2.writerBindings(run.id, { observedUrl: read.url, inspectionReport: read.report });
       if (await tab.seal(bindings.bindings) !== "SEALED") return { phase: "FAILED", code: "FORM_CORRELATION_INVALID", packet };

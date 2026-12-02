@@ -107,7 +107,8 @@ function appliesRequest(body: unknown) {
 }
 
 test("applies returns the run's exact target for the token's own run", async () => {
-  const response = await applies("user-b", "user-b").POST(appliesRequest({ runId: RUN, ticket: ticket() }));
+  const pressed = ticket();
+  const response = await applies("user-b", "user-b").POST(appliesRequest({ runId: RUN, ticket: pressed }));
   assert.equal(response.status, 200);
   assert.equal(response.headers.get("cache-control"), "no-store");
   const body = await response.json() as { run: Record<string, unknown> };
@@ -120,7 +121,9 @@ test("applies returns the run's exact target for the token's own run", async () 
     formInspectionVersion: 0,
     answerPacketVersion: 0,
     jobTitle: "Synthetic Role",
-    company: "Synthetic Co"
+    company: "Synthetic Co",
+    // The verified press, which the extension's form read carries as consent to draft (QA-3).
+    applyTicket: pressed
   });
 });
 

@@ -180,3 +180,29 @@ test("Fill says it attaches documents, and fetches each one with the bearer toke
   }
   assert.equal(sent.length, 2);
 });
+
+test("the form read carries the Apply press's ticket, which is the consent to draft written answers", async () => {
+  const calls: Call[] = [];
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore(),
+    fetch: async (url, init) => {
+      calls.push({ url, init });
+      if (url.endsWith("/api/browser-extension/session")) return json(201, { token: "jmc_one", expiresAt: "2026-12-01T20:00:00.000Z" });
+      return json(201, { run: { id: "r", state: "REVIEW_REQUIRED", stateVersion: 5 }, current: null });
+    }
+  });
+  const body = {
+    expectedStateVersion: 4,
+    expectedFormInspectionVersion: 0,
+    expectedAnswerPacketVersion: 0,
+    observedUrl: "https://jobs.ashbyhq.com/synthetic-co/1/application",
+    inspectionReport: {}
+  };
+  await client.publishInspection("clz8w7m9a0002qwer1234tyui", body, "1767225600.ticket");
+  await client.publishInspection("clz8w7m9a0002qwer1234tyui", body);
+  const publishes = calls.filter((call) => call.url.endsWith("/form-inspection"));
+  assert.equal((publishes[0].init.headers as Record<string, string>)["x-apply-ticket"], "1767225600.ticket");
+  assert.equal("x-apply-ticket" in (publishes[1].init.headers as Record<string, string>), false);
+  assert.equal(JSON.parse(String(publishes[0].init.body)).applyTicket, undefined);
+});
