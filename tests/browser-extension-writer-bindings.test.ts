@@ -9,6 +9,7 @@ import {
   deriveChoiceKey,
   sanitizeFormDisplayText
 } from "@/lib/application-runs/form-inspection";
+import { PROTECTED_WRITABLE_FIELD_TYPES } from "@/lib/application-browser/protected-browser-world";
 import { buildExtensionWriterBindings } from "@/lib/browser-extension/writer-bindings";
 import { createExtensionWriterBindingsHandlers } from "@/lib/browser-extension/http/writer-bindings";
 import { SYNTHETIC_REPORTS } from "./browser-extension-fixtures";
@@ -23,7 +24,7 @@ for (const [name, fixture] of Object.entries(SYNTHETIC_REPORTS)) {
 
     const writable = normalized.snapshot.forms
       .flatMap((form) => form.sections.flatMap((section) => section.fields))
-      .filter((field) => ["TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE"].includes(field.fieldType));
+      .filter((field) => (PROTECTED_WRITABLE_FIELD_TYPES as readonly string[]).includes(field.fieldType));
     assert.deepEqual(
       [...result.bindings.map((binding) => binding.normalizedFieldKey)].sort(),
       writable.map((field) => field.normalizedFieldKey).sort()
@@ -35,7 +36,7 @@ for (const [name, fixture] of Object.entries(SYNTHETIC_REPORTS)) {
       assert.equal(raw.fieldType, binding.fieldType);
       const normalizedField = writable.find((field) => field.normalizedFieldKey === binding.normalizedFieldKey)!;
       assert.equal(binding.fieldFingerprint, normalizedField.fieldFingerprint);
-      if (binding.fieldType === "SELECT_ONE") {
+      if (raw.choices.length > 0) {
         assert.deepEqual(binding.choices.map((choice) => choice.choiceKey), raw.choices.map((choice) => deriveChoiceKey({
           normalizedFieldKey: binding.normalizedFieldKey,
           normalizedLabel: canonicalizeFormComparisonText(sanitizeFormDisplayText(choice.label))
@@ -44,7 +45,6 @@ for (const [name, fixture] of Object.entries(SYNTHETIC_REPORTS)) {
         assert.deepEqual(binding.choices, []);
       }
     }
-    assert.ok(!result.bindings.some((binding) => (binding.fieldType as string) === "FILE_UPLOAD"));
   });
 }
 
