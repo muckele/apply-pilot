@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Apply Pilot Capture</title>
+    <title>Apply Pilot</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
@@ -19,13 +19,12 @@
       </div>
       <div>
         <h1>Apply Pilot</h1>
-        <p>Review before saving</p>
+        <p>Save jobs. Apply fills the forms you open from Apply Pilot; you press Submit.</p>
       </div>
     </header>
 
     <nav aria-label="Capture views">
       <button id="job-tab" class="tab active" type="button">Save job</button>
-      <button id="answers-tab" class="tab" type="button">Answers</button>
       <button id="settings-tab" class="tab" type="button">Setup</button>
     </nav>
 
@@ -50,19 +49,21 @@
           <label class="check"><input id="run-match" type="checkbox" /> Run AI match after saving</label>
           <button id="save" class="primary full" type="submit">Save reviewed job</button>
         </form>
-        <button id="open-job" class="secondary full hidden" type="button">Open saved job in CRM</button>
-      </section>
-
-      <section id="answers-panel" class="panel">
-        <button id="load-answers" class="secondary full" type="button">Load answer vault</button>
-        <div id="answers-list" class="answer-list"></div>
+        <button id="open-job" class="secondary full hidden" type="button">Open the saved job in Apply Pilot</button>
       </section>
 
       <section id="settings-panel" class="panel">
-        <label>Apply Pilot URL<input id="app-url" type="url" placeholder="https://your-app.vercel.app" /></label>
-        <label>Browser token<input id="browser-token" type="password" placeholder="jmc_..." autocomplete="off" /></label>
-        <p class="hint">The URL is saved locally. The token stays in memory only and must be entered again after Chrome restarts.</p>
-        <button id="save-settings" class="primary full" type="button">Connect this browser session</button>
+        <p id="connection" class="hint">Checking the connection…</p>
+        <p class="hint">Sign in to Apply Pilot in this Chrome window, then press Connect. There is no code to copy: the extension signs itself in from your Apply Pilot session, for 8 hours at a time.</p>
+        <button id="connect" class="primary full" type="button">Connect</button>
+        <button id="open-app" class="secondary full hidden" type="button">Open Apply Pilot to sign in</button>
+        <details class="advanced">
+          <summary>Apply Pilot address</summary>
+          <label>Address<input id="app-url" type="url" placeholder="https://apply-pilot-sepia.vercel.app" /></label>
+          <p class="hint">Apply Pilot itself, or Apply Pilot running on this computer (http://localhost:3000).</p>
+          <button id="save-origin" class="secondary full" type="button">Use this address</button>
+        </details>
+        <button id="sign-out" class="secondary full" type="button">Sign this browser out</button>
       </section>
 
       <p id="status" role="status" aria-live="polite"></p>

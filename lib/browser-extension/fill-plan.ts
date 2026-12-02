@@ -1,0 +1,273 @@
+import { FILL_ELIGIBLE_FIELD_TYPES, type FillEligibleFieldType } from "@/lib/application-runs/fill-attempt-domain";
+
+// Pure: bundled into the extension's service worker. Turns the server's Fill acquisition into
+// the exact writes the protected world will be asked for, and the world's answers into the
+// finalize body the server expects. It mirrors fill-orchestration.ts (the companion's path):
+// same eligible types, same per-field checks, same result mapping, same stop-at-first-failure.
+// The proposal rules mirror fill-writer-proposal.ts, which can't be bundled (node:crypto);
+// tests/browser-extension-fill-plan.test.ts keeps the two in step.
+
+export const EXTENSION_WRITABLE_FIELD_TYPES = FILL_ELIGIBLE_FIELD_TYPES;
+export type ExtensionWritableFieldType = FillEligibleFieldType;
+
+export type StoppedEarlyCode =
+  | "FILL_POLICY_DENIED"
+  | "FILL_STALE"
+  | "FILL_TARGET_TRUST_LOST"
+  | "FILL_UNEXPECTED_MUTATION"
+  | "FILL_WRITE_FAILED"
+  | "FILL_INTERNAL";
+
+export type ExtensionWriterBinding = Readonly<{
+  normalizedFieldKey: string;
+  fieldFingerprint: string;
+  fieldType: ExtensionWritableFieldType;
+  sourceOrdinal: Readonly<{ form: number; section: number; field: number }>;
+  choices: readonly Readonly<{
+    choiceKey: string;
+    sourceOrdinal: Readonly<{ form: number; section: number; field: number; choice: number }>;
+  }>[];
+}>;
+
+export type ExtensionWriterBindingSet = Readonly<{
+  formFingerprint: string;
+  bindings: readonly ExtensionWriterBinding[];
+}>;
+
+export type FillProposal =
+  | Readonly<{ kind: "SCALAR"; value: string }>
+  | Readonly<{ kind: "OPTIONS"; optionKeys: readonly string[] }>
+  | Readonly<{ kind: "BOOLEAN"; value: true }>;
+
+export type FillAcquisition = Readonly<{
+  attemptId: string;
+  runStateVersion: number;
+  formInspectionVersion: number;
+  answerPacketVersion: number;
+  formFingerprint: string;
+  eligibleFields: readonly Readonly<{
+    stepKey: string;
+    normalizedFieldKey: string;
+    fieldFingerprint: string;
+    fieldType: ExtensionWritableFieldType;
+    proposal: FillProposal;
+  }>[];
+}>;
+
+// Exactly what writeCandidateField takes as `request`.
+export type WorldWriteRequest = Readonly<{
+  normalizedFieldKey: string;
+  fieldFingerprint: string;
+  fieldType: ExtensionWritableFieldType;
+  proposal: FillProposal;
+}>;
+
+export type FinalizeStep = Readonly<{
+  stepKey: string;
+  result: "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" | "NOT_ATTEMPTED";
+  errorCode: StoppedEarlyCode | null;
+}>;
+
+export type FinalizeBody = Readonly<{
+  action: "FINALIZE";
+  fillAttemptId: string;
+  expectedStateVersion: number;
+  outcome: "COMPLETED" | "STOPPED_EARLY";
+  errorCode: StoppedEarlyCode | null;
+  steps: readonly FinalizeStep[];
+}>;
+
+export class FillPlanError extends Error {
+  readonly code = "FILL_INTERNAL" as const;
+
+  constructor(reason: string) {
+    super(`Fill plan refused: ${reason}`);
+    this.name = "FillPlanError";
+  }
+}
+
+const SHA256 = /^[a-f0-9]{64}$/;
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+// answer-packet-domain.ts's scalar limits. The server already applied these, and its Unicode
+// checks, when the answer was approved; this is the extension's second line.
+const MAX_SCALAR_CODE_POINTS = 2_048;
+const MAX_SCALAR_UTF8_BYTES = 8 * 1_024;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function writableType(value: unknown): value is ExtensionWritableFieldType {
+  return typeof value === "string" && (EXTENSION_WRITABLE_FIELD_TYPES as readonly string[]).includes(value);
+}
+
+const MAX_CHECKBOX_OPTIONS = 20;
+
+function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
+}
+
+// One option for SELECT_ONE and RADIO_GROUP; 1-20 options for CHECKBOX_GROUP (sorted and
+// de-duplicated first, as the companion's parser does); a tick (never an untick) for
+// CHECKBOX_BOOLEAN; one non-blank value within the packet's size limits otherwise. Every option
+// must be one of this field's own bound choices.
+export function parseFillProposal(value: unknown, fieldType: ExtensionWritableFieldType, binding: Pick<ExtensionWriterBinding, "choices">): FillProposal {
+  if (!isRecord(value)) throw new FillPlanError("proposal");
+  if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
+    const raw = value.optionKeys;
+    if (
+      value.kind !== "OPTIONS" ||
+      !exactKeys(value, ["kind", "optionKeys"]) ||
+      !Array.isArray(raw) ||
+      !raw.every((key) => typeof key === "string" && SHA256.test(key))
+    ) throw new FillPlanError("option");
+    const optionKeys = [...new Set(raw as string[])].sort();
+    if (
+      optionKeys.length < 1 ||
+      optionKeys.length > (fieldType === "CHECKBOX_GROUP" ? MAX_CHECKBOX_OPTIONS : 1) ||
+      !optionKeys.every((key) => binding.choices.some((choice) => choice.choiceKey === key))
+    ) throw new FillPlanError("option");
+    return Object.freeze({ kind: "OPTIONS", optionKeys: Object.freeze(optionKeys) });
+  }
+  if (fieldType === "CHECKBOX_BOOLEAN") {
+    if (value.kind !== "BOOLEAN" || !exactKeys(value, ["kind", "value"]) || value.value !== true) {
+      throw new FillPlanError("boolean");
+    }
+    return Object.freeze({ kind: "BOOLEAN", value: true });
+  }
+  if (
+    value.kind !== "SCALAR" ||
+    !exactKeys(value, ["kind", "value"]) ||
+    typeof value.value !== "string" ||
+    value.value.trim().length === 0 ||
+    [...value.value].length > MAX_SCALAR_CODE_POINTS ||
+    new TextEncoder().encode(value.value).length > MAX_SCALAR_UTF8_BYTES
+  ) throw new FillPlanError("scalar");
+  return Object.freeze({ kind: "SCALAR", value: value.value });
+}
+
+export function planFillWrites(
+  value: unknown,
+  bindingSet: ExtensionWriterBindingSet
+): Readonly<{ acquisition: FillAcquisition; writes: readonly WorldWriteRequest[] }> {
+  if (
+    !isRecord(value) ||
+    typeof value.attemptId !== "string" ||
+    !UUID.test(value.attemptId) ||
+    !isVersion(value.runStateVersion) ||
+    !isVersion(value.formInspectionVersion) ||
+    !isVersion(value.answerPacketVersion) ||
+    typeof value.formFingerprint !== "string" ||
+    !Array.isArray(value.eligibleFields) ||
+    value.eligibleFields.length === 0
+  ) throw new FillPlanError("acquisition");
+  if (value.formFingerprint !== bindingSet.formFingerprint) throw new FillPlanError("form fingerprint");
+
+  const byKey = new Map(bindingSet.bindings.map((binding) => [binding.normalizedFieldKey, binding]));
+  const seen = new Set<string>();
+  const fields: FillAcquisition["eligibleFields"][number][] = [];
+  const writes: WorldWriteRequest[] = [];
+  for (const raw of value.eligibleFields as unknown[]) {
+    if (!isRecord(raw) || typeof raw.normalizedFieldKey !== "string" || !SHA256.test(raw.normalizedFieldKey)) {
+      throw new FillPlanError("field");
+    }
+    const key = raw.normalizedFieldKey;
+    const binding = byKey.get(key);
+    if (
+      !binding ||
+      seen.has(key) ||
+      raw.stepKey !== `fill:${value.attemptId}:${key}` ||
+      raw.fieldFingerprint !== binding.fieldFingerprint ||
+      !writableType(raw.fieldType) ||
+      raw.fieldType !== binding.fieldType
+    ) throw new FillPlanError("binding");
+    seen.add(key);
+    const proposal = parseFillProposal(raw.proposal, raw.fieldType, binding);
+    fields.push(Object.freeze({
+      stepKey: raw.stepKey,
+      normalizedFieldKey: key,
+      fieldFingerprint: binding.fieldFingerprint,
+      fieldType: binding.fieldType,
+      proposal
+    }));
+    writes.push(Object.freeze({
+      normalizedFieldKey: key,
+      fieldFingerprint: binding.fieldFingerprint,
+      fieldType: binding.fieldType,
+      proposal
+    }));
+  }
+
+  return Object.freeze({
+    acquisition: Object.freeze({
+      attemptId: value.attemptId,
+      runStateVersion: value.runStateVersion,
+      formInspectionVersion: value.formInspectionVersion,
+      answerPacketVersion: value.answerPacketVersion,
+      formFingerprint: value.formFingerprint,
+      eligibleFields: Object.freeze(fields)
+    }),
+    writes: Object.freeze(writes)
+  });
+}
+
+function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; errorCode: StoppedEarlyCode | null } {
+  if (isRecord(value)) {
+    if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
+    if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
+    if (value.status === "MANUAL" && value.reason === "UNWRITABLE") return { result: "MANUAL", errorCode: null };
+    if (value.status === "FAILED") {
+      if (value.reason === "CANDIDATE_INVALID" || value.reason === "TARGET_INVALID") {
+        return { result: "FAILED", errorCode: "FILL_TARGET_TRUST_LOST" };
+      }
+      if (value.reason === "UNEXPECTED_ACTIVITY") return { result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION" };
+      if (value.reason === "WRITE_FAILED") return { result: "FAILED", errorCode: "FILL_WRITE_FAILED" };
+    }
+  }
+  return { result: "FAILED", errorCode: "FILL_INTERNAL" };
+}
+
+type AcquisitionLike = Readonly<{
+  attemptId: string;
+  runStateVersion: number;
+  eligibleFields: readonly Readonly<{ stepKey: string }>[];
+}>;
+
+function untouched(acquisition: AcquisitionLike): FinalizeStep[] {
+  return acquisition.eligibleFields.map((field) => ({ stepKey: field.stepKey, result: "NOT_ATTEMPTED", errorCode: null }));
+}
+
+function body(acquisition: AcquisitionLike, steps: FinalizeStep[], errorCode: StoppedEarlyCode | null): FinalizeBody {
+  return Object.freeze({
+    action: "FINALIZE",
+    fillAttemptId: acquisition.attemptId,
+    expectedStateVersion: acquisition.runStateVersion,
+    outcome: errorCode === null ? "COMPLETED" : "STOPPED_EARLY",
+    errorCode,
+    steps: Object.freeze(steps.map((step) => Object.freeze({ ...step })))
+  });
+}
+
+export function stoppedBeforeWriting(acquisition: AcquisitionLike, errorCode: StoppedEarlyCode): FinalizeBody {
+  return body(acquisition, untouched(acquisition), errorCode);
+}
+
+// `results` is what the content script returned, in eligibleFields order. It stops after the
+// first FAILED, so a shorter list than expected without a FAILED is itself a failure.
+export function finalizeBodyFromResults(acquisition: AcquisitionLike, results: readonly unknown[]): FinalizeBody {
+  const steps = untouched(acquisition);
+  for (let index = 0; index < steps.length; index += 1) {
+    if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
+    const mapped = mapWorldWriteResult(results[index]);
+    steps[index] = { stepKey: steps[index].stepKey, result: mapped.result, errorCode: mapped.errorCode };
+    if (mapped.result === "FAILED") return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
+  }
+  if (results.length !== steps.length) return body(acquisition, steps, "FILL_INTERNAL");
+  return body(acquisition, steps, null);
+}

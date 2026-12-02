@@ -1,0 +1,125 @@
+import {
+  ExtensionApiError,
+  type ArmedRun,
+  type ExtensionApiClient,
+  type PublicPacket
+} from "@/lib/browser-extension/api-client";
+import {
+  FillPlanError,
+  finalizeBodyFromResults,
+  planFillWrites,
+  stoppedBeforeWriting,
+  type ExtensionWriterBindingSet,
+  type FinalizeBody,
+  type WorldWriteRequest
+} from "@/lib/browser-extension/fill-plan";
+import { isExactRunTarget } from "@/lib/browser-extension/targets";
+
+// One Fill for one Apply press, as the service worker runs it. Pure apart from the two ports, so
+// the order of checks is unit-tested without Chrome.
+
+export type FillTabPort = {
+  read(): Promise<{ kind: "OK"; report: unknown; url: string } | { kind: "ERROR"; code: string }>;
+  seal(bindings: ExtensionWriterBindingSet["bindings"]): Promise<string>;
+  write(writes: readonly WorldWriteRequest[]): Promise<{ verified: boolean; results: unknown[] }>;
+  highlight(questions: readonly string[]): Promise<void>;
+  dispose(): Promise<void>;
+};
+
+// The companion-era gates QA-5 removes for extension runs. Until then they are shown, not hidden.
+export const FILL_GATE_CODES = [
+  "FILL_POLICY_DENIED",
+  "FILL_REVIEW_REQUIRED",
+  "FILL_NO_ELIGIBLE_FIELDS",
+  "FILL_ALREADY_IN_PROGRESS",
+  "FILL_STALE"
+] as const;
+export type FillGateCode = (typeof FILL_GATE_CODES)[number];
+
+export type FieldResult = "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" | "NOT_ATTEMPTED";
+
+export type FillOutcome =
+  | Readonly<{ phase: "FILLED"; packet: PublicPacket; fieldResults: Readonly<Record<string, FieldResult>>; stoppedCode: string | null }>
+  | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket }>
+  | Readonly<{ phase: "WRONG_PAGE" }>
+  | Readonly<{ phase: "FAILED"; code: string; packet: PublicPacket | null }>;
+
+function codeOf(error: unknown): string {
+  if (error instanceof ExtensionApiError) return error.code ?? `HTTP_${error.status}`;
+  if (error instanceof FillPlanError) return error.code;
+  return "EXTENSION_INTERNAL";
+}
+
+function isGate(code: string): code is FillGateCode {
+  return (FILL_GATE_CODES as readonly string[]).includes(code);
+}
+
+function fieldResults(body: FinalizeBody): Record<string, FieldResult> {
+  return Object.fromEntries(body.steps.map((step) => [step.stepKey.split(":")[2], step.result]));
+}
+
+// Questions the user still has to answer: every packet row Fill did not fill or find filled.
+export function questionsLeftForYou(packet: PublicPacket, results: Readonly<Record<string, FieldResult>>): string[] {
+  return packet.answers
+    .filter((answer) => results[answer.normalizedFieldKey] !== "FILLED" && results[answer.normalizedFieldKey] !== "PRESERVED_EXISTING")
+    .map((answer) => answer.question)
+    .filter((question): question is string => typeof question === "string" && question.length > 0);
+}
+
+type Api = Pick<ExtensionApiClient, "publishInspection" | "writerBindings" | "acquireFill" | "finalizeFill">;
+
+export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {
+  const { api, tab, run } = input;
+  let packet: PublicPacket | null = null;
+  try {
+    const read = await tab.read();
+    if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null };
+    if (!isExactRunTarget(read.url, run.applyUrl)) return { phase: "WRONG_PAGE" };
+
+    const published = await api.publishInspection(run.id, {
+      expectedStateVersion: run.stateVersion,
+      expectedFormInspectionVersion: run.formInspectionVersion,
+      expectedAnswerPacketVersion: run.answerPacketVersion,
+      observedUrl: read.url,
+      inspectionReport: read.report
+    });
+    packet = published.current;
+
+    const bindings = await api.writerBindings(run.id, { observedUrl: read.url, inspectionReport: read.report }) as ExtensionWriterBindingSet;
+    if (await tab.seal(bindings.bindings) !== "SEALED") return { phase: "FAILED", code: "FORM_CORRELATION_INVALID", packet };
+
+    let acquired: unknown;
+    try {
+      acquired = await api.acquireFill(run.id, published.run.stateVersion);
+    } catch (error) {
+      const code = codeOf(error);
+      if (isGate(code)) return { phase: "WAITING", gate: code, packet };
+      throw error;
+    }
+
+    let finalize: FinalizeBody;
+    try {
+      const plan = planFillWrites(acquired, bindings);
+      const written = await tab.write(plan.writes);
+      finalize = written.verified
+        ? finalizeBodyFromResults(plan.acquisition, written.results)
+        : stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+    } catch (error) {
+      const raw = acquired as { attemptId?: unknown; runStateVersion?: unknown; eligibleFields?: unknown };
+      if (typeof raw.attemptId !== "string" || typeof raw.runStateVersion !== "number" || !Array.isArray(raw.eligibleFields)) throw error;
+      finalize = stoppedBeforeWriting(
+        { attemptId: raw.attemptId, runStateVersion: raw.runStateVersion, eligibleFields: raw.eligibleFields as { stepKey: string }[] },
+        "FILL_INTERNAL"
+      );
+    }
+
+    await api.finalizeFill(run.id, finalize);
+    const results = fieldResults(finalize);
+    await tab.highlight(questionsLeftForYou(packet, results));
+    return { phase: "FILLED", packet, fieldResults: results, stoppedCode: finalize.errorCode };
+  } catch (error) {
+    return { phase: "FAILED", code: codeOf(error), packet };
+  } finally {
+    await tab.dispose().catch(() => undefined);
+  }
+}
