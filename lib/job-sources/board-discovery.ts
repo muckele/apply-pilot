@@ -131,6 +131,7 @@ export async function runBoardDiscovery({
   listingCache = createBoardListingCache(),
   directory = loadJobBoardDirectory(),
   deadline,
+  includeFollowed = true,
   now = new Date()
 }: {
   userId: string;
@@ -145,6 +146,8 @@ export async function runBoardDiscovery({
   directory?: readonly JobBoardDirectoryEntry[];
   /** Epoch ms after which no new board is started (checked with Date.now()). */
   deadline?: number;
+  /** False runs directory boards only (sign-up's batches); followed boards are left to the daily run. */
+  includeFollowed?: boolean;
   now?: Date;
 }): Promise<BoardDiscoveryResult> {
   const rows = await prisma.jobSource.findMany({ where: { userId, type: { in: [...boardAtsTypes] } } });
@@ -166,7 +169,7 @@ export async function runBoardDiscovery({
     // Any row the user has for a board, enabled or not, takes it out of the directory set:
     // enabled rows sync as followed boards and disabled rows are the user's opt-out.
     knownBoards.add(directoryBoardKey({ ats: row.type, token: normalizeBoardTokenInput(row.type, row.boardToken) }));
-    if (row.syncEnabled) {
+    if (row.syncEnabled && includeFollowed) {
       followed.push(row as JobSource & { type: BoardAts });
     }
   }

@@ -181,3 +181,22 @@ test("invalid details are rejected before anything is saved", () => {
     "https://linkedin.com/in/alex"
   );
 });
+
+test("a saved City or Location answer is never read as the email address or phone number", () => {
+  const rows = [
+    row("email-1", "CONTACT", "Email address", "alex@example.test"),
+    row("phone-1", "CONTACT", "Phone number", "+1 555 0100"),
+    row("city-1", "CONTACT", "City", "Austin"),
+    row("location-1", "CONTACT", "Location", "Austin, TX"),
+    row("country-1", "CONTACT", "Country", "United States")
+  ];
+  const view = buildApplicationDetailsView({ contactInfo: null, rows });
+  const status = Object.fromEntries(view.fields.map((field) => [field.key, [field.status, field.value]]));
+  assert.deepEqual(status.email, ["CONFIRMED", "alex@example.test"]);
+  assert.deepEqual(status.phone, ["CONFIRMED", "+1 555 0100"]);
+  const plan = planApplicationDetailsSave(
+    applicationDetailsInputSchema.parse({ ...emptyInput(), email: "alex@example.test", phone: "+1 555 0100" }),
+    rows
+  );
+  assert.deepEqual(plan.deactivateIds, [], "saving details leaves the location answers alone");
+});

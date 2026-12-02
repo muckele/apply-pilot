@@ -1,0 +1,23 @@
+import { NextRequest, NextResponse } from "next/server";
+
+import { checkRateLimit } from "@/lib/security/rate-limit";
+import { signUpSaveSchema } from "@/lib/sign-up/answers";
+import { saveSignUpScreen } from "@/lib/sign-up/store";
+import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+
+const PRIVATE_NO_STORE = { "Cache-Control": "private, no-store" } as const;
+
+// Saves one sign-up screen's answer as soon as it is given.
+export async function PATCH(request: NextRequest) {
+  try {
+    const userId = await requireUserId();
+    await checkRateLimit(`sign-up:save:${userId}`, 60, 60_000);
+    const input = signUpSaveSchema.parse(await request.json());
+    const result = await saveSignUpScreen(userId, input);
+    return NextResponse.json(result, { headers: PRIVATE_NO_STORE });
+  } catch (error) {
+    const response = apiErrorResponse(error);
+    response.headers.set("Cache-Control", PRIVATE_NO_STORE["Cache-Control"]);
+    return response;
+  }
+}

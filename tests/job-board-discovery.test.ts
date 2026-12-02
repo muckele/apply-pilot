@@ -449,3 +449,28 @@ test("Greenhouse postings get a work style from their location when the board gi
 
   assert.equal(db.upserts[0]?.create.remoteStatus, "Remote");
 });
+
+test("with includeFollowed off, only directory boards run and followed boards stay out of the directory set", async (t) => {
+  const followed = sourceRow({ id: "followed-acme", name: "Acme", boardToken: "acme", baseUrl: "https://boards.greenhouse.io/acme" });
+  const db = setup(t, [followed]);
+
+  const result = await runBoardDiscovery({
+    userId: "user-1",
+    profile,
+    queries: ["Solutions Engineer"],
+    location: "",
+    remoteOnly: false,
+    limitPerBoard: 5,
+    maxBoards: 10,
+    index: createRunDedupeIndex(),
+    directory,
+    includeFollowed: false,
+    now: new Date("2026-11-03T12:00:00.000Z")
+  });
+
+  const tokens = db.fetches.map((fetch) => fetch.criteria.boardToken).sort();
+  assert.equal(tokens.includes("acme"), false, "the followed board is neither synced nor picked from the directory");
+  assert.deepEqual(tokens, ["optedout", "remoteai", "saasco", "unrelated"]);
+  assert.deepEqual(db.sourceUpdates, []);
+  assert.equal(result.boards.followed, 0);
+});
