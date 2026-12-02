@@ -104,8 +104,23 @@ test("page scripts cannot reach the extension", async () => {
   assert.equal(await tab.inputValue("#comments"), before);
 });
 
+test("pressing Apply again fills the job's form again: no \"runs once\", no switch, no per-answer OK (QA-5)", async () => {
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  assert.equal(run.state, "READY_FOR_USER_SUBMISSION", "the first test already filled this job once");
+  run.finalize = null;
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+  const finalize = await finalizedRun(RUN_IDS.greenhouse) as { outcome: string };
+  assert.equal(finalize.outcome, "COMPLETED");
+  assert.equal(await tab.inputValue("#first_name"), "Sam");
+  assert.deepEqual(run.stateBeforeAcquire.slice(-1), ["READY_FOR_USER_SUBMISSION"]);
+  assert.ok(run.acquiredBy.length >= 2);
+  assert.ok(run.acquiredBy.every((kind) => kind === "EXTENSION"), JSON.stringify(run.acquiredBy));
+  assert.ok(!harness.records.some((record) => record.path.includes("/review")), "nothing asked for an OK");
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+});
+
 test("preserves a value typed before Fill", async () => {
-  harness.runs.get(RUN_IDS.greenhouse)!.fillAttempted = false;
   harness.runs.get(RUN_IDS.greenhouse)!.finalize = null;
   harness.employerOverrides.set(EMPLOYER_URLS.greenhouse, {
     headers: { "content-type": "text/html; charset=utf-8" },
@@ -125,7 +140,6 @@ test("preserves a value typed before Fill", async () => {
 
 test("stops without writing when the form changed after reading", async () => {
   const run = harness.runs.get(RUN_IDS.lever)!;
-  run.fillAttempted = false;
   run.finalize = null;
   let release!: () => void;
   run.holdAcquire = new Promise<void>((resolve) => {
@@ -158,7 +172,6 @@ test("stops without writing when the form changed after reading", async () => {
 
 test("does not inject when the committed URL differs from the run target", async () => {
   const run = harness.runs.get(RUN_IDS.ashby)!;
-  run.fillAttempted = false;
   run.finalize = null;
   const moved = `${EMPLOYER_URLS.ashby}?moved=1`;
   harness.employerOverrides.set(EMPLOYER_URLS.ashby, { status: 302, headers: { location: moved } });

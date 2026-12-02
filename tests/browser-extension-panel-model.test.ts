@@ -114,27 +114,57 @@ test("sensitive or redacted answers never show their value", () => {
   assert.equal(model.rows[0].value, "Hidden (your saved answer)");
 });
 
-test("each companion-era gate has plain copy saying what to do", () => {
+const REMOVED_GATE_COPY = /Assisted Fill|Settings|Use this answer|your OK|once|Unlock/i;
+
+function waiting(gate: string, answers: PublicPacketAnswer[]): ExtensionTabState {
+  return {
+    runId: RUN.id, ticket: "t", phase: "WAITING", run: RUN, error: null, fillStarted: true,
+    outcome: { phase: "WAITING", gate: gate as never, packet: { ...PACKET, answers } }
+  };
+}
+
+test("each gate the server still keeps has plain copy, and none asks for a gate QA-5 removed", () => {
   const expectations: Array<[string, RegExp]> = [
-    ["FILL_POLICY_DENIED", /Turn on Assisted Fill/],
-    ["FILL_REVIEW_REQUIRED", /needs your OK/],
-    ["FILL_NO_ELIGIBLE_FIELDS", /needs your OK/],
-    ["FILL_ALREADY_IN_PROGRESS", /already filled once/],
+    ["FILL_POLICY_DENIED", /can't fill forms on this site/],
+    ["FILL_REVIEW_REQUIRED", /hasn't read this form's questions yet/],
+    ["FILL_NO_ELIGIBLE_FIELDS", /no saved answers for this form/],
+    ["FILL_ALREADY_IN_PROGRESS", /already filling this job's form in another tab\. Check that tab\. If you closed it, press Apply again in about 10 minutes\./],
     ["FILL_STALE", /changed/]
   ];
   for (const [gate, copy] of expectations) {
-    const model = buildPanelModel({
-      runId: RUN.id, ticket: "t", phase: "WAITING", run: RUN, error: null, fillStarted: true,
-      outcome: { phase: "WAITING", gate: gate as never, packet: { ...PACKET, answers: [row("a", { question: "Name", status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Sam" } })] } }
-    });
+    const model = buildPanelModel(waiting(gate, [row("a", { question: "Name", status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Sam" } })]));
     assert.match(model.message, copy, gate);
+    assert.doesNotMatch(model.message, REMOVED_GATE_COPY, gate);
     assert.equal(model.tone, "wait");
   }
-  const review = buildPanelModel({
-    runId: RUN.id, ticket: "t", phase: "WAITING", run: RUN, error: null, fillStarted: true,
-    outcome: { phase: "WAITING", gate: "FILL_REVIEW_REQUIRED", packet: { ...PACKET, answers: [row("a", { question: "Name", status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Sam" } })] } }
-  });
-  assert.equal(review.rows[0].state, "NEEDS_APPROVAL");
+});
+
+test("no answer ever waits for the user's OK in the panel, and only what will be filled reads \"Ready\" (QA-5)", () => {
+  const model = buildPanelModel(waiting("FILL_STALE", [
+    row("a", { question: "Name", status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Sam" } }),
+    row("b", { question: "LinkedIn", status: "REJECTED", reviewedByUser: true, proposal: { kind: "SCALAR", value: "https://www.linkedin.com/in/sam" } }),
+    row("f", { question: "I certify that the information above is true", classification: "LEGAL_ATTESTATION", status: "PENDING", reviewedByUser: false }),
+    row("e", { question: "Resume/CV", fieldType: "FILE_UPLOAD", classification: "DOCUMENT", status: "PENDING", reviewedByUser: false, proposal: { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "doc" } }),
+    row("c", { question: "Why this team?", classification: "EXPERIENCE", requiresReview: true, status: "PENDING", reviewedByUser: false, proposal: { kind: "SCALAR", value: "Because." } }),
+    row("d", { question: "Phone", status: "APPROVED", proposal: { kind: "SCALAR", value: "+1 555 0100" } })
+  ]));
+  assert.equal(model.rows.find((entry) => entry.question === "Why this team?")?.source, AI_WRITTEN_LABEL);
+  assert.deepEqual(model.rows.map((entry) => [entry.question, entry.state]), [
+    ["Name", "READY"],
+    ["LinkedIn", "LEFT_FOR_YOU"],
+    ["I certify that the information above is true", "LEFT_FOR_YOU"],
+    ["Resume/CV", "LEFT_FOR_YOU"],
+    // An AI-written answer is typed too, and keeps its "check it" marker (QA-3, the owner's rule).
+    ["Why this team?", "READY"],
+    ["Phone", "READY"]
+  ]);
+});
+
+test("after a Fill the panel asks \"Did it go through?\" straight away: there is no Unlock step", () => {
+  const model = buildPanelModel(filled({ [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED" }));
+  assert.equal(model.askDidItGoThrough, true);
+  assert.doesNotMatch(model.message, REMOVED_GATE_COPY);
+  assert.ok(model.rows.every((entry) => !REMOVED_GATE_COPY.test(entry.source)));
 });
 
 test("wrong pages, failures, completion and no run at all", () => {

@@ -8,7 +8,6 @@ const STATE_LABELS: Record<PanelRow["state"], string> = {
   FILLED: "Filled",
   KEPT_YOURS: "Kept your answer",
   LEFT_FOR_YOU: "Left for you",
-  NEEDS_APPROVAL: "Needs your OK",
   READY: "Ready to fill"
 };
 
@@ -37,26 +36,14 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   return node;
 }
 
-function renderRow(row: PanelRow, approvable: boolean): HTMLLIElement {
-  const item = element("li", `row${row.state === "LEFT_FOR_YOU" || row.state === "NEEDS_APPROVAL" ? " left" : ""}${row.aiWritten ? " ai" : ""}`);
+function renderRow(row: PanelRow): HTMLLIElement {
+  const item = element("li", `row${row.state === "LEFT_FOR_YOU" ? " left" : ""}${row.aiWritten ? " ai" : ""}`);
   item.append(element("p", "question", `${row.question}${row.required ? " *" : ""}`));
   if (row.value) item.append(element("p", "value", row.value));
   const meta = element("div", "meta");
   meta.append(element("span", `chip state-${row.state}`, STATE_LABELS[row.state]));
   meta.append(element("span", row.aiWritten ? "chip ai" : "chip", row.source));
   item.append(meta);
-  if (approvable && row.state === "NEEDS_APPROVAL") {
-    const approve = element("button", "approve", "Use this answer");
-    approve.type = "button";
-    approve.addEventListener("click", () => {
-      approve.disabled = true;
-      void ask({ request: "APPROVE", tabId, answerId: row.answerId }).then(refresh, (error: Error) => {
-        approve.disabled = false;
-        byId("message").textContent = error.message;
-      });
-    });
-    item.append(approve);
-  }
   return item;
 }
 
@@ -72,12 +59,11 @@ function render(state: ExtensionTabState | null): void {
   message.className = `message ${model.tone}`;
   byId("ask").classList.toggle("hidden", !model.askDidItGoThrough || askDismissed);
 
-  const approvable = state?.phase === "WAITING";
   const leftList = byId("left-list");
-  leftList.replaceChildren(...model.leftForYou.map((row) => renderRow(row, approvable)));
+  leftList.replaceChildren(...model.leftForYou.map(renderRow));
   byId("left").classList.toggle("hidden", model.leftForYou.length === 0);
   const allList = byId("all-list");
-  allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map((row) => renderRow(row, approvable)));
+  allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map(renderRow));
   byId("all").classList.toggle("hidden", model.rows.length === model.leftForYou.length);
 }
 

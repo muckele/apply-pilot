@@ -1,3 +1,7 @@
+import {
+  SAVED_ANSWER_FILL_CLASSIFICATIONS,
+  WRITTEN_ANSWER_FILL_CLASSIFICATIONS
+} from "@/lib/application-runs/saved-answer-fill";
 import type { ArmedRun, PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
 import type { FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
 
@@ -17,7 +21,7 @@ export type ExtensionTabState = {
   fillStarted: boolean;
 };
 
-export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "NEEDS_APPROVAL" | "READY";
+export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "READY";
 
 export type PanelRow = Readonly<{
   answerId: string;
@@ -83,14 +87,28 @@ function valueOf(answer: PublicPacketAnswer): string | null {
   return null;
 }
 
+// Before a Fill, the rows an extension Fill would type (QA-5, mirroring saved-answer-fill.ts): an
+// answer the user approved, a pending one from their own saved answers, or a pending AI-written
+// one (still marked for them to check). Documents aren't Fill-eligible yet, so they are left.
+function readyToFill(answer: PublicPacketAnswer): boolean {
+  const kind = (answer.proposal as { kind?: unknown } | null)?.kind;
+  if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
+  if (answer.status === "APPROVED") return true;
+  if (answer.status !== "PENDING") return false;
+  const classification = String(answer.classification);
+  return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) ||
+    (WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" &&
+      (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA"));
+}
+
 function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldResult>> | null): PanelRow[] {
   return packet.answers.map((answer) => {
     let state: PanelRowState;
     if (results) {
       const result = results[answer.normalizedFieldKey];
       state = result === "FILLED" ? "FILLED" : result === "PRESERVED_EXISTING" ? "KEPT_YOURS" : "LEFT_FOR_YOU";
-    } else if (hasProposal(answer)) {
-      state = answer.status === "APPROVED" ? "READY" : "NEEDS_APPROVAL";
+    } else if (readyToFill(answer)) {
+      state = "READY";
     } else {
       state = "LEFT_FOR_YOU";
     }
@@ -106,11 +124,12 @@ function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldRes
   });
 }
 
+// The gates an extension Fill still has after QA-5. Nothing was typed in any of them.
 const GATE_COPY: Record<string, string> = {
-  FILL_POLICY_DENIED: "Fill is turned off for your account. Turn on Assisted Fill in Apply Pilot's Settings, then press Apply again.",
-  FILL_REVIEW_REQUIRED: "Apply Pilot needs your OK on these answers first. Press \"Use this answer\" on each one you're happy with, then press Apply again on the job's Apply page.",
-  FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot needs your OK on these answers first. Press \"Use this answer\" on each one you're happy with, then press Apply again on the job's Apply page.",
-  FILL_ALREADY_IN_PROGRESS: "This job's form was already filled once. Fill in the rest yourself; Apply Pilot won't type over anything.",
+  FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
+  FILL_REVIEW_REQUIRED: "Apply Pilot hasn't read this form's questions yet, so nothing was typed. Press Apply again on the job's Apply page.",
+  FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
+  FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab. If you closed it, press Apply again in about 10 minutes.",
   FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
 };
 

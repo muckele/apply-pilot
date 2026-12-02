@@ -86,6 +86,7 @@ function bearer(token: string, path: string, method: string, body?: unknown) {
 }
 
 const tokenUserId = async (request: Request) => (await resolver({ session: 0, token: 0 })(request)).userId;
+const tokenActor = async (request: Request) => resolver({ session: 0, token: 0 })(request);
 
 const context = { params: Promise.resolve({ id: RUN_OF_B }) };
 const noRateLimit = async () => {};
@@ -137,7 +138,7 @@ const routeCases: RouteCase[] = [
     name: "POST fill-attempt",
     okStatus: 201,
     call: (token, seen) => createApplicationRunFillAttemptRouteHandlers({
-      requireUserId: tokenUserId,
+      requireActor: tokenActor,
       checkRateLimit: noRateLimit,
       acquireFillAttempt: ownerScoped(seen, { attemptId: "x" }) as never,
       getFillAttemptStatus: ownerScoped(seen, {}) as never,
@@ -160,18 +161,6 @@ const routeCases: RouteCase[] = [
     }).POST(bearer(token, "/complete-by-user", "POST", {
       attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE"
     }), context)
-  },
-  {
-    name: "POST answer review",
-    okStatus: 200,
-    call: (token, seen) => createReviewApplicationRunAnswerRouteHandlers({
-      requireUserId: tokenUserId,
-      checkRateLimit: noRateLimit,
-      reviewApplicationRunAnswer: ownerScoped(seen, { answer: { id: ANSWER_ID } }) as never
-    } as never).POST(
-      bearer(token, `/answers/${ANSWER_ID}/review`, "POST", { status: "APPROVED", answerPacketVersion: 1 }),
-      { params: Promise.resolve({ id: RUN_OF_B, answerId: ANSWER_ID }) } as never
-    )
   }
 ];
 
@@ -217,4 +206,48 @@ test("a session-only caller is unchanged: no cookie is still 401", async () => {
   });
   const response = await handlers.GET(new Request(`http://localhost/api/application-runs/${RUN_OF_B}`), context);
   assert.equal(response.status, 401);
+});
+
+test("QA-5: the extension's token reaches Fill as an EXTENSION run, and the session cookie as SESSION", async () => {
+  const kinds: unknown[] = [];
+  const handlers = createApplicationRunFillAttemptRouteHandlers({
+    requireActor: tokenActor,
+    checkRateLimit: noRateLimit,
+    acquireFillAttempt: (async (input: { actorKind: unknown }) => {
+      kinds.push(input.actorKind);
+      return { attemptId: "x" };
+    }) as never,
+    getFillAttemptStatus: (async () => ({})) as never,
+    finalizeFillAttempt: (async () => ({})) as never,
+    recoverExpiredFillAttempt: (async () => ({})) as never
+  });
+  const viaToken = await handlers.POST(bearer(TOKEN_B, "/fill-attempt", "POST", { expectedStateVersion: 3 }), context);
+  assert.equal(viaToken.status, 201);
+  const viaCookie = await handlers.POST(new NextRequest(`http://localhost/api/application-runs/${RUN_OF_B}/fill-attempt`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ expectedStateVersion: 3 })
+  }), context);
+  assert.equal(viaCookie.status, 201);
+  assert.deepEqual(kinds, ["EXTENSION", "SESSION"]);
+});
+
+test("QA-5: approving an answer is the signed-in session's alone; the extension's token reaches no review", async () => {
+  const authArgs: number[] = [];
+  const seen: string[] = [];
+  const handlers = createReviewApplicationRunAnswerRouteHandlers({
+    requireUserId: (async (...args: unknown[]) => {
+      authArgs.push(args.length);
+      throw new UnauthorizedError();
+    }) as never,
+    checkRateLimit: noRateLimit,
+    reviewApplicationRunAnswer: ownerScoped(seen, { id: ANSWER_ID }) as never
+  });
+  const response = await handlers.POST(
+    bearer(TOKEN_B, `/answers/${ANSWER_ID}/review`, "POST", { status: "APPROVED", answerPacketVersion: 1 }),
+    { params: Promise.resolve({ id: RUN_OF_B, answerId: ANSWER_ID }) }
+  );
+  assert.equal(response.status, 401);
+  assert.deepEqual(authArgs, [0], "the session check never sees the request, so never its bearer token");
+  assert.deepEqual(seen, []);
 });

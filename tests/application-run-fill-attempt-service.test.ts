@@ -9,6 +9,7 @@ import type { VerifiedCurrentAnswerPacket } from "@/lib/application-runs/answer-
 import {
   createApplicationRunFillAttemptService
 } from "@/lib/application-runs/fill-attempt";
+import { SAVED_ANSWER_FILL_CLASSIFICATIONS } from "@/lib/application-runs/saved-answer-fill";
 
 const USER_ID = "fill-service-user";
 const RUN_ID = "clw0000000000000000000001";
@@ -69,6 +70,8 @@ function createRun(overrides: Record<string, unknown> = {}) {
     fillAttemptId: null,
     fillLeaseExpiresAt: null,
     errorCategory: null,
+    reviewReasons: [] as string[],
+    reviewAcknowledgedAt: null as Date | null,
     applyUrlSnapshot: "https://jobs.example.com/apply/123",
     applyHost: "jobs.example.com",
     resumeVersionId: null,
@@ -319,6 +322,7 @@ function createFakeState(options: {
   policyReadThrows?: boolean;
   stepUpdateCounts?: number[];
   runUpdateCount?: number;
+  rejectedFieldKeys?: string[];
 } = {}) {
   const state = {
     policy: options.policy === undefined ? createPolicy() : options.policy,
@@ -329,6 +333,8 @@ function createFakeState(options: {
     policyReadThrows: options.policyReadThrows ?? false,
     stepUpdateCounts: [...(options.stepUpdateCounts ?? [])],
     runUpdateCount: options.runUpdateCount,
+    rejectedFieldKeys: options.rejectedFieldKeys ?? [],
+    answerQueries: [] as unknown[],
     operations: [] as string[],
     transactionOptions: [] as unknown[],
     writes: [] as Array<{ model: string; method: string; args: unknown }>,
@@ -380,8 +386,12 @@ function createFakeState(options: {
         state.operations.push("write-run");
         state.writes.push({ model: "applicationRun", method: "updateMany", args });
         if (state.runUpdateCount !== undefined) return { count: state.runUpdateCount };
-        if (args.where.state === "READY") {
-          if (state.run.state !== "READY" || state.run.fillAttemptId !== null) return { count: 0 };
+        if (args.data.state === "FILLING") {
+          if (
+            state.run.state !== args.where.state ||
+            state.run.stateVersion !== args.where.stateVersion ||
+            state.run.fillAttemptId !== args.where.fillAttemptId
+          ) return { count: 0 };
           Object.assign(state.run, {
             state: "FILLING",
             stateVersion: state.run.stateVersion + 1,
@@ -407,6 +417,15 @@ function createFakeState(options: {
       },
       create: writeTrap("applicationRun", "create"),
       update: writeTrap("applicationRun", "update")
+    },
+    applicationRunAnswer: {
+      findMany: async (args: { where: Record<string, unknown> }) => {
+        state.operations.push("read-rejected");
+        state.answerQueries.push(args);
+        return args.where.status === "REJECTED"
+          ? state.rejectedFieldKeys.map((normalizedFieldKey) => ({ normalizedFieldKey }))
+          : [];
+      }
     },
     applicationRunStep: {
       createMany: async (args: { data: Array<Record<string, unknown>> }) => {
@@ -540,9 +559,12 @@ test("acquisition uses locked authority, DB time, one guarded attempt, canonical
   assert.equal(state.audits.length, 1);
   assert.equal(state.audits[0].action, "application-run-fill-attempt.acquire");
   assert.deepEqual(Object.keys(state.audits[0].metadata as object).sort(), [
-    "answerPacketVersion", "eligibleFieldCount", "fillAttemptId", "formInspectionVersion",
-    "leaseExpiresAt", "nextStateVersion", "previousStateVersion", "runId"
+    "actorKind", "answerPacketVersion", "eligibleFieldCount", "fillAttemptId", "formInspectionVersion",
+    "leaseExpiresAt", "nextStateVersion", "previousStateVersion", "runId", "unreviewedDocumentCount",
+    "unreviewedSavedAnswerCount", "unreviewedWrittenAnswerCount"
   ]);
+  assert.equal((state.audits[0].metadata as Record<string, unknown>).actorKind, "SESSION");
+  assert.equal((state.audits[0].metadata as Record<string, unknown>).unreviewedSavedAnswerCount, 0);
   const runWrite = state.writes.find((write) => write.model === "applicationRun" && write.method === "updateMany");
   assert.deepEqual(runWrite?.args, {
     where: {
@@ -1896,4 +1918,538 @@ test("RECOVER transition denial and guarded mutation loss roll back without audi
     assert.equal(state.terminalSteps[0].status, "PENDING");
     assert.equal(state.audits.length, 0);
   }
+});
+
+// ---------------------------------------------------------------------------
+// QA-5 (D039, spec §8 decision 2): a run started from the Apply Pilot extension drops four
+// companion-era gates (re-approving the user's own saved details, the Assisted Fill switch,
+// "runs once", Unlock). A SESSION run (the local companion) keeps every one.
+// ---------------------------------------------------------------------------
+
+const PREVIOUS_ATTEMPT_ID = "11111111-1111-4111-8111-111111111111";
+
+function extensionAcquire(
+  state: FakeState,
+  overrides: Record<string, unknown> = {},
+  input: Record<string, unknown> = {}
+) {
+  return serviceFor(state, overrides).acquireFillAttempt({
+    userId: USER_ID,
+    runId: RUN_ID,
+    expectedStateVersion: 7,
+    actorKind: "EXTENSION",
+    ...input
+  });
+}
+
+function sessionAcquire(state: FakeState, overrides: Record<string, unknown> = {}) {
+  return serviceFor(state, overrides).acquireFillAttempt({
+    userId: USER_ID,
+    runId: RUN_ID,
+    expectedStateVersion: 7,
+    actorKind: "SESSION"
+  });
+}
+
+function switchOffPolicy(): FakePolicy {
+  return { ...createPolicy(), mode: "PREPARE_ONLY" };
+}
+
+function runWriteOf(state: FakeState) {
+  return state.writes.find((write) => write.model === "applicationRun" && write.method === "updateMany")?.args as
+    | { where: Record<string, unknown>; data: Record<string, unknown> }
+    | undefined;
+}
+
+type AnswerSpec = {
+  key: string;
+  fingerprint: string;
+  status?: "PENDING" | "APPROVED" | "REJECTED";
+  sourceType?: string | null;
+  disposition?: "PROPOSABLE" | "MANUAL_ONLY" | "EXCLUDED";
+  classification?: string;
+  fieldType?: string;
+  value?: string;
+};
+
+// A packet as the extension's own read leaves it: built from the user's sources, nothing
+// reviewed, the packet itself not acknowledged.
+function extensionPacket(specs: readonly AnswerSpec[]): VerifiedCurrentAnswerPacket {
+  const base = createVerifiedPacket();
+  const sourceAnswer = base.packet.answers[0];
+  const sourceRow = base.answerRows[0];
+  const sourceField = base.fieldsByKey.get(FIELD_KEY)!;
+  const built = specs.map((spec, index) => {
+    const disposition = spec.disposition ?? "PROPOSABLE";
+    const proposable = disposition === "PROPOSABLE";
+    const proposal = proposable ? { kind: "SCALAR" as const, value: spec.value ?? `Saved value ${index}` } : null;
+    const status = spec.status ?? "PENDING";
+    const sensitive = disposition === "EXCLUDED";
+    const answer = {
+      ...sourceAnswer,
+      normalizedFieldKey: spec.key,
+      fieldFingerprint: spec.fingerprint,
+      fieldType: spec.fieldType ?? sourceAnswer.fieldType,
+      classification: spec.classification ?? "CONTACT",
+      disposition,
+      dispositionReason: disposition === "MANUAL_ONLY" ? "LEGAL_ATTESTATION" : disposition === "EXCLUDED" ? "POLICY_EXCLUDED" : null,
+      proposal,
+      sourceType: proposable ? (spec.sourceType === undefined ? "ANSWER_VAULT" : spec.sourceType) : null,
+      sourceIds: proposable ? [`source-${index}`] : [],
+      sourceFingerprint: proposable ? "6".repeat(64) : null,
+      confidence: proposable ? 100 : 0,
+      requiresReview: proposable,
+      sensitive,
+      valueRedacted: sensitive
+    };
+    const row = {
+      ...sourceRow,
+      ...answer,
+      id: `answer-${index}`,
+      originalQuestion: `Question ${index}`,
+      status,
+      reviewedByUser: status !== "PENDING",
+      reviewedAt: status === "PENDING" ? null : DB_NOW,
+      finalValueHash: status === "APPROVED" && proposal ? computeApplicationAnswerProposalHash(proposal) : null,
+      reviewHashVersion: status === "APPROVED" ? "CANONICAL_PROPOSAL_V1" : null
+    };
+    const field = {
+      ...sourceField,
+      normalizedFieldKey: spec.key,
+      fieldFingerprint: spec.fingerprint,
+      fieldType: answer.fieldType,
+      classification: answer.classification,
+      permittedDisposition: disposition
+    };
+    return { answer, row, field };
+  });
+  return {
+    ...base,
+    packetRecord: { ...base.packetRecord, reviewedAt: null },
+    packet: { ...base.packet, answers: built.map((entry) => entry.answer) },
+    answerRows: built.map((entry) => entry.row),
+    fieldsByKey: new Map(built.map((entry) => [entry.field.normalizedFieldKey, entry.field])),
+    summary: {
+      ...base.summary,
+      fieldCount: specs.length,
+      proposableCount: built.filter((entry) => entry.answer.disposition === "PROPOSABLE").length,
+      pendingReviewCount: built.filter((entry) => entry.answer.disposition === "PROPOSABLE" && entry.row.status === "PENDING").length,
+      approvedCount: built.filter((entry) => entry.row.status === "APPROVED").length,
+      readyForRunResolution: false
+    }
+  } as unknown as VerifiedCurrentAnswerPacket;
+}
+
+function savedAnswerPacket(): VerifiedCurrentAnswerPacket {
+  return extensionPacket([{ key: FIELD_KEY, fingerprint: FIELD_FINGERPRINT, value: "Sam Synthetic" }]);
+}
+
+test("QA-5 switch: an extension run fills with Assisted Fill off; a session run is still refused", async () => {
+  const extension = createFakeState({ policy: switchOffPolicy() });
+  const result = await extensionAcquire(extension);
+  assert.equal(result.attemptId, ATTEMPT_ID);
+  assert.equal(extension.run.state, "FILLING");
+  assert.equal((extension.audits[0].metadata as Record<string, unknown>).actorKind, "EXTENSION");
+  // The default packet's one answer was approved by the user, so none was filled unreviewed.
+  assert.equal((extension.audits[0].metadata as Record<string, unknown>).unreviewedSavedAnswerCount, 0);
+
+  const session = createFakeState({ policy: switchOffPolicy() });
+  await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_POLICY_DENIED", 403));
+  assert.equal(session.writes.length, 0);
+  assert.equal(session.run.state, "READY");
+});
+
+test("QA-5 switch: every other policy and host guard still holds for an extension run", async () => {
+  const cases: Array<{ label: string; policy: FakePolicy | null; run?: ReturnType<typeof createRun> }> = [
+    { label: "missing policy", policy: null },
+    { label: "disabled policy", policy: { ...switchOffPolicy(), enabled: false } },
+    { label: "empty allowlist", policy: { ...switchOffPolicy(), allowedHosts: [] } },
+    { label: "blocked wins", policy: { ...switchOffPolicy(), blockedHosts: ["jobs.example.com"] } },
+    { label: "sensitive mode", policy: { ...switchOffPolicy(), sensitiveAnswerPolicy: "INCLUDE" } },
+    { label: "review disabled", policy: { ...switchOffPolicy(), finalReviewRequired: false } },
+    { label: "another user's policy", policy: { ...switchOffPolicy(), userId: "someone-else" } },
+    { label: "host mismatch", policy: switchOffPolicy(), run: createRun({ applyHost: "other.example.com" }) },
+    {
+      label: "prohibited host",
+      policy: { ...switchOffPolicy(), allowedHosts: ["indeed.com"] },
+      run: createRun({ applyUrlSnapshot: "https://indeed.com/apply/1", applyHost: "indeed.com" })
+    }
+  ];
+  for (const scenario of cases) {
+    const state = createFakeState({ policy: scenario.policy, ...(scenario.run ? { run: scenario.run } : {}) });
+    let verifierCalls = 0;
+    await assert.rejects(
+      extensionAcquire(state, {
+        loadVerifiedCurrentAnswerPacketForLockedRunInTransaction: async () => {
+          verifierCalls += 1;
+          return state.verified;
+        }
+      }),
+      (error) => assertFillError(error, "FILL_POLICY_DENIED", 403),
+      scenario.label
+    );
+    assert.equal(verifierCalls, 0, scenario.label);
+    assert.equal(state.writes.length, 0, scenario.label);
+  }
+
+  const globalOff = createFakeState({ policy: switchOffPolicy() });
+  await assert.rejects(
+    extensionAcquire(globalOff, { env: { APPLICATION_AUTOMATION_ENABLED: "false" } }),
+    (error) => assertFillError(error, "FILL_POLICY_DENIED", 403)
+  );
+  assert.equal(globalOff.transactionOptions.length, 0);
+});
+
+test("QA-5 re-approval: an extension run fills the user's own saved answers without asking again; a session run must approve them", async () => {
+  for (const stateName of ["REVIEW_REQUIRED", "READY"] as const) {
+    const state = createFakeState({
+      policy: switchOffPolicy(),
+      run: createRun({ state: stateName }),
+      verified: savedAnswerPacket()
+    });
+    const transitions: string[][] = [];
+    const result = await extensionAcquire(state, {
+      assertTransition: (from: string, to: string) => { transitions.push([from, to]); }
+    });
+    assert.deepEqual(transitions, [[stateName, "FILLING"]], stateName);
+    assert.deepEqual(result.eligibleFields.map((field) => field.proposal), [{ kind: "SCALAR", value: "Sam Synthetic" }]);
+    assert.deepEqual(runWriteOf(state)?.where, {
+      id: RUN_ID,
+      userId: USER_ID,
+      state: stateName,
+      stateVersion: 7,
+      fillAttemptId: null,
+      fillLeaseExpiresAt: null,
+      currentFormInspectionVersion: 2,
+      currentAnswerPacketVersion: 3
+    });
+    assert.equal((state.audits[0].metadata as Record<string, unknown>).unreviewedSavedAnswerCount, 1);
+    // Nothing is recorded as the user's own review: the rows stay PENDING.
+    assert.deepEqual(
+      [...new Set(state.writes.map((write) => write.model))].sort(),
+      ["applicationRun", "applicationRunStep", "auditLog"]
+    );
+  }
+
+  for (const run of [createRun({ state: "REVIEW_REQUIRED" }), createRun()]) {
+    const session = createFakeState({ run, verified: savedAnswerPacket() });
+    await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
+    assert.equal(session.writes.length, 0);
+  }
+});
+
+test("QA-5 re-approval: nothing but the user's own saved answers is filled without their OK", async () => {
+  const keys = ["1", "2", "3", "4", "5", "6"].map((digit) => digit.repeat(64));
+  const fingerprints = ["7", "8", "9", "c", "d", "e"].map((digit) => digit.repeat(64));
+  const verified = extensionPacket([
+    { key: keys[0], fingerprint: fingerprints[0], value: "Saved by the user" },
+    { key: keys[1], fingerprint: fingerprints[1], sourceType: "TAILORED_RESUME", value: "From a document" },
+    { key: keys[2], fingerprint: fingerprints[2], sourceType: "COVER_LETTER", value: "From a cover letter" },
+    { key: keys[3], fingerprint: fingerprints[3], status: "REJECTED", value: "The user said no" },
+    { key: keys[4], fingerprint: fingerprints[4], disposition: "MANUAL_ONLY", classification: "LEGAL_ATTESTATION" },
+    { key: keys[5], fingerprint: fingerprints[5], disposition: "EXCLUDED", classification: "DEMOGRAPHIC" }
+  ]);
+  const state = createFakeState({ policy: switchOffPolicy(), run: createRun({ state: "REVIEW_REQUIRED" }), verified });
+  const result = await extensionAcquire(state);
+  assert.deepEqual(result.eligibleFields.map((field) => [field.normalizedFieldKey, field.proposal]), [
+    [keys[0], { kind: "SCALAR", value: "Saved by the user" }]
+  ]);
+
+  // A proposal the user did approve from another source is still theirs to have filled.
+  const approvedDocumentAnswer = extensionPacket([
+    { key: keys[1], fingerprint: fingerprints[1], sourceType: "TAILORED_RESUME", status: "APPROVED", value: "Approved by the user" }
+  ]);
+  const approved = createFakeState({ policy: switchOffPolicy(), verified: approvedDocumentAnswer });
+  assert.deepEqual((await extensionAcquire(approved)).eligibleFields.map((field) => field.proposal), [
+    { kind: "SCALAR", value: "Approved by the user" }
+  ]);
+
+  // With only unconfirmed sources, rejected rows and manual questions, nothing is filled.
+  const nothing = createFakeState({
+    policy: switchOffPolicy(),
+    run: createRun({ state: "REVIEW_REQUIRED" }),
+    verified: extensionPacket([
+      { key: keys[1], fingerprint: fingerprints[1], sourceType: "TAILORED_RESUME" },
+      { key: keys[2], fingerprint: fingerprints[2], sourceType: null },
+      { key: keys[3], fingerprint: fingerprints[3], status: "REJECTED" },
+      { key: keys[4], fingerprint: fingerprints[4], disposition: "MANUAL_ONLY", classification: "LEGAL_ATTESTATION" }
+    ])
+  });
+  await assert.rejects(extensionAcquire(nothing), (error) => assertFillError(error, "FILL_NO_ELIGIBLE_FIELDS", 409));
+  assert.equal(nothing.writes.length, 0);
+});
+
+test("QA-5 re-approval: an extension run doesn't wait for the review confirmation D-H's one click gave; a session run does", async () => {
+  // Preparation asks for review whenever a requirement lacks evidence. On the session path the
+  // user confirms it in D-H's single "Approve these N and continue" click, which decision 2 drops
+  // for extension runs. Nothing records a confirmation the user didn't give.
+  for (const reviewAcknowledgedAt of [null, DB_NOW]) {
+    const state = createFakeState({
+      policy: switchOffPolicy(),
+      run: createRun({ state: "REVIEW_REQUIRED", reviewReasons: ["evidence_gaps_present"], reviewAcknowledgedAt }),
+      verified: savedAnswerPacket()
+    });
+    assert.equal((await extensionAcquire(state)).attemptId, ATTEMPT_ID);
+    assert.equal("reviewAcknowledgedAt" in (runWriteOf(state)?.data ?? {}), false);
+  }
+
+  const session = createFakeState({
+    run: createRun({ state: "REVIEW_REQUIRED", reviewReasons: ["evidence_gaps_present"] }),
+    verified: savedAnswerPacket()
+  });
+  await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
+  assert.equal(session.writes.length, 0);
+
+  const unread = createFakeState({ policy: switchOffPolicy(), run: createRun({ currentAnswerPacketVersion: 0 }) });
+  await assert.rejects(extensionAcquire(unread), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
+  assert.equal(unread.writes.length, 0);
+});
+
+test("QA-5 re-approval: a saved answer the user said no to anywhere in this run is left for them", async () => {
+  const keys = ["1", "2"].map((digit) => digit.repeat(64));
+  const verified = extensionPacket([
+    { key: keys[0], fingerprint: "7".repeat(64), value: "Kept" },
+    { key: keys[1], fingerprint: "8".repeat(64), value: "Rejected in an earlier read" }
+  ]);
+  const state = createFakeState({
+    policy: switchOffPolicy(),
+    run: createRun({ state: "REVIEW_REQUIRED" }),
+    verified,
+    rejectedFieldKeys: [keys[1]]
+  });
+  const result = await extensionAcquire(state);
+  assert.deepEqual(result.eligibleFields.map((field) => field.normalizedFieldKey), [keys[0]]);
+  assert.deepEqual(state.answerQueries, [{
+    where: { runId: RUN_ID, userId: USER_ID, status: "REJECTED" },
+    select: { normalizedFieldKey: true }
+  }]);
+
+  const onlyRejected = createFakeState({
+    policy: switchOffPolicy(),
+    verified: extensionPacket([{ key: keys[1], fingerprint: "8".repeat(64) }]),
+    rejectedFieldKeys: [keys[1]]
+  });
+  await assert.rejects(extensionAcquire(onlyRejected), (error) => assertFillError(error, "FILL_NO_ELIGIBLE_FIELDS", 409));
+
+  // The session path never needs the lookup: it fills only answers the user approved.
+  const session = createFakeState({ rejectedFieldKeys: [FIELD_KEY] });
+  await sessionAcquire(session);
+  assert.equal(session.answerQueries.length, 0);
+});
+
+test("QA-5 re-approval: only the user's own saved-answer families skip the per-answer OK", async () => {
+  assert.deepEqual([...SAVED_ANSWER_FILL_CLASSIFICATIONS].sort(), [
+    "AVAILABILITY", "COMPENSATION", "CONTACT", "DEMOGRAPHIC", "DISABILITY", "PROFESSIONAL_LINK",
+    "RELOCATION", "SPONSORSHIP", "VETERAN", "WORK_AUTHORIZATION"
+  ]);
+  const families = [...SAVED_ANSWER_FILL_CLASSIFICATIONS];
+  const allowed = extensionPacket(families.map((classification, index) => ({
+    key: index.toString(16).padStart(2, "0").repeat(32),
+    fingerprint: (index + 16).toString(16).padStart(2, "0").repeat(32),
+    classification
+  })));
+  const filled = await extensionAcquire(createFakeState({ policy: switchOffPolicy(), verified: allowed }));
+  assert.equal(filled.eligibleFields.length, families.length);
+
+  // An Answer Vault proposal in any other family (a future AI draft, a written question) waits.
+  for (const classification of ["EXPERIENCE", "EDUCATION", "SKILL", "UNKNOWN", "DOCUMENT"]) {
+    const state = createFakeState({
+      policy: switchOffPolicy(),
+      verified: extensionPacket([{ key: FIELD_KEY, fingerprint: FIELD_FINGERPRINT, classification }])
+    });
+    await assert.rejects(
+      extensionAcquire(state),
+      (error) => assertFillError(error, "FILL_NO_ELIGIBLE_FIELDS", 409),
+      classification
+    );
+  }
+});
+
+test("QA-5 runs once: pressing Apply again fills an extension run again; a session run's Fill still runs once", async () => {
+  for (const stateName of ["READY_FOR_USER_SUBMISSION", "REVIEW_REQUIRED"] as const) {
+    const state = createFakeState({
+      policy: switchOffPolicy(),
+      run: createRun({ state: stateName, fillAttemptId: PREVIOUS_ATTEMPT_ID }),
+      verified: savedAnswerPacket()
+    });
+    const transitions: string[][] = [];
+    const result = await extensionAcquire(state, {
+      assertTransition: (from: string, to: string) => { transitions.push([from, to]); }
+    });
+    assert.equal(result.attemptId, ATTEMPT_ID, stateName);
+    assert.deepEqual(transitions, [[stateName, "FILLING"]], stateName);
+    const write = runWriteOf(state)!;
+    assert.equal(write.where.state, stateName);
+    assert.equal(write.where.fillAttemptId, PREVIOUS_ATTEMPT_ID);
+    assert.equal(write.data.fillAttemptId, ATTEMPT_ID);
+    assert.ok(state.stepRows.length > 0);
+    assert.ok(state.stepRows.every((step) => String(step.stepKey).startsWith(`fill:${ATTEMPT_ID}:`)));
+  }
+
+  const session = createFakeState({ run: createRun({ state: "READY_FOR_USER_SUBMISSION", fillAttemptId: PREVIOUS_ATTEMPT_ID }) });
+  await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_ALREADY_IN_PROGRESS", 409));
+  assert.equal(session.writes.length, 0);
+});
+
+test("QA-5 runs once: one extension Fill at a time, and never on an ended or contradictory run", async () => {
+  const live = createFakeState({ policy: switchOffPolicy(), run: createFillingRun() });
+  let evidenceChecks = 0;
+  await assert.rejects(
+    extensionAcquire(live, { assertCurrentApplicationRunEvidenceInTransaction: async () => { evidenceChecks += 1; } }),
+    (error) => assertFillError(error, "FILL_ALREADY_IN_PROGRESS", 409)
+  );
+  assert.equal(evidenceChecks, 0);
+  assert.equal(live.writes.length, 0);
+
+  for (const run of [
+    createRun({ state: "COMPLETED_BY_USER", fillAttemptId: PREVIOUS_ATTEMPT_ID }),
+    createRun({ state: "COMPLETED_BY_USER" }),
+    createRun({ state: "CANCELLED", fillAttemptId: PREVIOUS_ATTEMPT_ID }),
+    createRun({ state: "DRAFT" }),
+    createRun({ state: "READY", fillAttemptId: PREVIOUS_ATTEMPT_ID }),
+    createRun({ state: "READY_FOR_USER_SUBMISSION", fillAttemptId: null }),
+    createRun({ state: "REVIEW_REQUIRED", fillLeaseExpiresAt: DB_NOW })
+  ]) {
+    const state = createFakeState({ policy: switchOffPolicy(), run, verified: savedAnswerPacket() });
+    await assert.rejects(
+      extensionAcquire(state),
+      (error) => assertFillError(error, "FILL_INTERNAL", 500),
+      `${run.state}:${run.fillAttemptId}:${String(run.fillLeaseExpiresAt)}`
+    );
+    assert.equal(state.writes.length, 0);
+  }
+
+  const stale = createFakeState({ policy: switchOffPolicy(), run: createRun({ state: "REVIEW_REQUIRED" }) });
+  await assert.rejects(
+    extensionAcquire(stale, {}, { expectedStateVersion: 6 }),
+    (error) => assertFillError(error, "FILL_STALE", 409)
+  );
+  assert.equal(stale.writes.length, 0);
+});
+
+test("QA-5 integrity: an extension Fill uses only the current, unaltered packet of the user's own run", async () => {
+  const base = savedAnswerPacket();
+  const scenarios: Array<{ label: string; verified: VerifiedCurrentAnswerPacket; code: string }> = [
+    {
+      label: "older packet version",
+      verified: { ...base, packetRecord: { ...base.packetRecord, version: 2 } } as VerifiedCurrentAnswerPacket,
+      code: "FILL_STALE"
+    },
+    {
+      label: "fingerprint from another read",
+      verified: { ...base, packet: { ...base.packet, formFingerprint: "0".repeat(64) } } as VerifiedCurrentAnswerPacket,
+      code: "FILL_STALE"
+    },
+    {
+      label: "stored proposal differs from the verified packet",
+      verified: {
+        ...base,
+        answerRows: [{ ...base.answerRows[0], proposal: { kind: "SCALAR", value: "Swapped after the read" } }]
+      } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    },
+    {
+      label: "row flagged sensitive",
+      verified: { ...base, answerRows: [{ ...base.answerRows[0], sensitive: true }] } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    },
+    {
+      label: "pending row claiming a user review",
+      verified: { ...base, answerRows: [{ ...base.answerRows[0], reviewedByUser: true }] } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    },
+    {
+      label: "pending row carrying a review hash",
+      verified: {
+        ...base,
+        answerRows: [{ ...base.answerRows[0], finalValueHash: "9".repeat(64), reviewHashVersion: "CANONICAL_PROPOSAL_V1" }]
+      } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    },
+    {
+      label: "row's source differs from the verified packet",
+      verified: { ...base, answerRows: [{ ...base.answerRows[0], sourceType: "TAILORED_RESUME" }] } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    },
+    {
+      label: "a saved answer to a question only the user can answer",
+      verified: {
+        ...base,
+        packet: { ...base.packet, answers: [{ ...base.packet.answers[0], classification: "LEGAL_ATTESTATION" }] }
+      } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    },
+    {
+      label: "row owned by another user",
+      verified: { ...base, answerRows: [{ ...base.answerRows[0], userId: "someone-else" }] } as VerifiedCurrentAnswerPacket,
+      code: "FILL_INTERNAL"
+    }
+  ];
+  for (const scenario of scenarios) {
+    const state = createFakeState({ policy: switchOffPolicy(), run: createRun({ state: "REVIEW_REQUIRED" }), verified: scenario.verified });
+    await assert.rejects(
+      extensionAcquire(state),
+      (error) => assertFillError(error, scenario.code),
+      scenario.label
+    );
+    assert.equal(state.writes.length, 0, scenario.label);
+  }
+
+  const foreign = createFakeState({ policy: switchOffPolicy(), run: createRun({ userId: "someone-else" }) });
+  await assert.rejects(extensionAcquire(foreign), (error) => assertFillError(error, "FILL_INTERNAL", 404));
+  assert.equal(foreign.writes.length, 0);
+});
+
+test("QA-5 actor kind: omitted means SESSION, and anything else is refused before a transaction", async () => {
+  const omitted = createFakeState({ policy: switchOffPolicy() });
+  await assert.rejects(
+    serviceFor(omitted).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 }),
+    (error) => assertFillError(error, "FILL_POLICY_DENIED", 403)
+  );
+  for (const actorKind of ["extension", "ADMIN", null, 1]) {
+    const state = createFakeState({ policy: switchOffPolicy() });
+    await assert.rejects(
+      extensionAcquire(state, {}, { actorKind }),
+      (error) => assertFillError(error, "FILL_INTERNAL", 500),
+      String(actorKind)
+    );
+    assert.equal(state.transactionOptions.length, 0);
+  }
+});
+
+test("QA-5 written answers (the owner's rule): an AI draft that passed the truth checks fills an extension run unreviewed; a session run must approve it", async () => {
+  const keys = ["1", "2", "3"].map((digit) => digit.repeat(64));
+  const written = (key: string, fingerprint: string, overrides: Partial<AnswerSpec> = {}): AnswerSpec => ({
+    key,
+    fingerprint,
+    sourceType: "GENERATED_WITH_EVIDENCE",
+    classification: "EXPERIENCE",
+    fieldType: "TEXTAREA",
+    value: "I built careful tools for small teams.",
+    ...overrides
+  });
+  const verified = extensionPacket([
+    written(keys[0], "7".repeat(64)),
+    written(keys[1], "8".repeat(64), { classification: "EDUCATION" }),
+    written(keys[2], "9".repeat(64), { value: "Rejected draft" })
+  ]);
+  const state = createFakeState({
+    policy: switchOffPolicy(),
+    run: createRun({ state: "REVIEW_REQUIRED" }),
+    verified,
+    rejectedFieldKeys: [keys[2]]
+  });
+  const result = await extensionAcquire(state);
+  assert.deepEqual(result.eligibleFields.map((field) => [field.normalizedFieldKey, field.proposal]), [
+    [keys[0], { kind: "SCALAR", value: "I built careful tools for small teams." }]
+  ]);
+  const metadata = state.audits[0].metadata as Record<string, unknown>;
+  assert.deepEqual(
+    [metadata.unreviewedSavedAnswerCount, metadata.unreviewedWrittenAnswerCount, metadata.unreviewedDocumentCount],
+    [0, 1, 0]
+  );
+
+  const session = createFakeState({ run: createRun(), verified: extensionPacket([written(keys[0], "7".repeat(64))]) });
+  await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
+  assert.equal(session.writes.length, 0);
 });

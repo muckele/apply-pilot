@@ -8,8 +8,9 @@ import { requireUserId } from "@/lib/user-context";
 // its APPLICATION_RUN_FILL token. Either way the caller is reduced to one userId, and every run
 // service already scopes its queries to { id: runId, userId }, so another user's run is a 404.
 //
-// `kind` is QA-5's seam: it can pass it to acquireFillAttempt to drop the companion-era gates
-// for extension runs. QA-4 changes no gate.
+// `kind` reaches acquireFillAttempt (QA-5): an EXTENSION Fill drops the companion-era gates
+// (re-approving the user's own saved answers, the Assisted Fill switch, "runs once"); a SESSION
+// Fill keeps every one.
 export type ApplicationRunActor = Readonly<{
   userId: string;
   kind: "SESSION" | "EXTENSION";

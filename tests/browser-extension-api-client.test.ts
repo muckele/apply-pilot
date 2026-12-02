@@ -106,3 +106,34 @@ test("completion is the user's own attestation", async () => {
   await client.completeByUser("clz8w7m9a0002qwer1234tyui");
   assert.deepEqual(sent, { attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE" });
 });
+
+test("the extension cannot approve answers: QA-5 fills the user's own saved answers without a per-answer OK", () => {
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async () => json(500, {})
+  });
+  assert.equal("reviewAnswer" in client, false);
+});
+
+test("an expired Fill is recovered through the existing fill-attempt route, with an exact body", async () => {
+  const sent: Array<{ url: string; method: string; body: unknown }> = [];
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async (url, init) => {
+      sent.push({ url, method: String(init.method), body: init.body === undefined ? undefined : JSON.parse(String(init.body)) });
+      return json(200, { state: "READY_FOR_USER_SUBMISSION", stateVersion: 10 });
+    }
+  });
+  await client.fillStatus("clz8w7m9a0002qwer1234tyui");
+  await client.recoverFill("clz8w7m9a0002qwer1234tyui", { fillAttemptId: "6f1c1a52-0000-4000-8000-0000000000bb", expectedStateVersion: 9 });
+  assert.deepEqual(sent, [
+    { url: "http://localhost:3000/api/application-runs/clz8w7m9a0002qwer1234tyui/fill-attempt", method: "GET", body: undefined },
+    {
+      url: "http://localhost:3000/api/application-runs/clz8w7m9a0002qwer1234tyui/fill-attempt",
+      method: "PATCH",
+      body: { action: "RECOVER_EXPIRED", fillAttemptId: "6f1c1a52-0000-4000-8000-0000000000bb", expectedStateVersion: 9 }
+    }
+  ]);
+});

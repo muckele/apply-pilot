@@ -83,7 +83,6 @@ test("Did it go through? Yes records the user's own attestation; Not yet records
 
 test("a gate the server still keeps is named, with what to do", async () => {
   const run = harness.runs.get(RUN_IDS.greenhouse)!;
-  run.fillAttempted = false;
   run.finalize = null;
   run.gate = "FILL_POLICY_DENIED";
   try {
@@ -95,7 +94,9 @@ test("a gate the server still keeps is named, with what to do", async () => {
     const panel = await harness.context.newPage();
     await panel.setViewportSize({ width: 400, height: 900 });
     await panel.goto(`chrome-extension://${EXTENSION_ID}/side-panel.html?tabId=${tabId}`);
-    await panel.waitForFunction(() => document.querySelector("#message")?.textContent?.includes("Turn on Assisted Fill"));
+    await panel.waitForFunction(() => document.querySelector("#message")?.textContent?.includes("can't fill forms on this site"));
+    assert.doesNotMatch(await panel.textContent("body") ?? "", /Assisted Fill|Use this answer|Needs your OK/);
+    assert.equal(await panel.$$eval("button.approve", (nodes) => nodes.length), 0);
     assert.equal(await tab.inputValue("#first_name"), "", "nothing was typed");
     assert.equal(tab.url(), EMPLOYER_URLS.greenhouse);
     await panel.screenshot({ path: `${SHOTS}/side-panel-fill-off.png`, fullPage: true });

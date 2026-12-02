@@ -443,6 +443,7 @@ Whenever a goal is added, Claude places it here, gives it a start trigger and re
    - *Why:* it removes the terminal, the sign-in code and the separate window.
 7. **QA-5: fewer gates for extension runs** (spec decision 2, approved 2026-11-30).
    - No re-approving confirmed details, no Fill switch, no "runs once" box and no Unlock.
+   - Built 2026-12-02 as a draft PR for the owner's merge. Session (companion) runs keep every gate.
 8. **QA-6: live trials on Greenhouse, Lever and Ashby through the extension, then the owner's real search to 20 applications** (Definition of done items 2 and 3).
    - Each run's friction is fixed before the next.
    - Insights (WP1.9) gives weekly numbers.

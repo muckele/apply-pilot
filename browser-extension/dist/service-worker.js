@@ -100,11 +100,15 @@
       ),
       acquireFill: (runId, expectedStateVersion) => request("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion }),
       finalizeFill: (runId, body2) => request("PATCH", `${run(runId)}/fill-attempt`, body2),
-      answerPacket: (runId) => request("GET", `${run(runId)}/answer-packet`),
-      reviewAnswer: (runId, answerId, answerPacketVersion) => request("POST", `${run(runId)}/answers/${encodeURIComponent(answerId)}/review`, {
-        status: "APPROVED",
-        answerPacketVersion
+      fillStatus: (runId) => request("GET", `${run(runId)}/fill-attempt`),
+      // A Fill left running by a closed tab: once its lease has run out, the server marks its
+      // unfinished fields failed and the run can be filled again (QA-5, "press Apply again").
+      recoverFill: (runId, body2) => request("PATCH", `${run(runId)}/fill-attempt`, {
+        action: "RECOVER_EXPIRED",
+        fillAttemptId: body2.fillAttemptId,
+        expectedStateVersion: body2.expectedStateVersion
       }),
+      answerPacket: (runId) => request("GET", `${run(runId)}/answer-packet`),
       completeByUser: (runId) => request("POST", `${run(runId)}/complete-by-user`, {
         attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE"
       })
@@ -386,8 +390,19 @@
       const read = await tab.read();
       if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null };
       if (!isExactRunTarget(read.url, run.applyUrl)) return { phase: "WRONG_PAGE" };
+      let stateVersion = run.stateVersion;
+      if (run.state === "FILLING") {
+        const status = await api2.fillStatus(run.id);
+        if (!status.expiredRecoveryRequired || typeof status.fillAttemptId !== "string") {
+          return { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null };
+        }
+        stateVersion = (await api2.recoverFill(run.id, {
+          fillAttemptId: status.fillAttemptId,
+          expectedStateVersion: status.stateVersion
+        })).stateVersion;
+      }
       const published = await api2.publishInspection(run.id, {
-        expectedStateVersion: run.stateVersion,
+        expectedStateVersion: stateVersion,
         expectedFormInspectionVersion: run.formInspectionVersion,
         expectedAnswerPacketVersion: run.answerPacketVersion,
         observedUrl: read.url,
@@ -401,6 +416,7 @@
         acquired = await api2.acquireFill(run.id, published.run.stateVersion);
       } catch (error) {
         const code = codeOf(error);
+        if (code === "FILL_NO_ELIGIBLE_FIELDS") await tab.highlight(questionsLeftForYou(packet, {}));
         if (isGate(code)) return { phase: "WAITING", gate: code, packet };
         throw error;
       }
@@ -459,8 +475,6 @@
       case "TAB_STATE":
       case "COMPLETE":
         return exactKeys2(value, ["channel", "request", "tabId"]) && validTab ? value : null;
-      case "APPROVE":
-        return exactKeys2(value, ["channel", "request", "tabId", "answerId"]) && validTab && typeof value.answerId === "string" && /^[a-z0-9]{20,40}$/.test(value.answerId) ? value : null;
       default:
         return null;
     }
@@ -633,17 +647,6 @@
         if (!state?.run) return { error: "NO_RUN" };
         await (await api()).completeByUser(state.run.id);
         state.phase = "COMPLETED";
-        await saveState(request.tabId, state);
-        return { state };
-      }
-      case "APPROVE": {
-        const state = await loadState(request.tabId);
-        const outcome = state?.outcome;
-        if (!state?.run || !outcome || !("packet" in outcome) || !outcome.packet) return { error: "NO_PACKET" };
-        const client = await api();
-        await client.reviewAnswer(state.run.id, request.answerId, outcome.packet.answerPacketVersion);
-        const refreshed = await client.answerPacket(state.run.id);
-        if (refreshed.current) state.outcome = { ...outcome, packet: refreshed.current };
         await saveState(request.tabId, state);
         return { state };
       }

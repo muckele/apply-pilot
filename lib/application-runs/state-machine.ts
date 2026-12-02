@@ -16,12 +16,15 @@ export const ALLOWED_RUN_TRANSITIONS: Record<ApplicationRunState, readonly Appli
   DRAFT: ["PREPARING", "BLOCKED", "CANCELLED"],
   PREPARING: ["READY", "REVIEW_REQUIRED", "BLOCKED", "FAILED", "CANCELLED"],
   READY: ["REVIEW_REQUIRED", "FILLING", "COMPLETED_BY_USER", "CANCELLED"],
-  REVIEW_REQUIRED: ["READY", "READY_FOR_USER_SUBMISSION", "CANCELLED"],
+  // QA-5: REVIEW_REQUIRED -> FILLING and READY_FOR_USER_SUBMISSION -> FILLING are extension Fills
+  // only (an unacknowledged packet of the user's own saved answers, or pressing Apply again). The
+  // session (companion) path still acquires only from READY with no earlier attempt (fill-attempt.ts).
+  REVIEW_REQUIRED: ["READY", "FILLING", "READY_FOR_USER_SUBMISSION", "CANCELLED"],
   // BLOCKED -> BLOCKED is a gate re-evaluation that refreshes blockingReason, not a no-op.
   BLOCKED: ["PREPARING", "BLOCKED", "CANCELLED"],
   FAILED: ["PREPARING", "BLOCKED", "CANCELLED"],
   FILLING: ["READY_FOR_USER_SUBMISSION", "CANCELLED"],
-  READY_FOR_USER_SUBMISSION: ["REVIEW_REQUIRED", "COMPLETED_BY_USER", "CANCELLED"],
+  READY_FOR_USER_SUBMISSION: ["REVIEW_REQUIRED", "FILLING", "COMPLETED_BY_USER", "CANCELLED"],
   COMPLETED_BY_USER: [],
   CANCELLED: []
 };

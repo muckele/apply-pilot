@@ -143,12 +143,16 @@ export function createExtensionApiClient(input: Readonly<{
     acquireFill: (runId: string, expectedStateVersion: number) =>
       request<unknown>("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion }),
     finalizeFill: (runId: string, body: unknown) => request<unknown>("PATCH", `${run(runId)}/fill-attempt`, body),
-    answerPacket: (runId: string) => request<{ runId: string; current: PublicPacket | null }>("GET", `${run(runId)}/answer-packet`),
-    reviewAnswer: (runId: string, answerId: string, answerPacketVersion: number) =>
-      request<unknown>("POST", `${run(runId)}/answers/${encodeURIComponent(answerId)}/review`, {
-        status: "APPROVED",
-        answerPacketVersion
+    fillStatus: (runId: string) => request<FillStatus>("GET", `${run(runId)}/fill-attempt`),
+    // A Fill left running by a closed tab: once its lease has run out, the server marks its
+    // unfinished fields failed and the run can be filled again (QA-5, "press Apply again").
+    recoverFill: (runId: string, body: { fillAttemptId: string; expectedStateVersion: number }) =>
+      request<{ state: string; stateVersion: number }>("PATCH", `${run(runId)}/fill-attempt`, {
+        action: "RECOVER_EXPIRED",
+        fillAttemptId: body.fillAttemptId,
+        expectedStateVersion: body.expectedStateVersion
       }),
+    answerPacket: (runId: string) => request<{ runId: string; current: PublicPacket | null }>("GET", `${run(runId)}/answer-packet`),
     completeByUser: (runId: string) =>
       request<{ run: { state: string } }>("POST", `${run(runId)}/complete-by-user`, {
         attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE"
@@ -157,6 +161,14 @@ export function createExtensionApiClient(input: Readonly<{
 }
 
 export type ExtensionApiClient = ReturnType<typeof createExtensionApiClient>;
+
+export type FillStatus = Readonly<{
+  state: string;
+  stateVersion: number;
+  fillAttemptId: string | null;
+  leaseLive: boolean;
+  expiredRecoveryRequired: boolean;
+}>;
 
 // The owner-safe packet as GET /answer-packet and the publish route return it.
 export type PublicPacketAnswer = Readonly<{
