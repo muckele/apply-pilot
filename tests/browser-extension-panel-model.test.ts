@@ -128,7 +128,7 @@ test("each gate the server still keeps has plain copy, and none asks for a gate 
     ["FILL_POLICY_DENIED", /can't fill forms on this site/],
     ["FILL_REVIEW_REQUIRED", /hasn't read this form's questions yet/],
     ["FILL_NO_ELIGIBLE_FIELDS", /no saved answers for this form/],
-    ["FILL_ALREADY_IN_PROGRESS", /already filling/],
+    ["FILL_ALREADY_IN_PROGRESS", /already filling this job's form in another tab\. Check that tab\. If you closed it, press Apply again in about 10 minutes\./],
     ["FILL_STALE", /changed/]
   ];
   for (const [gate, copy] of expectations) {
