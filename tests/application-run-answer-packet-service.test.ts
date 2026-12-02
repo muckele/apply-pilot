@@ -882,9 +882,9 @@ test("owner-safe choice projection preserves the pinned packet hash and exact re
     inspectionReport: choiceInspection
   }));
 
-  // Pinned for classifier v3 (QA-1). The v2 pin was 39c13d14… and the v1 pin d8a1d062…; the radio
-  // field stays excluded, so the only input change is the version.
-  assert.equal(first.packetHash, "949d8f7a0d5fb06ad91fce323d523d233d0f5ae1d2392a7a475f7957135cb738");
+  // Pinned for classifier v4 (QA-2c). The v3 pin was 949d8f7a…, the v2 pin 39c13d14… and the v1
+  // pin d8a1d062…; the radio field stays excluded, so the only input change is the version.
+  assert.equal(first.packetHash, "ab1dc21dc4763843097534b8180672f4e2c2a600f3207de31f43b7379a130183");
   assert.deepEqual(first.packet.answers[0].choices, [
     {
       key: "a9c9e34d4cb7ae5e7596dd4f6f096bd7f0ca2f8bec27df13977ef599a51badc7",
@@ -1438,6 +1438,30 @@ test("document references bind exact content and ignore cover-letter title-only 
 
   assert.equal(first.packet.answers.every((answer) => answer.proposal?.kind === "DOCUMENT_REFERENCE"), true);
   assert.equal(replay.replayed, true);
+});
+
+test("an upload that won't take a Word file is left for the applicant, with the plain reason (QA-2c)", async () => {
+  const database = configuredDocumentDatabase();
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      field({
+        question: "Upload resume",
+        fieldType: "FILE_UPLOAD",
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, acceptedFileTypes: ["PDF"] }
+      }),
+      field({
+        question: "Upload cover letter",
+        fieldType: "FILE_UPLOAD",
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, acceptedFileTypes: ["DOCX", "PDF"] }
+      })
+    ])
+  }));
+  const bySemantic = new Map(database.state.packetAnswers.map((answer) => [answer.semanticFieldKey, answer]));
+  assert.equal(bySemantic.get("document.resume")?.disposition, "MANUAL_ONLY");
+  assert.equal(bySemantic.get("document.resume")?.dispositionReason, "INVALID_SOURCE_VALUE");
+  assert.equal(bySemantic.get("document.cover_letter")?.disposition, "PROPOSABLE");
 });
 
 test("document absence is manual-only, and stale resume/cover bindings fail closed without publication", async () => {

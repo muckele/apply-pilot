@@ -8,6 +8,7 @@ import {
   companionStatusSentence,
   connectionLabel,
   dispositionLabel,
+  dispositionReasonLabel,
   fieldTypeLabel,
   manualCategoryLabel,
   RAW_CONTROL_PAGE_CODES,
@@ -96,4 +97,14 @@ test("the raw-code list covers every enum the control page could show", () => {
   ]) {
     assert.equal(RAW_CONTROL_PAGE_CODES.includes(code), true, `missing ${code}`);
   }
+});
+
+test("a file upload that won't take the Word file says so plainly (QA-2c)", () => {
+  assert.equal(
+    dispositionReasonLabel("INVALID_SOURCE_VALUE", "FILE_UPLOAD"),
+    "This upload doesn't take Word files, so attach your file yourself."
+  );
+  assert.equal(dispositionReasonLabel("INVALID_SOURCE_VALUE", "TEXT"), "The saved detail doesn't fit this field.");
+  assert.equal(dispositionReasonLabel("INVALID_SOURCE_VALUE"), "The saved detail doesn't fit this field.");
+  assert.equal(dispositionReasonLabel("NO_SELECTED_DOCUMENT", "FILE_UPLOAD"), "No document is chosen for this application.");
 });

@@ -161,7 +161,14 @@ export function dispositionLabel(disposition: ApplicationAnswerDisposition): str
   return DISPOSITION_LABELS[disposition];
 }
 
-export function dispositionReasonLabel(reason: ApplicationAnswerDispositionReason): string {
+export function dispositionReasonLabel(
+  reason: ApplicationAnswerDispositionReason,
+  fieldType?: ApplicationFormFieldType
+): string {
+  // The approved résumé and cover letter are Word files (QA-2c).
+  if (reason === "INVALID_SOURCE_VALUE" && fieldType === "FILE_UPLOAD") {
+    return "This upload doesn't take Word files, so attach your file yourself.";
+  }
   return DISPOSITION_REASON_LABELS[reason];
 }
 

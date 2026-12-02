@@ -1078,6 +1078,11 @@ function documentResolution(
   if (!document || !contentHash) {
     return assertDisposition(field, downgradedAnswer(field, "NO_SELECTED_DOCUMENT"));
   }
+  // QA-2c: the approved document is a Word file; an upload that won't take one is the user's.
+  const acceptedFileTypes = field.constraints.acceptedFileTypes;
+  if (acceptedFileTypes.length > 0 && !acceptedFileTypes.includes("DOCX")) {
+    return assertDisposition(field, downgradedAnswer(field, "INVALID_SOURCE_VALUE"));
+  }
   const artifactType = isResume ? "RESUME" : "COVER_LETTER";
   const sourceType = isResume ? "TAILORED_RESUME" : "COVER_LETTER";
   const sourceCategory = isResume ? "TAILORED_RESUME" : "COVER_LETTER";

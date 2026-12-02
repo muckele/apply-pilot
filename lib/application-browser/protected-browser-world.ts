@@ -1502,8 +1502,12 @@ function installProtectedBrowserWorld(input: Readonly<{
             const restrictions = acceptedFileTypes(source);
             const multiple = source.hasAttribute("multiple");
             if (multiple && restrictions.unknown) fail("FORM_STRUCTURE_UNSUPPORTED");
+            // A list that names DOCX takes the approved document whatever else it names (an
+            // Ashby résumé input also lists formats such as .odt). Without DOCX an unknown entry
+            // could be a wildcard, so the field stays the applicant's (QA-2c).
+            const unknownWithoutDocx = restrictions.unknown && !restrictions.accepted.includes("DOCX");
             // A directory picker (webkitdirectory) selects many files: never a single upload.
-            const field = restrictions.unknown || source.hasAttribute("webkitdirectory") ? unsupportedField(
+            const field = unknownWithoutDocx || source.hasAttribute("webkitdirectory") ? unsupportedField(
               question, helpText, "UNSUPPORTED_CONTROL", required
             ) : {
               question,
@@ -2286,7 +2290,18 @@ function installProtectedBrowserWorld(input: Readonly<{
       }
     }][0];
     observeRoot(operationContext(), document);
+    // QA-2c (review S1): once the applicant puts a file into this page themselves, by choosing
+    // one (a trusted change on a file input) or dropping one (a trusted drop), Fill attaches no
+    // document here. Many upload widgets take the file and empty the native input, so the
+    // writer could not otherwise tell the applicant's own upload from an empty field.
+    let applicantChoseFile = false;
     const onApplicantState = [(event: Event) => {
+      if (
+        event.isTrusted &&
+        event.type === "change" &&
+        event.target instanceof NativeHTMLInputElement &&
+        inputKind(event.target) === "file"
+      ) applicantChoseFile = true;
       const owned = ownedWriterEventWindow;
       if (owned) {
         if (
@@ -2303,6 +2318,10 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     nativeApply(nativeAddEventListener, protectedWindow, ["input", onApplicantState, true]);
     nativeApply(nativeAddEventListener, protectedWindow, ["change", onApplicantState, true]);
+    const onApplicantDrop = [(event: Event) => {
+      if (event.isTrusted) applicantChoseFile = true;
+    }][0];
+    nativeApply(nativeAddEventListener, protectedWindow, ["drop", onApplicantDrop, true]);
 
     const isStyleRiskRelated = [(context: OperationContext, target: EventTarget | null): boolean => {
       return target instanceof NativeNode && isRelated(context, target);
@@ -2973,7 +2992,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
             const currentFiles = nativeApply(nativeInputFilesGet, fileInput, []) as FileList | null;
             if (currentFiles === null) return failed("TARGET_INVALID");
-            if (nativeApply(nativeFileListLengthGet, currentFiles, []) !== 0) {
+            if (applicantChoseFile || nativeApply(nativeFileListLengthGet, currentFiles, []) !== 0) {
               return plain([["status", "PRESERVED_EXISTING"]]);
             }
 
