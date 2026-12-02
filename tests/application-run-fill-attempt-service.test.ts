@@ -2696,3 +2696,23 @@ test("a session Fill still needs the user's own approval of the résumé", async
     (error: unknown) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409)
   );
 });
+
+test("two inputs asking for the same document get neither: one document per type per attempt (review F5)", async () => {
+  const packet = createDocumentPacket();
+  const resumeField = packet.fieldsByKey.get(RESUME_FIELD_KEY)!;
+  const resumeAnswer = packet.packet.answers.find((answer) => answer.normalizedFieldKey === RESUME_FIELD_KEY)!;
+  const resumeRow = packet.answerRows.find((row) => row.normalizedFieldKey === RESUME_FIELD_KEY)!;
+  const secondKey = "9".repeat(64);
+  const secondFingerprint = "8".repeat(64);
+  const twice = {
+    ...packet,
+    packet: { ...packet.packet, answers: [...packet.packet.answers, { ...resumeAnswer, normalizedFieldKey: secondKey, fieldFingerprint: secondFingerprint }] },
+    answerRows: [...packet.answerRows, { ...resumeRow, id: "answer-resume-2", normalizedFieldKey: secondKey, fieldFingerprint: secondFingerprint }],
+    fieldsByKey: new Map<string, unknown>([...packet.fieldsByKey, [secondKey, { ...resumeField, normalizedFieldKey: secondKey, fieldFingerprint: secondFingerprint }]])
+  } as unknown as VerifiedCurrentAnswerPacket;
+  const state = createFakeState({ run: documentRun(), verified: twice });
+  const result = await serviceFor(state).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
+  });
+  assert.deepEqual(result.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
+});

@@ -53,7 +53,7 @@ test("GET authenticates, validates, rate limits and returns the issued document 
   assert.deepEqual(calls, [
     "auth",
     ["rate", `application-runs:fill-attempt:document:${USER_ID}`, 20, 60_000],
-    ["issue", { userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }]
+    ["issue", { userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY, actorKind: "SESSION", tokenId: null }]
   ]);
 });
 
@@ -108,6 +108,13 @@ test("the signed-in session (the companion) and the extension's own token both f
     }));
     const response = await handlers.GET(request(), context());
     assert.equal(response.status, 200, actor.kind);
-    assert.deepEqual(calls, [{ userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }]);
+    assert.deepEqual(calls, [{
+      userId: USER_ID,
+      runId: RUN_ID,
+      fillAttemptId: ATTEMPT_ID,
+      normalizedFieldKey: FIELD_KEY,
+      actorKind: actor.kind,
+      tokenId: actor.tokenId
+    }]);
   }
 });

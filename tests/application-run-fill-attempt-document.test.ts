@@ -542,3 +542,17 @@ test("a row's review facts must agree with its status (review N1)", async () => 
   (pendingRow as { reviewedByUser: boolean }).reviewedByUser = true;
   await assert.rejects(serviceFor(pendingButReviewed).service.issueFillAttemptDocument(input()), refusedWith("FILL_INTERNAL"));
 });
+
+test("the issue record names who fetched the document: the companion's session or the extension's token (review F2)", async () => {
+  const extension = fakeState();
+  await serviceFor(extension).service.issueFillAttemptDocument(input(RESUME_KEY, { actorKind: "EXTENSION", tokenId: "tok_synthetic_1" }));
+  const metadata = extension.state.audits[0].metadata as Record<string, unknown>;
+  assert.equal(metadata.actorKind, "EXTENSION");
+  assert.equal(metadata.tokenId, "tok_synthetic_1");
+
+  const session = fakeState();
+  await serviceFor(session).service.issueFillAttemptDocument(input(RESUME_KEY, { actorKind: "SESSION", tokenId: null }));
+  const sessionMetadata = session.state.audits[0].metadata as Record<string, unknown>;
+  assert.equal(sessionMetadata.actorKind, "SESSION");
+  assert.equal(sessionMetadata.tokenId, null);
+});

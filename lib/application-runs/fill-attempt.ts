@@ -578,6 +578,13 @@ async function gateDocumentFields(
     select: { stepKey: true, artifactReference: true }
   });
   const sentFieldKeys = new Set(sent.map((step) => step.stepKey.slice(step.stepKey.lastIndexOf(":") + 1)));
+  // One document field per document type: if two inputs ask for the résumé, neither gets it
+  // and both are left for the user (review F5).
+  const perType = new Map<string, number>();
+  for (const candidate of candidates) {
+    if (candidate.proposal.kind !== "DOCUMENT_REFERENCE") continue;
+    perType.set(candidate.proposal.artifactType, (perType.get(candidate.proposal.artifactType) ?? 0) + 1);
+  }
   return candidates.filter((candidate) => {
     if (candidate.fieldType !== "FILE_UPLOAD") return true;
     const proposal = candidate.proposal;
@@ -591,6 +598,7 @@ async function gateDocumentFields(
     }
     const accepted = field.constraints.acceptedFileTypes;
     if (field.constraints.multiple || (accepted.length > 0 && !accepted.includes("DOCX"))) return false;
+    if ((perType.get(proposal.artifactType) ?? 0) !== 1) return false;
     return !sentFieldKeys.has(candidate.normalizedFieldKey);
   });
 }

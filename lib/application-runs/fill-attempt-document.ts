@@ -38,7 +38,10 @@ const inputSchema = z.object({
   userId: z.string().trim().min(1).max(128),
   runId: z.string().cuid(),
   fillAttemptId: z.string().uuid(),
-  normalizedFieldKey: z.string().regex(/^[a-f0-9]{64}$/)
+  normalizedFieldKey: z.string().regex(/^[a-f0-9]{64}$/),
+  // Who asked, for the issue record (review F2).
+  actorKind: z.enum(["SESSION", "EXTENSION"]).default("SESSION"),
+  tokenId: z.string().min(1).max(128).nullable().default(null)
 }).strict();
 
 const CLOSED_CODES = new Set([
@@ -439,6 +442,8 @@ export function createFillAttemptDocumentService(dependencies: FillAttemptDocume
               runId: run.id,
               fillAttemptId: parsed.fillAttemptId,
               normalizedFieldKey: parsed.normalizedFieldKey,
+              actorKind: parsed.actorKind,
+              tokenId: parsed.tokenId,
               artifactType: document.artifactType,
               documentId: document.documentId,
               fileSha256,
