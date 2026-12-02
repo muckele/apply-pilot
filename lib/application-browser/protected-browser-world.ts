@@ -34,11 +34,22 @@ export const PROTECTED_WRITABLE_FIELD_TYPES = [
   "SELECT_ONE",
   "RADIO_GROUP",
   "CHECKBOX_BOOLEAN",
-  "CHECKBOX_GROUP"
+  "CHECKBOX_GROUP",
+  "FILE_UPLOAD"
 ] as const;
 
 // A checkbox-group proposal names at most this many options (the answer-packet limit).
 const PROTECTED_MAX_CHECKBOX_GROUP_OPTION_KEYS = 20;
+
+// D-J attachments: the approved résumé or cover letter, rendered as DOCX by the server.
+export const PROTECTED_MAX_ATTACHMENT_BYTES = 2 * 1_024 * 1_024;
+export const PROTECTED_ATTACHMENT_MEDIA_TYPE =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+// The only names the server's document export issues (lib/application-runs/document-export.ts).
+export const PROTECTED_ATTACHMENT_FILE_NAMES = [
+  "apply-pilot-resume.docx",
+  "apply-pilot-cover-letter.docx"
+] as const;
 
 const PROTECTED_WORLD_LIMITS = {
   schemaVersion: FORM_INSPECTION_SCHEMA_VERSION,
@@ -51,6 +62,9 @@ const PROTECTED_WORLD_LIMITS = {
   autocomplete: APPLICATION_FORM_AUTOCOMPLETE_VALUES,
   writableFieldTypes: PROTECTED_WRITABLE_FIELD_TYPES,
   maxCheckboxGroupOptionKeys: PROTECTED_MAX_CHECKBOX_GROUP_OPTION_KEYS,
+  maxAttachmentBytes: PROTECTED_MAX_ATTACHMENT_BYTES,
+  attachmentMediaType: PROTECTED_ATTACHMENT_MEDIA_TYPE,
+  attachmentFileNames: PROTECTED_ATTACHMENT_FILE_NAMES,
   operationWorkLimit: PROTECTED_BROWSER_OPERATION_WORK_LIMIT
 } as const;
 
@@ -74,6 +88,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     const NativeHTMLOptionElement = HTMLOptionElement;
     const NativeHTMLFormElement = HTMLFormElement;
     const NativeEvent = Event;
+    const NativeFile = File;
+    const NativeDataTransfer = DataTransfer;
+    const NativeUint8Array = Uint8Array;
+    const NativeUint32Array = Uint32Array;
+    const nativeAtob = atob;
     const nativeApply = Reflect.apply;
     const nativeCreate = Object.create;
     const nativeDefineProperty = Object.defineProperty;
@@ -93,6 +112,13 @@ function installProtectedBrowserWorld(input: Readonly<{
     const inputDisabledDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "disabled");
     const inputTypeDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "type");
     const inputCheckedDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "checked");
+    const inputFilesDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "files");
+    const inputMultipleDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "multiple");
+    const dataTransferItemsDescriptor = nativeGetOwnPropertyDescriptor(NativeDataTransfer.prototype, "items");
+    const dataTransferFilesDescriptor = nativeGetOwnPropertyDescriptor(NativeDataTransfer.prototype, "files");
+    const fileListLengthDescriptor = nativeGetOwnPropertyDescriptor(FileList.prototype, "length");
+    const nativeFileListItem = FileList.prototype.item;
+    const nativeDataTransferItemListAdd = DataTransferItemList.prototype.add;
     // A form's named controls can shadow `form.elements`, and named elements can shadow
     // `document.forms`; the prototype getters cannot be shadowed.
     const formElementsDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLFormElement.prototype, "elements");
@@ -113,6 +139,15 @@ function installProtectedBrowserWorld(input: Readonly<{
       typeof inputTypeDescriptor?.get !== "function" ||
       typeof inputCheckedDescriptor?.get !== "function" ||
       typeof inputCheckedDescriptor.set !== "function" ||
+      typeof inputFilesDescriptor?.get !== "function" ||
+      typeof inputFilesDescriptor.set !== "function" ||
+      typeof inputMultipleDescriptor?.get !== "function" ||
+      typeof dataTransferItemsDescriptor?.get !== "function" ||
+      typeof dataTransferFilesDescriptor?.get !== "function" ||
+      typeof fileListLengthDescriptor?.get !== "function" ||
+      typeof nativeFileListItem !== "function" ||
+      typeof nativeDataTransferItemListAdd !== "function" ||
+      typeof nativeAtob !== "function" ||
       typeof formElementsDescriptor?.get !== "function" ||
       typeof documentFormsDescriptor?.get !== "function" ||
       typeof textAreaValueDescriptor?.get !== "function" ||
@@ -135,6 +170,12 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeInputTypeGet = inputTypeDescriptor.get;
     const nativeInputCheckedGet = inputCheckedDescriptor.get;
     const nativeInputCheckedSet = inputCheckedDescriptor.set;
+    const nativeInputFilesGet = inputFilesDescriptor.get;
+    const nativeInputFilesSet = inputFilesDescriptor.set;
+    const nativeInputMultipleGet = inputMultipleDescriptor.get;
+    const nativeDataTransferItemsGet = dataTransferItemsDescriptor.get;
+    const nativeDataTransferFilesGet = dataTransferFilesDescriptor.get;
+    const nativeFileListLengthGet = fileListLengthDescriptor.get;
     const nativeFormElementsGet = formElementsDescriptor.get;
     const nativeDocumentFormsGet = documentFormsDescriptor.get;
     const nativeTextAreaValueGet = textAreaValueDescriptor.get;
@@ -297,6 +338,85 @@ function installProtectedBrowserWorld(input: Readonly<{
       fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_BOOLEAN" || fieldType === "CHECKBOX_GROUP"][0];
     const isChoiceWriterFieldType = [(fieldType: string): boolean =>
       fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP"][0];
+    // A single-file native input. `inputType` and `isMultiple` are the caller's reads, so the
+    // writer can use its sealed native getters.
+    const classifyFileWriterTarget = [(
+      context: OperationContext,
+      control: Element,
+      choices: readonly Element[],
+      inputType: (input: HTMLInputElement) => string,
+      isMultiple: (input: HTMLInputElement) => boolean
+    ): ProtectedWriterFieldType | null => {
+      if (
+        !(control instanceof NativeHTMLInputElement) ||
+        choices.length !== 0 ||
+        isNativeCustomCombobox(context, control) ||
+        inputType(control).toLowerCase() !== "file" ||
+        isMultiple(control) ||
+        control.hasAttribute("webkitdirectory")
+      ) return null;
+      return "FILE_UPLOAD";
+    }][0];
+    // Synchronous SHA-256 (FIPS 180-4), so the atomic writer can check an attachment's
+    // bytes against the approved hash without awaiting WebCrypto. Callers bound the input
+    // to limits.maxAttachmentBytes; 2 MiB hashes in about 50 ms.
+    const sha256Constants = new NativeUint32Array([
+      0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+      0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+      0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+      0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+      0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+      0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+      0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+      0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+    ]);
+    const sha256Hex = [(bytes: Uint8Array): string => {
+      const state = new NativeUint32Array([
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19
+      ]);
+      const paddedLength = Math.ceil((bytes.length + 9) / 64) * 64;
+      const padded = new NativeUint8Array(paddedLength);
+      padded.set(bytes);
+      padded[bytes.length] = 0x80;
+      const bitLength = bytes.length * 8;
+      padded[paddedLength - 5] = Math.floor(bitLength / 0x100000000) & 0xff;
+      padded[paddedLength - 4] = (bitLength >>> 24) & 0xff;
+      padded[paddedLength - 3] = (bitLength >>> 16) & 0xff;
+      padded[paddedLength - 2] = (bitLength >>> 8) & 0xff;
+      padded[paddedLength - 1] = bitLength & 0xff;
+      const schedule = new NativeUint32Array(64);
+      for (let offset = 0; offset < paddedLength; offset += 64) {
+        for (let index = 0; index < 16; index += 1) {
+          const at = offset + index * 4;
+          schedule[index] = ((padded[at] << 24) | (padded[at + 1] << 16) | (padded[at + 2] << 8) | padded[at + 3]) >>> 0;
+        }
+        for (let index = 16; index < 64; index += 1) {
+          const early = schedule[index - 15];
+          const late = schedule[index - 2];
+          const sigma0 = ((early >>> 7) | (early << 25)) ^ ((early >>> 18) | (early << 14)) ^ (early >>> 3);
+          const sigma1 = ((late >>> 17) | (late << 15)) ^ ((late >>> 19) | (late << 13)) ^ (late >>> 10);
+          schedule[index] = (schedule[index - 16] + sigma0 + schedule[index - 7] + sigma1) >>> 0;
+        }
+        let a = state[0], b = state[1], c = state[2], d = state[3];
+        let e = state[4], f = state[5], g = state[6], h = state[7];
+        for (let index = 0; index < 64; index += 1) {
+          const sum1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+          const choice = (e & f) ^ (~e & g);
+          const temp1 = (h + sum1 + choice + sha256Constants[index] + schedule[index]) >>> 0;
+          const sum0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+          const majority = (a & b) ^ (a & c) ^ (b & c);
+          const temp2 = (sum0 + majority) >>> 0;
+          h = g; g = f; f = e; e = (d + temp1) >>> 0; d = c; c = b; b = a; a = (temp1 + temp2) >>> 0;
+        }
+        state[0] = (state[0] + a) >>> 0; state[1] = (state[1] + b) >>> 0;
+        state[2] = (state[2] + c) >>> 0; state[3] = (state[3] + d) >>> 0;
+        state[4] = (state[4] + e) >>> 0; state[5] = (state[5] + f) >>> 0;
+        state[6] = (state[6] + g) >>> 0; state[7] = (state[7] + h) >>> 0;
+      }
+      let hex = "";
+      for (let index = 0; index < 8; index += 1) hex += state[index].toString(16).padStart(8, "0");
+      return hex;
+    }][0];
     const composedParent = [(node: Node): Node | null | false => {
       const assignedSlot = (node as Node & { assignedSlot?: HTMLSlotElement | null }).assignedSlot;
       if (assignedSlot) return assignedSlot;
@@ -1382,7 +1502,8 @@ function installProtectedBrowserWorld(input: Readonly<{
             const restrictions = acceptedFileTypes(source);
             const multiple = source.hasAttribute("multiple");
             if (multiple && restrictions.unknown) fail("FORM_STRUCTURE_UNSUPPORTED");
-            const field = restrictions.unknown ? unsupportedField(
+            // A directory picker (webkitdirectory) selects many files: never a single upload.
+            const field = restrictions.unknown || source.hasAttribute("webkitdirectory") ? unsupportedField(
               question, helpText, "UNSUPPORTED_CONTROL", required
             ) : {
               question,
@@ -2392,6 +2513,14 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (field.fieldType !== rawBinding.fieldType) return reject();
             const liveFieldType = isCheckableWriterFieldType(rawBinding.fieldType)
               ? classifyCheckableWriterTarget(context, field.control, field.choices, (input) => input.type)
+              : rawBinding.fieldType === "FILE_UPLOAD"
+              ? classifyFileWriterTarget(
+                context,
+                field.control,
+                field.choices,
+                (input) => input.type,
+                (input) => input.multiple
+              )
               : classifyNativeWriterFieldType(
                 field.control,
                 field.control instanceof NativeHTMLInputElement ? field.control.type : null,
@@ -2587,6 +2716,25 @@ function installProtectedBrowserWorld(input: Readonly<{
                 if (typeof optionKey === "string") seenOptionKeys.add(optionKey);
               }
             }
+          } else if (request.fieldType === "FILE_UPLOAD") {
+            // An attachment carries its own bytes. Everything here is shape and bounds; the
+            // bytes are decoded and hashed only after the target is proven current.
+            const proposal = exactInput(request.proposal, ["kind", "fileName", "mediaType", "byteLength", "sha256", "base64"])
+              ? request.proposal
+              : null;
+            validProposal = proposal !== null &&
+              proposal.kind === "FILE" &&
+              proposal.mediaType === limits.attachmentMediaType &&
+              typeof proposal.fileName === "string" &&
+              (limits.attachmentFileNames as readonly string[]).includes(proposal.fileName) &&
+              Number.isSafeInteger(proposal.byteLength) &&
+              (proposal.byteLength as number) >= 1 &&
+              (proposal.byteLength as number) <= limits.maxAttachmentBytes &&
+              typeof proposal.sha256 === "string" &&
+              /^[a-f0-9]{64}$/u.test(proposal.sha256) &&
+              typeof proposal.base64 === "string" &&
+              proposal.base64.length === 4 * Math.ceil((proposal.byteLength as number) / 3) &&
+              /^[A-Za-z0-9+/]*={0,2}$/u.test(proposal.base64);
           } else if (request.fieldType === "CHECKBOX_BOOLEAN") {
             validProposal = exactInput(request.proposal, ["kind", "value"]) &&
               request.proposal.kind === "BOOLEAN" &&
@@ -2619,6 +2767,14 @@ function installProtectedBrowserWorld(input: Readonly<{
               target.control,
               currentFields[target.fieldIndex].choices,
               (input) => nativeApply(nativeInputTypeGet, input, []) as string
+            )
+            : target.fieldType === "FILE_UPLOAD"
+            ? classifyFileWriterTarget(
+              context,
+              target.control,
+              currentFields[target.fieldIndex].choices,
+              (input) => nativeApply(nativeInputTypeGet, input, []) as string,
+              (input) => Boolean(nativeApply(nativeInputMultipleGet, input, []))
             )
             : classifyNativeWriterFieldType(
               target.control,
@@ -2792,6 +2948,111 @@ function installProtectedBrowserWorld(input: Readonly<{
             refreshObservation(context);
             if (owned.unexpected || owned.index !== owned.expected.length) {
               return failed("UNEXPECTED_ACTIVITY");
+            }
+            candidate.writerEpoch = applicantStateEpoch;
+            ownedWriterEventWindow = null;
+            return plain([["status", "FILLED"]]);
+          }
+
+          if (target.fieldType === "FILE_UPLOAD") {
+            if (!(target.control instanceof NativeHTMLInputElement) || target.choices.length !== 0) {
+              return failed("TARGET_INVALID");
+            }
+            const fileInput = target.control;
+            const sealedField = graph.report.forms[target.sourceOrdinal.form]
+              ?.sections[target.sourceOrdinal.section]
+              ?.fields[target.sourceOrdinal.field];
+            if (!sealedField || sealedField.fieldType !== "FILE_UPLOAD" || sealedField.constraints.multiple) {
+              return failed("TARGET_INVALID");
+            }
+            const acceptedTypes = sealedField.constraints.acceptedFileTypes;
+            if (
+              nativeApply(nativeInputDisabledGet, fileInput, []) ||
+              nativeApply(nativeMatches, fileInput, [":disabled"]) ||
+              (acceptedTypes.length > 0 && !acceptedTypes.includes("DOCX"))
+            ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+            const currentFiles = nativeApply(nativeInputFilesGet, fileInput, []) as FileList | null;
+            if (currentFiles === null) return failed("TARGET_INVALID");
+            if (nativeApply(nativeFileListLengthGet, currentFiles, []) !== 0) {
+              return plain([["status", "PRESERVED_EXISTING"]]);
+            }
+
+            // Decode and hash before touching the page: a wrong size or hash attaches nothing.
+            const attachment = request.proposal as Readonly<{
+              fileName: string;
+              mediaType: string;
+              byteLength: number;
+              sha256: string;
+              base64: string;
+            }>;
+            let binary: string;
+            try {
+              binary = nativeAtob(attachment.base64);
+            } catch {
+              return failed("TARGET_INVALID");
+            }
+            if (binary.length !== attachment.byteLength) return failed("TARGET_INVALID");
+            const bytes = new NativeUint8Array(binary.length);
+            for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+            if (sha256Hex(bytes) !== attachment.sha256) return failed("TARGET_INVALID");
+            const file = new NativeFile([bytes], attachment.fileName, { type: attachment.mediaType });
+            const transfer = new NativeDataTransfer();
+            nativeApply(nativeDataTransferItemListAdd, nativeApply(nativeDataTransferItemsGet, transfer, []), [file]);
+            const fileList = nativeApply(nativeDataTransferFilesGet, transfer, []) as FileList;
+            if (nativeApply(nativeFileListLengthGet, fileList, []) !== 1) return failed("TARGET_INVALID");
+
+            const owned: OwnedWriterEventWindow = {
+              expected: nativeFreeze([
+                nativeFreeze({ target: fileInput, type: "input" }),
+                nativeFreeze({ target: fileInput, type: "change" })
+              ]),
+              index: 0,
+              unexpected: false
+            };
+            if (ownedWriterEventWindow !== null) return failed("UNEXPECTED_ACTIVITY");
+            ownedWriterEventWindow = owned;
+            mutationStarted = true;
+            // From here on the page's listeners may already hold the bytes (an upload handler
+            // can send them on change), so every failure is WRITE_FAILED: possibly delivered,
+            // never re-attached, and the user is told to check the field.
+            nativeApply(nativeInputFilesSet, fileInput, [fileList]);
+            const fileInputEvent = new NativeEvent("input", {
+              bubbles: true,
+              cancelable: false,
+              composed: false
+            });
+            nativeApply(nativeDispatchEvent, fileInput, [fileInputEvent]);
+            const fileChangeEvent = new NativeEvent("change", {
+              bubbles: true,
+              cancelable: false,
+              composed: false
+            });
+            nativeApply(nativeDispatchEvent, fileInput, [fileChangeEvent]);
+
+            drainRecords(context);
+            const postGraph = extractGraph(context);
+            const postFields = flattened(context, postGraph);
+            if (
+              ownedWriterEventWindow !== owned ||
+              owned.unexpected ||
+              owned.index !== owned.expected.length ||
+              !postFields ||
+              !sameGraph(context, candidate, postGraph, postFields) ||
+              postFields[target.fieldIndex]?.control !== target.control
+            ) return failed("WRITE_FAILED");
+            // Verify the value: the input holds exactly the one File this write built.
+            const postFiles = nativeApply(nativeInputFilesGet, fileInput, []) as FileList | null;
+            if (
+              postFiles === null ||
+              nativeApply(nativeFileListLengthGet, postFiles, []) !== 1 ||
+              nativeApply(nativeFileListItem, postFiles, [0]) !== file
+            ) return failed("WRITE_FAILED");
+            candidate.semanticReferenceIds = postGraph.references.semanticReferenceIds;
+            candidate.nativeLabelControls = postGraph.references.nativeLabelControls;
+            candidate.nativeLabels = postGraph.references.nativeLabels;
+            refreshObservation(context);
+            if (owned.unexpected || owned.index !== owned.expected.length) {
+              return failed("WRITE_FAILED");
             }
             candidate.writerEpoch = applicantStateEpoch;
             ownedWriterEventWindow = null;

@@ -36,8 +36,8 @@ const BASELINE_MISMATCH_MESSAGE =
  * included in that reviewed change. Manual editing is intentional friction.
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
-  [SESSION_PATH]: "4ae6fd96bc505088d568f759024a78a4f9aa0fd145dfd9620acbf09f7270f389",
-  [WORLD_PATH]: "98abf65fa7113fd9ee0283699b57eba0944a1561f57c7557995f0aa8a5204150"
+  [SESSION_PATH]: "2578e9eda260f391488e78a8539f2c5ca5677184b4c0b6a90da83cf64e6b4bcf",
+  [WORLD_PATH]: "58f09b1bc15a1e076fdbcda200b9da5bff20b0fa58f0961bbfac494f0523d288"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [
@@ -944,6 +944,14 @@ const WRITER_ONLY_CURRENT_INTRINSICS = [
   "nativeInputTypeGet",
   "nativeInputCheckedGet",
   "nativeInputCheckedSet",
+  "nativeInputFilesGet",
+  "nativeInputFilesSet",
+  "nativeInputMultipleGet",
+  "nativeFileListLengthGet",
+  "nativeFileListItem",
+  "nativeDataTransferItemsGet",
+  "nativeDataTransferFilesGet",
+  "nativeDataTransferItemListAdd",
   "nativeTextAreaValueGet",
   "nativeTextAreaValueSet",
   "nativeTextAreaReadOnlyGet",
@@ -975,7 +983,7 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
     "matches", "navigate", "open", "press", "querySelector", "querySelectorAll",
     "reload", "replace", "requestSubmit", "selectOption", "setInputFiles",
     "submit", "tap", "then", "catch", "closest", "dblclick", "finally",
-    "type", "uncheck"
+    "type", "uncheck", "showPicker", "createObjectURL", "postMessage"
   ]);
   const prohibitedIdentifiers = new Set([
     "BroadcastChannel", "CustomEvent", "Event", "EventSource", "Function",
@@ -1084,7 +1092,8 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
       ["nativeInputValueSet", 0],
       ["nativeTextAreaValueSet", 0],
       ["nativeOptionSelectedSet", 0],
-      ["nativeInputCheckedSet", 0]
+      ["nativeInputCheckedSet", 0],
+      ["nativeInputFilesSet", 0]
     ]);
     let dispatchCount = 0;
     const eventTypes: string[] = [];
@@ -1113,13 +1122,19 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
     for (const [name, countValue] of setterCounts) {
       if (countValue !== 1) violations.add(`${WORLD_PATH}: atomic writer must contain exactly one ${name} call site`);
     }
-    // Call sites, in source order: checkable tick (input, change), text (input), select
-    // (input, change). A checkbox group repeats its pair per approved option at run time.
-    if (dispatchCount !== 5) {
-      violations.add(`${WORLD_PATH}: atomic writer must contain exactly five bounded event dispatch call sites`);
+    // Call sites, in source order: checkable tick (input, change), file attachment (input,
+    // change), text (input), select (input, change). A checkbox group repeats its pair per
+    // approved option at run time.
+    if (dispatchCount !== 7) {
+      violations.add(`${WORLD_PATH}: atomic writer must contain exactly seven bounded event dispatch call sites`);
     }
-    if (JSON.stringify(eventTypes) !== JSON.stringify(["input", "change", "input", "input", "change"])) {
-      violations.add(`${WORLD_PATH}: atomic writer event constructors must remain [input,change,input,input,change]`);
+    if (
+      JSON.stringify(eventTypes) !==
+      JSON.stringify(["input", "change", "input", "change", "input", "input", "change"])
+    ) {
+      violations.add(
+        `${WORLD_PATH}: atomic writer event constructors must remain [input,change,input,change,input,input,change]`
+      );
     }
   }
   return [...violations].sort();
