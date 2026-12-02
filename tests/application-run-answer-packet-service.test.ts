@@ -2261,3 +2261,28 @@ test("a stale, wrong-host or someone else's publish sends nothing to Gemini", as
   })));
   assert.equal(drafter.calls.length, 0);
 });
+
+test("the plan's unacknowledged truth flags hold back documents only: an extension Fill still types the drafts (QA-2c)", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  const { packetService } = writtenService(database);
+  const published = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(), writtenAnswers: CONSENT
+  }));
+  database.state.run.reviewReasons = ["invented_numeric_claims", "exaggerated_evidence_removed"];
+  database.state.run.reviewAcknowledgedAt = null;
+
+  const result = await createApplicationRunFillAttemptService({
+    prismaClient: database.client as never,
+    env: { APPLICATION_AUTOMATION_ENABLED: "true" },
+    attemptIdGenerator: () => "550e8400-e29b-41d4-a716-446655440002",
+    assertTransition: () => undefined,
+    assertCurrentApplicationRunEvidenceInTransaction: async () => "LEGACY_UNVERSIONED"
+  }).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: published.stateVersion, actorKind: "EXTENSION", attachDocuments: true
+  });
+
+  const drafted = database.state.packetAnswers.filter((row) => row.sourceType === "GENERATED_WITH_EVIDENCE");
+  assert.equal(drafted.length, 3);
+  const filled = new Set(result.eligibleFields.map((entry) => entry.normalizedFieldKey));
+  for (const row of drafted) assert.ok(filled.has(row.normalizedFieldKey as string));
+});
