@@ -21,6 +21,10 @@ import {
   type StoppedEarlyFillError
 } from "@/lib/application-runs/fill-attempt-domain";
 import {
+  parseFillDocumentDelivery,
+  type FillDocumentDelivery
+} from "@/lib/application-runs/fill-document-delivery";
+import {
   parseFillWriterProposal,
   type FillWriterProposal
 } from "@/lib/application-runs/fill-writer-proposal";
@@ -164,6 +168,12 @@ export type BrowserFillRecoverInput = Readonly<{
   expectedStateVersion: number;
 }>;
 
+export type BrowserFillDocumentInput = Readonly<{
+  runId: string;
+  fillAttemptId: string;
+  normalizedFieldKey: string;
+}>;
+
 export type SameOriginClient = Readonly<{
   getApplicationRun(runId: string): Promise<BrowserApplicationRun>;
   getAutomationPolicy(): Promise<BrowserAutomationPolicy>;
@@ -188,6 +198,8 @@ export type SameOriginFillClient = Readonly<{
     input: BrowserFillRecoverInput,
     assertReadyToDispatch: () => void
   ): Promise<BrowserFillAttemptStatus>;
+  // QA-2c: the approved document for one acquired file field, during the live attempt only.
+  getFillAttemptDocument(input: BrowserFillDocumentInput): Promise<FillDocumentDelivery>;
 }>;
 
 export type SameOriginClientWithFill = SameOriginClient & SameOriginFillClient;
@@ -249,6 +261,11 @@ const PUBLICATION_ERROR_CODES = new Set([
   "INVALID_JSON",
   "INVALID_REQUEST_BODY",
   "UNSUPPORTED_MEDIA_TYPE"
+]);
+const DOCUMENT_ERROR_RESPONSE_CODES = new Set([
+  "FILL_POLICY_DENIED",
+  "FILL_STALE",
+  "FILL_DOCUMENT_UNAVAILABLE"
 ]);
 const FILL_ERROR_RESPONSE_CODES = new Set([
   "RUN_NOT_FOUND",
@@ -689,6 +706,26 @@ function assertExactInputKeys(value: unknown, keys: readonly string[]): value is
   return isRecord(value) && hasExactKeys(value, keys);
 }
 
+function documentUrl(fillAttemptUrl: string, input: BrowserFillDocumentInput, immutableRunId: string): string {
+  if (
+    !assertExactInputKeys(input, ["runId", "fillAttemptId", "normalizedFieldKey"]) ||
+    !isUuid(input.fillAttemptId) ||
+    !isSha256(input.normalizedFieldKey)
+  ) {
+    throw new SameOriginClientError("Invalid Fill document request.", "INVALID_FILL_DOCUMENT_REQUEST");
+  }
+  if (input.runId !== immutableRunId) throw identityMismatch();
+  return `${fillAttemptUrl}/documents/${input.normalizedFieldKey}?attempt=${input.fillAttemptId}`;
+}
+
+function parseFillDocumentResponse(value: unknown): FillDocumentDelivery {
+  try {
+    return parseFillDocumentDelivery(value);
+  } catch {
+    throw new SameOriginClientError("Invalid Fill document response.", "INVALID_FILL_DOCUMENT_RESPONSE");
+  }
+}
+
 function serializeFillAcquire(input: BrowserFillAcquireInput): string {
   if (
     !assertExactInputKeys(input, ["runId", "expectedStateVersion"]) ||
@@ -699,7 +736,8 @@ function serializeFillAcquire(input: BrowserFillAcquireInput): string {
       "INVALID_FILL_ACQUISITION_REQUEST"
     );
   }
-  return JSON.stringify({ expectedStateVersion: input.expectedStateVersion });
+  // The companion can fetch and attach the approved documents (QA-2c).
+  return JSON.stringify({ expectedStateVersion: input.expectedStateVersion, attachDocuments: true });
 }
 
 function parseFinalizationStep(value: unknown): BrowserFillStepResult {
@@ -1013,6 +1051,17 @@ export function createSameOriginClient(input: {
         successStatuses: SUCCESS_200,
         parse: parseFillStatusResponse
       });
+    },
+    async getFillAttemptDocument(documentInput: BrowserFillDocumentInput) {
+      const url = documentUrl(fillAttemptUrl, documentInput, immutableRunId);
+      const response = await performGet(input.requestContext, url);
+      await assertExactResponse(response, url, SUCCESS_200, DOCUMENT_ERROR_RESPONSE_CODES);
+      const value = await parseJsonOrThrow(
+        response,
+        "Invalid Fill document response.",
+        "INVALID_FILL_DOCUMENT_RESPONSE"
+      );
+      return parseFillDocumentResponse(value);
     },
     async recoverExpiredFillAttempt(
       recoverInput: BrowserFillRecoverInput,

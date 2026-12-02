@@ -1,0 +1,97 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { NextRequest } from "next/server";
+
+import * as routeModule from "@/app/api/application-runs/[id]/fill-attempt/documents/[fieldKey]/route";
+import { PublicApiError } from "@/lib/api-errors";
+import { createFillAttemptDocumentRouteHandlers } from "@/lib/application-runs/http/fill-attempt-document";
+import { UnauthorizedError } from "@/lib/user-context";
+
+const USER_ID = "user-1";
+const RUN_ID = "clz8w7m9a0002qwer1234tyui";
+const ATTEMPT_ID = "550e8400-e29b-41d4-a716-446655440000";
+const FIELD_KEY = "a".repeat(64);
+
+function request(query = `?attempt=${ATTEMPT_ID}`) {
+  return new NextRequest(
+    `http://localhost/api/application-runs/${RUN_ID}/fill-attempt/documents/${FIELD_KEY}${query}`,
+    { method: "GET" }
+  );
+}
+
+function context(id = RUN_ID, fieldKey = FIELD_KEY) {
+  return { params: Promise.resolve({ id, fieldKey }) };
+}
+
+function dependencies(overrides: Record<string, unknown> = {}) {
+  return {
+    requireUserId: async () => USER_ID,
+    checkRateLimit: async () => undefined,
+    issueFillAttemptDocument: async () => ({ issued: true }) as never,
+    ...overrides
+  };
+}
+
+test("the document route exposes GET only", () => {
+  assert.equal(typeof routeModule.GET, "function");
+  for (const method of ["POST", "PUT", "PATCH", "DELETE"]) assert.equal(method in routeModule, false);
+});
+
+test("GET authenticates, validates, rate limits and returns the issued document uncached", async () => {
+  const calls: unknown[] = [];
+  const issued = { artifactType: "RESUME", base64: "UEsDBA==" };
+  const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
+    requireUserId: async () => { calls.push("auth"); return USER_ID; },
+    checkRateLimit: async (key: string, limit: number, windowMs: number) => { calls.push(["rate", key, limit, windowMs]); },
+    issueFillAttemptDocument: async (input: unknown) => { calls.push(["issue", input]); return issued as never; }
+  }));
+  const response = await handlers.GET(request(), context());
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.deepEqual(await response.json(), issued);
+  assert.deepEqual(calls, [
+    "auth",
+    ["rate", `application-runs:fill-attempt:document:${USER_ID}`, 20, 60_000],
+    ["issue", { userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }]
+  ]);
+});
+
+test("a malformed run, field key or attempt is refused before the service runs", async () => {
+  for (const [query, ctx] of [
+    ["", context()],
+    ["?attempt=not-a-uuid", context()],
+    [`?attempt=${ATTEMPT_ID}&extra=1`, context()],
+    [`?attempt=${ATTEMPT_ID}`, context("bad id")],
+    [`?attempt=${ATTEMPT_ID}`, context(RUN_ID, "A".repeat(64))],
+    [`?attempt=${ATTEMPT_ID}`, context(RUN_ID, "a".repeat(63))]
+  ] as const) {
+    let issued = false;
+    const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
+      issueFillAttemptDocument: async () => { issued = true; return {} as never; }
+    }));
+    const response = await handlers.GET(request(query), ctx);
+    assert.equal(response.status, 422, query);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    assert.equal(issued, false);
+  }
+});
+
+test("service refusals and sign-in failures keep their closed codes and stay uncached", async () => {
+  const refused = createFillAttemptDocumentRouteHandlers(dependencies({
+    issueFillAttemptDocument: async () => {
+      throw new PublicApiError("No approved document can be sent for this field.", 409, { code: "FILL_DOCUMENT_UNAVAILABLE" });
+    }
+  }));
+  const response = await refused.GET(request(), context());
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.get("Cache-Control"), "no-store");
+  assert.equal((await response.json()).code, "FILL_DOCUMENT_UNAVAILABLE");
+
+  const unauthenticated = createFillAttemptDocumentRouteHandlers(dependencies({
+    requireUserId: async () => { throw new UnauthorizedError(); }
+  }));
+  const denied = await unauthenticated.GET(request(), context());
+  assert.equal(denied.status, 401);
+  assert.equal(denied.headers.get("Cache-Control"), "no-store");
+});

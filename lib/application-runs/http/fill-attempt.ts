@@ -41,7 +41,8 @@ export function createApplicationRunFillAttemptRouteHandlers(
         const result = await dependencies.acquireFillAttempt({
           userId,
           runId,
-          expectedStateVersion: body.expectedStateVersion
+          expectedStateVersion: body.expectedStateVersion,
+          ...(body.attachDocuments === true ? { attachDocuments: true as const } : {})
         });
         return NextResponse.json(result, { status: 201, headers: NO_STORE });
       } catch (error) {

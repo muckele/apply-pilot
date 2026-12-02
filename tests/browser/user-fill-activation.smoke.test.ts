@@ -747,6 +747,9 @@ test("downstream synthetic trigger writes only policy-eligible fields without em
     },
     async recoverExpiredFillAttempt(): Promise<never> {
       throw new Error("live user activation must not recover");
+    },
+    async getFillAttemptDocument(): Promise<never> {
+      throw new Error("this smoke acquires no file field");
     }
   } satisfies SameOriginClientWithFill;
 

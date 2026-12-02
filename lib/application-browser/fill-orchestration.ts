@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   ApplicationFormInspectionControllerError,
   type AcquiredFillAuthority
@@ -22,6 +24,7 @@ import {
   type FillErrorCode,
   type StoppedEarlyFillError
 } from "@/lib/application-runs/fill-attempt-domain";
+import { verifyFillDocumentDelivery } from "@/lib/application-runs/fill-document-delivery";
 import {
   parseFillWriterProposal,
   type FillWriterProposal
@@ -251,6 +254,19 @@ function stoppingCode(error: unknown): StoppedEarlyFillError {
   if (code === "FILL_UNEXPECTED_MUTATION") return "FILL_UNEXPECTED_MUTATION";
   if (code === "FILL_WRITE_FAILED") return "FILL_WRITE_FAILED";
   return "FILL_INTERNAL";
+}
+
+// A document that can't be fetched or verified stops the Fill before anything is written.
+function documentStoppingCode(error: unknown): StoppedEarlyFillError {
+  const code = safeCode(error);
+  if (code === "FILL_STALE") return "FILL_STALE";
+  if (code === "FILL_POLICY_DENIED") return "FILL_POLICY_DENIED";
+  if (code === "FILL_INTERNAL") return "FILL_INTERNAL";
+  return "FILL_TARGET_TRUST_LOST";
+}
+
+function sha256Hex(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function mapWriterResult(value: ProtectedCandidateFieldWriteResult): Readonly<{
@@ -773,12 +789,51 @@ export function createGuardedFillOrchestrationService(dependencies: Dependencies
         );
       }
 
-      const writeRequests = acquired.eligibleFields.map((field) => Object.freeze({
-        normalizedFieldKey: field.normalizedFieldKey,
-        fieldFingerprint: field.fieldFingerprint,
-        fieldType: field.fieldType,
-        proposal: field.proposal
-      }));
+      // QA-2c: each acquired file field's document is fetched once, now, and verified here
+      // (reference, size, zip signature, SHA-256) before it can be bound or written. The bytes
+      // stay in this request object: never logged, never in a URL, never in the result.
+      let writeRequests: ProtectedCandidateFieldWriteRequest[];
+      try {
+        writeRequests = [];
+        for (const field of acquired.eligibleFields) {
+          if (field.fieldType !== "FILE_UPLOAD") {
+            if (field.proposal.kind === "DOCUMENT_REFERENCE") throw failure("FILL_INTERNAL");
+            writeRequests.push(Object.freeze({
+              normalizedFieldKey: field.normalizedFieldKey,
+              fieldFingerprint: field.fieldFingerprint,
+              fieldType: field.fieldType,
+              proposal: field.proposal
+            }) as ProtectedCandidateFieldWriteRequest);
+            continue;
+          }
+          if (field.proposal.kind !== "DOCUMENT_REFERENCE") throw failure("FILL_INTERNAL");
+          assertActiveTarget();
+          const delivery = await dependencies.client.getFillAttemptDocument({
+            runId: input.runId,
+            fillAttemptId: acquired.attemptId,
+            normalizedFieldKey: field.normalizedFieldKey
+          });
+          assertActiveTarget();
+          const proposal = await verifyFillDocumentDelivery(delivery, field.proposal, sha256Hex);
+          writeRequests.push(Object.freeze({
+            normalizedFieldKey: field.normalizedFieldKey,
+            fieldFingerprint: field.fieldFingerprint,
+            fieldType: "FILE_UPLOAD",
+            proposal
+          }));
+        }
+      } catch (error) {
+        const steps = acquired.eligibleFields.map((field) => Object.freeze({
+          stepKey: field.stepKey,
+          result: "NOT_ATTEMPTED" as const,
+          errorCode: null
+        }));
+        return finalize(
+          input,
+          acquired,
+          stoppedAssertion(input, acquired, steps, documentStoppingCode(error))
+        );
+      }
       try {
         dependencies.controller.assertAcquiredFillAuthority(input.generationId, {
           formFingerprint: acquired.formFingerprint,

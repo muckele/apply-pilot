@@ -119,6 +119,8 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
 // must be one of this field's own bound choices.
 export function parseFillProposal(value: unknown, fieldType: ExtensionWritableFieldType, binding: Pick<ExtensionWriterBinding, "choices">): FillProposal {
   if (!isRecord(value)) throw new FillPlanError("proposal");
+  // This build doesn't fetch documents, so it never asks the server for a file field (QA-2c).
+  if (fieldType === "FILE_UPLOAD") throw new FillPlanError("file");
   if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
     const raw = value.optionKeys;
     if (

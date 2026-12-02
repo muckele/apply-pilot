@@ -12,7 +12,9 @@ export const FILL_ELIGIBLE_FIELD_TYPES = [
   "SELECT_ONE",
   "RADIO_GROUP",
   "CHECKBOX_BOOLEAN",
-  "CHECKBOX_GROUP"
+  "CHECKBOX_GROUP",
+  // QA-2c: the approved résumé or cover letter, delivered during the live attempt only.
+  "FILE_UPLOAD"
 ] as const satisfies readonly ApplicationFormFieldType[];
 
 export const FILL_STEP_RESULTS = [
@@ -120,13 +122,21 @@ export type FillEligibleField = Readonly<{
 export function projectVerifiedFillCandidates(
   candidates: readonly VerifiedFillCandidate[]
 ): FillEligibleField[] {
-  return candidates.filter(
+  const eligible = candidates.filter(
     (candidate): candidate is FillEligibleField =>
       candidate.proposal !== null &&
       eligibleFieldTypes.has(candidate.fieldType) &&
+      // Only a document reference fills a file upload, and it fills nothing else.
+      (candidate.fieldType === "FILE_UPLOAD") === (candidate.proposal.kind === "DOCUMENT_REFERENCE") &&
       // Unticked is a checkbox's empty state, so an approved "no" has nothing to write.
       !(candidate.proposal.kind === "BOOLEAN" && candidate.proposal.value === false)
   );
+  // Attachments go last: a widget that takes the file and empties its input ends that step
+  // WRITE_FAILED, which stops the Fill, and it must not cost the user the other answers.
+  return [
+    ...eligible.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD"),
+    ...eligible.filter((candidate) => candidate.fieldType === "FILE_UPLOAD")
+  ];
 }
 
 export type FillStepPersistence = Readonly<{
