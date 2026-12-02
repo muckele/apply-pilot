@@ -31,6 +31,8 @@ function labels(questions: readonly string[]): string[] {
   return [...shown, `and ${trimmed.length - shown.length} more`];
 }
 
+const NONE: readonly string[] = Object.freeze([]);
+
 export function buildPageNote(state: ExtensionTabState | null): PageNote | null {
   if (!state) return null;
   const outcome = state.outcome;
@@ -38,11 +40,17 @@ export function buildPageNote(state: ExtensionTabState | null): PageNote | null 
     case "FILLED": {
       if (outcome?.phase !== "FILLED") return null;
       const left = questionsLeftForYou(outcome.packet, outcome.fieldResults);
+      // The answers Apply Pilot wrote and typed here: named on the form as well as in the side
+      // panel, so nobody submits them unchecked for want of opening the panel.
+      const written = Object.freeze(labels(buildPanelModel(state).rows
+        .filter((row) => row.aiWritten && row.state === "FILLED")
+        .map((row) => row.question)));
       if (outcome.stoppedCode) {
         return Object.freeze({
           tone: "wait",
           message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",
-          leftForYou: Object.freeze(labels(left))
+          leftForYou: Object.freeze(labels(left)),
+          writtenByApplyPilot: written
         });
       }
       const filled = Object.values(outcome.fieldResults).filter((result) => result === "FILLED").length;
@@ -55,14 +63,15 @@ export function buildPageNote(state: ExtensionTabState | null): PageNote | null 
       return Object.freeze({
         tone: "ok",
         message: `${opening}${remaining} Check everything, then press Submit.`,
-        leftForYou: Object.freeze(labels(left))
+        leftForYou: Object.freeze(labels(left)),
+        writtenByApplyPilot: written
       });
     }
     case "WAITING":
     case "WRONG_PAGE":
-      return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: Object.freeze([]) });
+      return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE });
     case "FAILED":
-      return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: Object.freeze([]) });
+      return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE });
     default:
       return null;
   }

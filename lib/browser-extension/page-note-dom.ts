@@ -19,6 +19,7 @@ const STYLE = `
 .brand { font-weight: 800; }
 .message { margin: 0; }
 .left { margin: 8px 0 0; padding-left: 18px; color: #334155; }
+.written { margin: 8px 0 0; font-weight: 700; color: #b45309; }
 button { min-height: 28px; border: 1px solid #cbd5e1; border-radius: 7px; padding: 2px 10px; background: #fff; color: #334155;
   font: 700 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer; }
 button:hover { background: #f1f5f9; }
@@ -59,6 +60,12 @@ export function renderPageNote(doc: Document, note: PageNote): ShadowRoot {
   if (note.leftForYou.length > 0) {
     const list = element(doc, "ul", "left");
     for (const label of note.leftForYou) list.append(element(doc, "li", undefined, label));
+    box.append(list);
+  }
+  if (note.writtenByApplyPilot.length > 0) {
+    box.append(element(doc, "p", "written", "Written by Apply Pilot — check these:"));
+    const list = element(doc, "ul", "left");
+    for (const label of note.writtenByApplyPilot) list.append(element(doc, "li", undefined, label));
     box.append(list);
   }
   root.append(style, box);

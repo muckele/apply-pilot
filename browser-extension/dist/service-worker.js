@@ -660,6 +660,7 @@
     const shown = trimmed.slice(0, PAGE_NOTE_MAX_LABELS - 1);
     return [...shown, `and ${trimmed.length - shown.length} more`];
   }
+  var NONE = Object.freeze([]);
   function buildPageNote(state) {
     if (!state) return null;
     const outcome = state.outcome;
@@ -667,11 +668,13 @@
       case "FILLED": {
         if (outcome?.phase !== "FILLED") return null;
         const left = questionsLeftForYou(outcome.packet, outcome.fieldResults);
+        const written = Object.freeze(labels(buildPanelModel(state).rows.filter((row) => row.aiWritten && row.state === "FILLED").map((row) => row.question)));
         if (outcome.stoppedCode) {
           return Object.freeze({
             tone: "wait",
             message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",
-            leftForYou: Object.freeze(labels(left))
+            leftForYou: Object.freeze(labels(left)),
+            writtenByApplyPilot: written
           });
         }
         const filled = Object.values(outcome.fieldResults).filter((result) => result === "FILLED").length;
@@ -680,14 +683,15 @@
         return Object.freeze({
           tone: "ok",
           message: `${opening}${remaining} Check everything, then press Submit.`,
-          leftForYou: Object.freeze(labels(left))
+          leftForYou: Object.freeze(labels(left)),
+          writtenByApplyPilot: written
         });
       }
       case "WAITING":
       case "WRONG_PAGE":
-        return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: Object.freeze([]) });
+        return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE });
       case "FAILED":
-        return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: Object.freeze([]) });
+        return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE });
       default:
         return null;
     }

@@ -98,14 +98,16 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
   }
 }
 
-// The note shown on the employer's page (dist/page-note.js): a tone, one message and at most eight
-// question labels. Text only; nothing in it can act on the page.
+// The note shown on the employer's page (dist/page-note.js): a tone, one message, and at most eight
+// question labels for what is left and for what Apply Pilot wrote. Text only; nothing in it can
+// act on the page.
 export type PageNoteTone = "ok" | "wait" | "error";
 
 export type PageNote = Readonly<{
   tone: PageNoteTone;
   message: string;
   leftForYou: readonly string[];
+  writtenByApplyPilot: readonly string[];
 }>;
 
 export const PAGE_NOTE_MAX_MESSAGE = 600;
@@ -120,10 +122,11 @@ export function parseNoteCommand(value: unknown): NoteCommand | null {
   if (!isRecord(value) || value.channel !== NOTE_CHANNEL || value.command !== "NOTE") return null;
   if (!exactKeys(value, ["channel", "command", "note"]) || !isRecord(value.note)) return null;
   const note = value.note;
-  const valid = exactKeys(note, ["tone", "message", "leftForYou"]) &&
+  const labelList = (value: unknown) => Array.isArray(value) && value.length <= PAGE_NOTE_MAX_LABELS &&
+    value.every((label) => typeof label === "string" && label.length <= PAGE_NOTE_MAX_LABEL);
+  const valid = exactKeys(note, ["tone", "message", "leftForYou", "writtenByApplyPilot"]) &&
     typeof note.tone === "string" && NOTE_TONES.has(note.tone) &&
     typeof note.message === "string" && note.message.length > 0 && note.message.length <= PAGE_NOTE_MAX_MESSAGE &&
-    Array.isArray(note.leftForYou) && note.leftForYou.length <= PAGE_NOTE_MAX_LABELS &&
-    note.leftForYou.every((label) => typeof label === "string" && label.length <= PAGE_NOTE_MAX_LABEL);
+    labelList(note.leftForYou) && labelList(note.writtenByApplyPilot);
   return valid ? value as NoteCommand : null;
 }
