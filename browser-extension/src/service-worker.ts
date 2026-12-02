@@ -9,14 +9,15 @@ import {
   isAllowedAppOrigin,
   type TokenStore
 } from "@/lib/browser-extension/api-client";
-import { runExtensionFill, type FillOutcome, type FillTabPort } from "@/lib/browser-extension/fill-session";
+import { runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill-session";
 import {
   FILL_CHANNEL,
   isFromOwnExtensionPage,
   parsePanelRequest,
   type PanelRequest
 } from "@/lib/browser-extension/messages";
-import type { ExtensionTabPhase as Phase, ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
+import type { ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
+import { applyTabSurface, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
 import { isExactRunTarget, parseApplyGoUrl } from "@/lib/browser-extension/targets";
 
 const FILES = ["dist/protected-world.js", "dist/form-filler.js"];
@@ -57,45 +58,23 @@ async function loadState(tabId: number): Promise<TabState | null> {
   return (stored[STATE_KEY(tabId)] as TabState | undefined) ?? null;
 }
 
+const surfaceChrome: TabSurfaceChrome = { action: chrome.action, sidePanel: chrome.sidePanel };
+
 async function saveState(tabId: number, state: TabState): Promise<void> {
   await chrome.storage.session.set({ [STATE_KEY(tabId)]: state });
-  await showOnAction(tabId, state);
+  await applyTabSurface(surfaceChrome, tabId, state);
 }
 
 function errorCode(error: unknown): string {
   return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
 }
 
-async function showOnAction(tabId: number, state: TabState): Promise<void> {
-  const left = state.outcome?.phase === "FILLED"
-    ? state.outcome.packet.answers.filter((answer) => {
-        const result = (state.outcome as Extract<FillOutcome, { phase: "FILLED" }>).fieldResults[answer.normalizedFieldKey];
-        return result !== "FILLED" && result !== "PRESERVED_EXISTING";
-      }).length
-    : null;
-  const text = state.phase === "FILLED" ? String(left ?? "") : state.phase === "FILLING" || state.phase === "ARMED" ? "…" : state.phase === "COMPLETED" ? "✓" : "!";
-  const titles: Record<Phase, string> = {
-    ARMED: "Apply Pilot is getting this form ready",
-    FILLING: "Apply Pilot is filling this form",
-    FILLED: "Apply Pilot filled this form. Check it, then press the employer's Submit.",
-    WAITING: "Apply Pilot needs something from you before it can fill this form",
-    WRONG_PAGE: "This isn't the exact form you opened from Apply Pilot",
-    FAILED: "Apply Pilot couldn't fill this form",
-    COMPLETED: "Recorded as applied"
-  };
-  await chrome.action.setBadgeText({ tabId, text }).catch(() => undefined);
-  await chrome.action.setBadgeBackgroundColor({ tabId, color: state.phase === "FILLED" || state.phase === "COMPLETED" ? "#0f766e" : "#b45309" }).catch(() => undefined);
-  await chrome.action.setTitle({ tabId, title: titles[state.phase] }).catch(() => undefined);
-}
-
 // A press on the Apply link: the tab committed <appOrigin>/apply-go/<runId>?t=<ticket>.
 async function arm(tabId: number, press: { runId: string; ticket: string }): Promise<void> {
   fillsInFlight.delete(tabId);
   const state: TabState = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
+  // Saving also points this tab's toolbar icon at its side panel instead of the popup.
   await saveState(tabId, state);
-  // This tab's side panel shows its answers; the toolbar icon opens it instead of the popup.
-  await chrome.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: true }).catch(() => undefined);
-  await chrome.action.setPopup({ tabId, popup: "" }).catch(() => undefined);
   try {
     const confirmed = await (await api()).applies(press.runId, press.ticket);
     state.run = confirmed.run;
@@ -164,6 +143,8 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         return;
       }
     }
+    // Chrome clears this tab's icon settings on every new page; put them back once it loads.
+    await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState }, tabId, changeInfo);
     if (changeInfo.status !== "complete" || !tab.url || tab.url.startsWith(`${origin}/`)) return;
     await arming.get(tabId);
     const state = await loadState(tabId);

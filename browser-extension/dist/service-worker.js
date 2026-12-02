@@ -480,6 +480,46 @@
     }
   }
 
+  // lib/browser-extension/tab-surface.ts
+  var TITLES = {
+    ARMED: "Apply Pilot is getting this form ready",
+    FILLING: "Apply Pilot is filling this form",
+    FILLED: "Apply Pilot filled this form. Check it, then press the employer's Submit.",
+    WAITING: "Apply Pilot needs something from you before it can fill this form",
+    WRONG_PAGE: "This isn't the exact form you opened from Apply Pilot",
+    FAILED: "Apply Pilot couldn't fill this form",
+    COMPLETED: "Recorded as applied"
+  };
+  function badgeText(state) {
+    if (state.phase === "FILLED" && state.outcome?.phase === "FILLED") {
+      const results = state.outcome.fieldResults;
+      const left = state.outcome.packet.answers.filter((answer) => {
+        const result = results[answer.normalizedFieldKey];
+        return result !== "FILLED" && result !== "PRESERVED_EXISTING";
+      }).length;
+      return String(left);
+    }
+    if (state.phase === "FILLING" || state.phase === "ARMED") return "…";
+    if (state.phase === "COMPLETED") return "✓";
+    return "!";
+  }
+  async function applyTabSurface(chromeApi, tabId, state) {
+    const quietly = (promise) => promise.catch(() => void 0);
+    await quietly(chromeApi.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: true }));
+    await quietly(chromeApi.action.setPopup({ tabId, popup: "" }));
+    await quietly(chromeApi.action.setBadgeText({ tabId, text: badgeText(state) }));
+    await quietly(chromeApi.action.setBadgeBackgroundColor({
+      tabId,
+      color: state.phase === "FILLED" || state.phase === "COMPLETED" ? "#0f766e" : "#b45309"
+    }));
+    await quietly(chromeApi.action.setTitle({ tabId, title: TITLES[state.phase] }));
+  }
+  async function restoreTabSurfaceOnLoad(dependencies, tabId, changeInfo) {
+    if (changeInfo.status !== "complete") return;
+    const state = await dependencies.loadState(tabId);
+    if (state) await applyTabSurface(dependencies.chrome, tabId, state);
+  }
+
   // browser-extension/src/service-worker.ts
   var FILES = ["dist/protected-world.js", "dist/form-filler.js"];
   var STATE_KEY = (tabId) => `tab:${tabId}`;
@@ -514,38 +554,18 @@
     const stored = await chrome.storage.session.get(STATE_KEY(tabId));
     return stored[STATE_KEY(tabId)] ?? null;
   }
+  var surfaceChrome = { action: chrome.action, sidePanel: chrome.sidePanel };
   async function saveState(tabId, state) {
     await chrome.storage.session.set({ [STATE_KEY(tabId)]: state });
-    await showOnAction(tabId, state);
+    await applyTabSurface(surfaceChrome, tabId, state);
   }
   function errorCode(error) {
     return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
-  }
-  async function showOnAction(tabId, state) {
-    const left = state.outcome?.phase === "FILLED" ? state.outcome.packet.answers.filter((answer) => {
-      const result = state.outcome.fieldResults[answer.normalizedFieldKey];
-      return result !== "FILLED" && result !== "PRESERVED_EXISTING";
-    }).length : null;
-    const text = state.phase === "FILLED" ? String(left ?? "") : state.phase === "FILLING" || state.phase === "ARMED" ? "…" : state.phase === "COMPLETED" ? "✓" : "!";
-    const titles = {
-      ARMED: "Apply Pilot is getting this form ready",
-      FILLING: "Apply Pilot is filling this form",
-      FILLED: "Apply Pilot filled this form. Check it, then press the employer's Submit.",
-      WAITING: "Apply Pilot needs something from you before it can fill this form",
-      WRONG_PAGE: "This isn't the exact form you opened from Apply Pilot",
-      FAILED: "Apply Pilot couldn't fill this form",
-      COMPLETED: "Recorded as applied"
-    };
-    await chrome.action.setBadgeText({ tabId, text }).catch(() => void 0);
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: state.phase === "FILLED" || state.phase === "COMPLETED" ? "#0f766e" : "#b45309" }).catch(() => void 0);
-    await chrome.action.setTitle({ tabId, title: titles[state.phase] }).catch(() => void 0);
   }
   async function arm(tabId, press) {
     fillsInFlight.delete(tabId);
     const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
     await saveState(tabId, state);
-    await chrome.sidePanel.setOptions({ tabId, path: "side-panel.html", enabled: true }).catch(() => void 0);
-    await chrome.action.setPopup({ tabId, popup: "" }).catch(() => void 0);
     try {
       const confirmed = await (await api()).applies(press.runId, press.ticket);
       state.run = confirmed.run;
@@ -606,6 +626,7 @@
           return;
         }
       }
+      await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState }, tabId, changeInfo);
       if (changeInfo.status !== "complete" || !tab.url || tab.url.startsWith(`${origin}/`)) return;
       await arming.get(tabId);
       const state = await loadState(tabId);

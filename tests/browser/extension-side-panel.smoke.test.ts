@@ -104,3 +104,13 @@ test("a gate the server still keeps is named, with what to do", async () => {
     run.gate = null;
   }
 });
+
+test("after the move from Apply Pilot to the employer's form, the Apply tab's icon still opens the side panel", async () => {
+  const { tabId } = await applyAndOpenPanel("ashby");
+  const popups = await harness.worker.evaluate(async (id) => {
+    const action = chrome.action as unknown as { getPopup(details: { tabId?: number }): Promise<string> };
+    return { applyTab: await action.getPopup({ tabId: id }), everywhereElse: await action.getPopup({}) };
+  }, tabId);
+  assert.equal(popups.applyTab, "", "an empty popup makes the icon open the side panel");
+  assert.match(popups.everywhereElse, /popup\.html$/, "other tabs keep the Save a job popup");
+});
