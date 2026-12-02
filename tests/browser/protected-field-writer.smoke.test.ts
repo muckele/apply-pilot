@@ -203,9 +203,13 @@ test("protected V2 writes each empty native text-like subtype including search o
     const search = sourceFieldFor(extraction, "Empty search");
     assert.equal(search.field.fieldType, "TEXT");
     assert.equal(bindingForSource(bindings, search.sourceOrdinal)?.fieldType, "TEXT");
-    for (const question of ["Empty radio", "Unchecked checkbox"]) {
-      const unsupported = sourceFieldFor(extraction, question);
-      assert.equal(bindingForSource(bindings, unsupported.sourceOrdinal), undefined);
+    // QA-2: radio groups and checkboxes are sealed writer targets too.
+    for (const [question, fieldType] of [
+      ["Empty radio", "RADIO_GROUP"],
+      ["Unchecked checkbox", "CHECKBOX_BOOLEAN"]
+    ] as const) {
+      const checkable = sourceFieldFor(extraction, question);
+      assert.equal(bindingForSource(bindings, checkable.sourceOrdinal)?.fieldType, fieldType);
     }
     observedSearchBinding = true;
   });

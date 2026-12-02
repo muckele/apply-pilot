@@ -308,6 +308,48 @@ test("guarded Fill uses canonical server order, sequential writes, and exact com
   assert.equal(JSON.stringify(result).includes("private-proposal"), false);
 });
 
+test("radio groups and checkboxes are written with their exact approved proposals", async () => {
+  const base = acquisition();
+  const checkable = [
+    { fieldType: "RADIO_GROUP", proposal: { kind: "OPTIONS", optionKeys: ["b".repeat(64)] } },
+    { fieldType: "CHECKBOX_BOOLEAN", proposal: { kind: "BOOLEAN", value: true } },
+    { fieldType: "CHECKBOX_GROUP", proposal: { kind: "OPTIONS", optionKeys: ["c".repeat(64), "d".repeat(64)] } }
+  ] as const;
+  const acquired: BrowserFillAcquisition = {
+    ...base,
+    eligibleFields: base.eligibleFields.map((field, index) => ({
+      ...field,
+      fieldType: checkable[index].fieldType,
+      proposal: checkable[index].proposal
+    })) as unknown as BrowserFillAcquisition["eligibleFields"]
+  };
+  const value = harness({ acquired, writes: [{ status: "FILLED" }, { status: "FILLED" }, { status: "FILLED" }] });
+  const result = await value.execute();
+
+  assert.equal(result.disposition, "FINALIZED");
+  assert.deepEqual(value.writeRequests, acquired.eligibleFields.map(writeRequestFor));
+  assert.deepEqual(value.finalizations[0]?.steps.map((step) => step.result), ["FILLED", "FILLED", "FILLED"]);
+});
+
+test("an unticked checkbox or a mismatched choice proposal never reaches the writer", async () => {
+  for (const [fieldType, proposal] of [
+    ["CHECKBOX_BOOLEAN", { kind: "BOOLEAN", value: false }],
+    ["RADIO_GROUP", { kind: "OPTIONS", optionKeys: ["b".repeat(64), "c".repeat(64)] }],
+    ["CHECKBOX_GROUP", { kind: "BOOLEAN", value: true }]
+  ] as const) {
+    const base = acquisition(1);
+    const acquired = {
+      ...base,
+      eligibleFields: [{ ...base.eligibleFields[0], fieldType, proposal }]
+    } as unknown as BrowserFillAcquisition;
+    const value = harness({ acquired });
+    const result = await value.execute();
+    assert.equal(result.disposition, "RECOVERY_PENDING");
+    assert.equal(value.counts().maximumWriterCount, 0);
+    assert.equal(value.writeRequests.length, 0, `${fieldType} must not be written`);
+  }
+});
+
 test("malformed or lost acquisition never reacquires and never writes", async () => {
   const malformedAcquisition = {
     ...acquisition(1),

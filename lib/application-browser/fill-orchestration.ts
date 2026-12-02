@@ -11,16 +11,17 @@ import {
   type SameOriginClient,
   type SameOriginFillClient
 } from "@/lib/application-browser/same-origin-client";
-import { parseApplicationAnswerProposal } from "@/lib/application-runs/answer-packet-domain";
 import type {
   ProtectedCandidateFieldWriteRequest,
   ProtectedCandidateFieldWriteResult
 } from "@/lib/application-browser/protected-browser-session";
 import {
+  FILL_ELIGIBLE_FIELD_TYPES,
   reconcileFillFinalization,
   type FillErrorCode,
   type StoppedEarlyFillError
 } from "@/lib/application-runs/fill-attempt-domain";
+import { parseFillWriterProposal } from "@/lib/application-runs/fill-writer-proposal";
 import { MAX_FIELDS_TOTAL } from "@/lib/application-runs/form-inspection";
 import {
   isHostAllowedForExecution,
@@ -30,7 +31,7 @@ import {
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
 const UUID_PATTERN = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-const WRITABLE_FIELD_TYPES = new Set(["TEXT", "EMAIL", "TEL", "URL", "TEXTAREA", "SELECT_ONE"]);
+const WRITABLE_FIELD_TYPES = new Set<string>(FILL_ELIGIBLE_FIELD_TYPES);
 const DEFINITIVE_ACQUISITION_REJECTIONS = new Set<FillErrorCode>([
   "FILL_POLICY_DENIED",
   "FILL_REVIEW_REQUIRED",
@@ -117,34 +118,11 @@ function freezeProposal(
   value: unknown,
   fieldType: string
 ): ProtectedCandidateFieldWriteRequest["proposal"] {
-  if (!isRecord(value)) throw failure("FILL_INTERNAL");
-  let parsed;
   try {
-    parsed = parseApplicationAnswerProposal(value);
+    return parseFillWriterProposal(value, fieldType);
   } catch {
     throw failure("FILL_INTERNAL");
   }
-  if (fieldType === "SELECT_ONE") {
-    if (
-      !hasExactKeys(value, ["kind", "optionKeys"]) ||
-      parsed.kind !== "OPTIONS" ||
-      parsed.optionKeys.length !== 1 ||
-      !SHA256_PATTERN.test(parsed.optionKeys[0])
-    ) {
-      throw failure("FILL_INTERNAL");
-    }
-    return Object.freeze({
-      kind: "OPTIONS" as const,
-      optionKeys: Object.freeze([parsed.optionKeys[0]]) as readonly [string]
-    });
-  }
-  if (
-    !hasExactKeys(value, ["kind", "value"]) ||
-    parsed.kind !== "SCALAR"
-  ) {
-    throw failure("FILL_INTERNAL");
-  }
-  return Object.freeze({ kind: "SCALAR" as const, value: parsed.value });
 }
 
 function validateAndFreezeAcquisition(value: unknown): FrozenAcquisition {

@@ -231,6 +231,11 @@ test("stopped-error presentation maps only the six closed human descriptions", (
     assert.equal(typeof description, "string", code);
     assert.doesNotMatch(description ?? "", /exception|stack|response body/i, code);
   }
+  // A stop after a write began may leave part of an answer on the form (QA-2: a box group
+  // can stop after its first tick), so these say to check the question before Submit.
+  for (const code of ["FILL_UNEXPECTED_MUTATION", "FILL_WRITE_FAILED"] as const) {
+    assert.match(stoppedFillErrorDescription(code) ?? "", /Check that question on the form before you submit\./u, code);
+  }
 
   for (const code of [
     null,

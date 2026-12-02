@@ -204,8 +204,42 @@ const APPARENT_FILL_ELIGIBLE_FIELD_TYPES = new Set<ApplicationFormFieldType>([
   "TEL",
   "URL",
   "TEXTAREA",
-  "SELECT_ONE"
+  "SELECT_ONE",
+  "RADIO_GROUP",
+  "CHECKBOX_BOOLEAN",
+  "CHECKBOX_GROUP"
 ]);
+
+const CHECKABLE_FIELD_TYPES = new Set<ApplicationFormFieldType>([
+  "RADIO_GROUP",
+  "CHECKBOX_BOOLEAN",
+  "CHECKBOX_GROUP"
+]);
+
+// Radio groups and checkboxes are written only from an option list or a tick; an approved
+// "leave it unticked" is the box's empty state, so there is nothing to fill.
+function hasWritableProposalShape(answer: AnswerPacket["answers"][number]): boolean {
+  if (answer.proposal === null) return false;
+  if (answer.fieldType === "RADIO_GROUP" || answer.fieldType === "CHECKBOX_GROUP") {
+    return answer.proposal.kind === "OPTIONS";
+  }
+  if (answer.fieldType === "CHECKBOX_BOOLEAN") {
+    return answer.proposal.kind === "BOOLEAN" && answer.proposal.value;
+  }
+  return true;
+}
+
+function isApparentlyFillable(answer: AnswerPacket["answers"][number]): boolean {
+  return APPARENT_FILL_ELIGIBLE_FIELD_TYPES.has(answer.fieldType) &&
+    answer.disposition === "PROPOSABLE" &&
+    answer.proposal !== null &&
+    hasWritableProposalShape(answer) &&
+    answer.status === "APPROVED" &&
+    answer.reviewedByUser &&
+    answer.reviewedAt !== null &&
+    !answer.sensitive &&
+    !answer.valueRedacted;
+}
 
 const DISPOSITION_REASONS = [
   "NO_ELIGIBLE_SOURCE",
@@ -696,16 +730,7 @@ export function isAnswerReviewMutationEligible(input: {
 
 export function apparentAutomatableFieldCount(packet: AnswerPacket | null): number {
   if (packet === null) return 0;
-  return packet.answers.filter((answer) =>
-    APPARENT_FILL_ELIGIBLE_FIELD_TYPES.has(answer.fieldType) &&
-    answer.disposition === "PROPOSABLE" &&
-    answer.proposal !== null &&
-    answer.status === "APPROVED" &&
-    answer.reviewedByUser &&
-    answer.reviewedAt !== null &&
-    !answer.sensitive &&
-    !answer.valueRedacted
-  ).length;
+  return packet.answers.filter(isApparentlyFillable).length;
 }
 
 export function deriveManualFieldPresentations(
@@ -714,7 +739,12 @@ export function deriveManualFieldPresentations(
   if (packet === null) return Object.freeze([]);
   const manual = packet.answers.flatMap((answer): ManualFieldPresentation[] => {
     let category: ManualFieldCategory | null = null;
-    if (answer.fieldType === "RADIO_GROUP" || answer.fieldType === "CHECKBOX_BOOLEAN") {
+    if (isApparentlyFillable(answer)) {
+      category = null;
+    } else if (
+      CHECKABLE_FIELD_TYPES.has(answer.fieldType) &&
+      !(answer.disposition === "PROPOSABLE" && answer.status === "REJECTED")
+    ) {
       category = "MANUAL_CONTROL_FAMILY";
     } else if (answer.disposition === "MANUAL_ONLY") {
       category = "MANUAL_ONLY";

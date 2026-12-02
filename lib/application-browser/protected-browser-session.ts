@@ -112,7 +112,11 @@ export type ProtectedCandidateFieldWriteRequest = Readonly<{
   fieldType: ProtectedWritableFieldType;
   proposal:
     | Readonly<{ kind: "SCALAR"; value: string }>
-      | Readonly<{ kind: "OPTIONS"; optionKeys: readonly [string] }>;
+    | Readonly<{ kind: "OPTIONS"; optionKeys: readonly [string] }>
+    // CHECKBOX_GROUP only: 1-20 distinct option keys.
+    | Readonly<{ kind: "OPTIONS"; optionKeys: readonly string[] }>
+    // CHECKBOX_BOOLEAN only: a tick. Unticked is the empty state and is never written.
+    | Readonly<{ kind: "BOOLEAN"; value: true }>;
 }>;
 
 /**
@@ -319,6 +323,7 @@ function exactKeys(value: ProtocolRecord, keys: readonly string[]): boolean {
 
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
 const protectedWritableFieldTypes = new Set<string>(PROTECTED_WRITABLE_FIELD_TYPES);
+const protectedChoiceFieldTypes = new Set<string>(["SELECT_ONE", "RADIO_GROUP", "CHECKBOX_GROUP"]);
 
 function parseSourceFieldOrdinal(value: unknown): ProtectedSourceFieldOrdinal | null {
   if (
@@ -423,7 +428,7 @@ function parseWriterTargetBindings(value: unknown): readonly ProtectedWriterTarg
     totalChoices += choices.length;
     if (
       totalChoices > MAX_CHOICES_TOTAL ||
-      (binding.fieldType === "SELECT_ONE" ? choices.length === 0 : choices.length !== 0)
+      (protectedChoiceFieldTypes.has(binding.fieldType) ? choices.length === 0 : choices.length !== 0)
     ) return null;
     parsed.push(Object.freeze({
       normalizedFieldKey: binding.normalizedFieldKey,
@@ -453,23 +458,45 @@ function parseCandidateFieldWriteRequest(value: unknown): ProtectedCandidateFiel
   } catch {
     return null;
   }
-  if (value.fieldType === "SELECT_ONE") {
+  if (value.fieldType === "SELECT_ONE" || value.fieldType === "RADIO_GROUP") {
     if (proposal.kind !== "OPTIONS" || proposal.optionKeys.length !== 1) return null;
     return Object.freeze({
       normalizedFieldKey: value.normalizedFieldKey,
       fieldFingerprint: value.fieldFingerprint,
-      fieldType: "SELECT_ONE",
+      fieldType: value.fieldType,
       proposal: Object.freeze({
         kind: "OPTIONS" as const,
         optionKeys: Object.freeze([proposal.optionKeys[0]]) as readonly [string]
       })
     });
   }
+  if (value.fieldType === "CHECKBOX_GROUP") {
+    // parseApplicationAnswerProposal already sorted, deduplicated and capped the keys at 20.
+    if (proposal.kind !== "OPTIONS" || proposal.optionKeys.length < 1) return null;
+    return Object.freeze({
+      normalizedFieldKey: value.normalizedFieldKey,
+      fieldFingerprint: value.fieldFingerprint,
+      fieldType: "CHECKBOX_GROUP",
+      proposal: Object.freeze({ kind: "OPTIONS" as const, optionKeys: Object.freeze([...proposal.optionKeys]) })
+    });
+  }
+  if (value.fieldType === "CHECKBOX_BOOLEAN") {
+    if (proposal.kind !== "BOOLEAN" || proposal.value !== true) return null;
+    return Object.freeze({
+      normalizedFieldKey: value.normalizedFieldKey,
+      fieldFingerprint: value.fieldFingerprint,
+      fieldType: "CHECKBOX_BOOLEAN",
+      proposal: Object.freeze({ kind: "BOOLEAN" as const, value: true as const })
+    });
+  }
   if (proposal.kind !== "SCALAR") return null;
   return Object.freeze({
     normalizedFieldKey: value.normalizedFieldKey,
     fieldFingerprint: value.fieldFingerprint,
-    fieldType: value.fieldType as Exclude<ProtectedWritableFieldType, "SELECT_ONE">,
+    fieldType: value.fieldType as Exclude<
+      ProtectedWritableFieldType,
+      "SELECT_ONE" | "RADIO_GROUP" | "CHECKBOX_GROUP" | "CHECKBOX_BOOLEAN"
+    >,
     proposal: Object.freeze({ kind: "SCALAR" as const, value: proposal.value })
   });
 }

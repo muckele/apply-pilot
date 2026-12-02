@@ -31,8 +31,14 @@ export const PROTECTED_WRITABLE_FIELD_TYPES = [
   "TEL",
   "URL",
   "TEXTAREA",
-  "SELECT_ONE"
+  "SELECT_ONE",
+  "RADIO_GROUP",
+  "CHECKBOX_BOOLEAN",
+  "CHECKBOX_GROUP"
 ] as const;
+
+// A checkbox-group proposal names at most this many options (the answer-packet limit).
+const PROTECTED_MAX_CHECKBOX_GROUP_OPTION_KEYS = 20;
 
 const PROTECTED_WORLD_LIMITS = {
   schemaVersion: FORM_INSPECTION_SCHEMA_VERSION,
@@ -44,6 +50,7 @@ const PROTECTED_WORLD_LIMITS = {
   text: FORM_INSPECTION_TEXT_LIMITS,
   autocomplete: APPLICATION_FORM_AUTOCOMPLETE_VALUES,
   writableFieldTypes: PROTECTED_WRITABLE_FIELD_TYPES,
+  maxCheckboxGroupOptionKeys: PROTECTED_MAX_CHECKBOX_GROUP_OPTION_KEYS,
   operationWorkLimit: PROTECTED_BROWSER_OPERATION_WORK_LIMIT
 } as const;
 
@@ -65,6 +72,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const NativeHTMLTextAreaElement = HTMLTextAreaElement;
     const NativeHTMLSelectElement = HTMLSelectElement;
     const NativeHTMLOptionElement = HTMLOptionElement;
+    const NativeHTMLFormElement = HTMLFormElement;
     const NativeEvent = Event;
     const nativeApply = Reflect.apply;
     const nativeCreate = Object.create;
@@ -84,6 +92,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     const inputReadOnlyDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "readOnly");
     const inputDisabledDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "disabled");
     const inputTypeDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "type");
+    const inputCheckedDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "checked");
+    // A form's named controls can shadow `form.elements`, and named elements can shadow
+    // `document.forms`; the prototype getters cannot be shadowed.
+    const formElementsDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLFormElement.prototype, "elements");
+    const documentFormsDescriptor = nativeGetOwnPropertyDescriptor(Document.prototype, "forms");
     const textAreaValueDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLTextAreaElement.prototype, "value");
     const textAreaReadOnlyDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLTextAreaElement.prototype, "readOnly");
     const textAreaDisabledDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLTextAreaElement.prototype, "disabled");
@@ -98,6 +111,10 @@ function installProtectedBrowserWorld(input: Readonly<{
       typeof inputReadOnlyDescriptor?.get !== "function" ||
       typeof inputDisabledDescriptor?.get !== "function" ||
       typeof inputTypeDescriptor?.get !== "function" ||
+      typeof inputCheckedDescriptor?.get !== "function" ||
+      typeof inputCheckedDescriptor.set !== "function" ||
+      typeof formElementsDescriptor?.get !== "function" ||
+      typeof documentFormsDescriptor?.get !== "function" ||
       typeof textAreaValueDescriptor?.get !== "function" ||
       typeof textAreaValueDescriptor.set !== "function" ||
       typeof textAreaReadOnlyDescriptor?.get !== "function" ||
@@ -116,6 +133,10 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeInputReadOnlyGet = inputReadOnlyDescriptor.get;
     const nativeInputDisabledGet = inputDisabledDescriptor.get;
     const nativeInputTypeGet = inputTypeDescriptor.get;
+    const nativeInputCheckedGet = inputCheckedDescriptor.get;
+    const nativeInputCheckedSet = inputCheckedDescriptor.set;
+    const nativeFormElementsGet = formElementsDescriptor.get;
+    const nativeDocumentFormsGet = documentFormsDescriptor.get;
     const nativeTextAreaValueGet = textAreaValueDescriptor.get;
     const nativeTextAreaValueSet = textAreaValueDescriptor.set;
     const nativeTextAreaReadOnlyGet = textAreaReadOnlyDescriptor.get;
@@ -247,6 +268,35 @@ function installProtectedBrowserWorld(input: Readonly<{
         ariaAutocomplete === "both" ||
         ariaTokenFor(context, element, "aria-haspopup") === "listbox";
     }][0];
+    // Radio groups and checkboxes: the extracted control is the first member, and every
+    // member is a plain native input of the same checkable type. `inputType` is the caller's
+    // type read, so the writer can use its sealed native getter.
+    const classifyCheckableWriterTarget = [(
+      context: OperationContext,
+      control: Element,
+      choices: readonly Element[],
+      inputType: (input: HTMLInputElement) => string
+    ): ProtectedWriterFieldType | null => {
+      if (!(control instanceof NativeHTMLInputElement) || isNativeCustomCombobox(context, control)) return null;
+      const kind = inputType(control).toLowerCase();
+      if (kind !== "radio" && kind !== "checkbox") return null;
+      if (choices.length === 0) return kind === "checkbox" ? "CHECKBOX_BOOLEAN" : null;
+      if (choices[0] !== control) return null;
+      for (const choice of choices) {
+        charge(context);
+        if (
+          !(choice instanceof NativeHTMLInputElement) ||
+          isNativeCustomCombobox(context, choice) ||
+          inputType(choice).toLowerCase() !== kind
+        ) return null;
+      }
+      if (kind === "radio") return "RADIO_GROUP";
+      return choices.length >= 2 ? "CHECKBOX_GROUP" : null;
+    }][0];
+    const isCheckableWriterFieldType = [(fieldType: string): boolean =>
+      fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_BOOLEAN" || fieldType === "CHECKBOX_GROUP"][0];
+    const isChoiceWriterFieldType = [(fieldType: string): boolean =>
+      fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP"][0];
     const composedParent = [(node: Node): Node | null | false => {
       const assignedSlot = (node as Node & { assignedSlot?: HTMLSlotElement | null }).assignedSlot;
       if (assignedSlot) return assignedSlot;
@@ -835,7 +885,7 @@ function installProtectedBrowserWorld(input: Readonly<{
       const ashbyPanelPossible = [(): boolean => {
         const location = protectedWindow.location;
         return location.protocol === "https:" && location.hostname === "jobs.ashbyhq.com" &&
-          document.forms.length === 0;
+          (nativeApply(nativeDocumentFormsGet, document, []) as HTMLCollectionOf<HTMLFormElement>).length === 0;
       }][0];
       // The panel must be a plain <div> whose only role is tabpanel, with no shadow root of its
       // own and not editable: then the ordinary scans below see everything inside it.
@@ -947,10 +997,10 @@ function installProtectedBrowserWorld(input: Readonly<{
       }> = [];
 
       const forms: Array<HTMLFormElement | HTMLDivElement> = [];
-      for (const form of document.forms) {
+      for (const form of nativeApply(nativeDocumentFormsGet, document, []) as HTMLCollectionOf<HTMLFormElement>) {
         charge(context);
         forms.push(form);
-        for (const member of form.elements) {
+        for (const member of nativeApply(nativeFormElementsGet, form, []) as HTMLFormControlsCollection) {
           charge(context);
           if (
             member instanceof NativeElement &&
@@ -1456,7 +1506,8 @@ function installProtectedBrowserWorld(input: Readonly<{
     type SealedWriterChoice = Readonly<{
       choiceKey: string;
       sourceOrdinal: Readonly<{ form: number; section: number; field: number; choice: number }>;
-      option: HTMLOptionElement;
+      // The select's <option>, or the radio/checkbox <input> of a choice group.
+      option: HTMLOptionElement | HTMLInputElement;
     }>;
     type SealedWriterTarget = Readonly<{
       normalizedFieldKey: string;
@@ -1483,8 +1534,7 @@ function installProtectedBrowserWorld(input: Readonly<{
       writerEpoch: number | null;
     };
     type OwnedWriterEventWindow = {
-      readonly target: EventTarget;
-      readonly expected: readonly string[];
+      readonly expected: ReadonlyArray<Readonly<{ target: EventTarget; type: string }>>;
       index: number;
       unexpected: boolean;
     };
@@ -2119,9 +2169,9 @@ function installProtectedBrowserWorld(input: Readonly<{
       const owned = ownedWriterEventWindow;
       if (owned) {
         if (
-          event.target !== owned.target ||
           owned.index >= owned.expected.length ||
-          event.type !== owned.expected[owned.index]
+          event.target !== owned.expected[owned.index].target ||
+          event.type !== owned.expected[owned.index].type
         ) {
           owned.unexpected = true;
         } else {
@@ -2340,17 +2390,19 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (fieldIndex < 0) return reject();
             const field = candidate.fields[fieldIndex];
             if (field.fieldType !== rawBinding.fieldType) return reject();
-            const liveFieldType = classifyNativeWriterFieldType(
-              field.control,
-              field.control instanceof NativeHTMLInputElement ? field.control.type : null,
-              field.control instanceof NativeHTMLSelectElement ? field.control.multiple : null,
-              isNativeCustomCombobox(context, field.control)
-            );
+            const liveFieldType = isCheckableWriterFieldType(rawBinding.fieldType)
+              ? classifyCheckableWriterTarget(context, field.control, field.choices, (input) => input.type)
+              : classifyNativeWriterFieldType(
+                field.control,
+                field.control instanceof NativeHTMLInputElement ? field.control.type : null,
+                field.control instanceof NativeHTMLSelectElement ? field.control.multiple : null,
+                isNativeCustomCombobox(context, field.control)
+              );
             if (liveFieldType !== rawBinding.fieldType) return reject();
 
             const sealedChoices: SealedWriterChoice[] = [];
             const choicesByKey = new Map<string, SealedWriterChoice>();
-            if (rawBinding.fieldType === "SELECT_ONE") {
+            if (isChoiceWriterFieldType(rawBinding.fieldType)) {
               if (rawBinding.choices.length !== field.choices.length || rawBinding.choices.length === 0) {
                 return reject();
               }
@@ -2372,7 +2424,11 @@ function installProtectedBrowserWorld(input: Readonly<{
                   choicesByIndex[rawChoice.sourceOrdinal.choice as number] !== undefined
                 ) return reject();
                 const option = field.choices[rawChoice.sourceOrdinal.choice as number];
-                if (!(option instanceof HTMLOptionElement)) return reject();
+                if (
+                  rawBinding.fieldType === "SELECT_ONE"
+                    ? !(option instanceof HTMLOptionElement)
+                    : !(option instanceof NativeHTMLInputElement)
+                ) return reject();
                 const sealedChoice: SealedWriterChoice = {
                   choiceKey: rawChoice.choiceKey,
                   sourceOrdinal: {
@@ -2381,7 +2437,7 @@ function installProtectedBrowserWorld(input: Readonly<{
                     field: rawChoice.sourceOrdinal.field as number,
                     choice: rawChoice.sourceOrdinal.choice as number
                   },
-                  option
+                  option: option as HTMLOptionElement | HTMLInputElement
                 };
                 choicesByIndex[rawChoice.sourceOrdinal.choice as number] = sealedChoice;
                 choicesByKey.set(sealedChoice.choiceKey, sealedChoice);
@@ -2504,20 +2560,45 @@ function installProtectedBrowserWorld(input: Readonly<{
             !(limits.writableFieldTypes as readonly string[]).includes(request.fieldType)
           ) return failed("TARGET_INVALID");
           const isSelect = request.fieldType === "SELECT_ONE";
-          if (
-            isSelect
-              ? !exactInput(request.proposal, ["kind", "optionKeys"]) ||
-                request.proposal.kind !== "OPTIONS" ||
-                !Array.isArray(request.proposal.optionKeys) ||
-                request.proposal.optionKeys.length !== 1 ||
-                typeof request.proposal.optionKeys[0] !== "string" ||
-                !/^[a-f0-9]{64}$/u.test(request.proposal.optionKeys[0])
-              : !exactInput(request.proposal, ["kind", "value"]) ||
-                request.proposal.kind !== "SCALAR" ||
-                typeof request.proposal.value !== "string" ||
-                request.proposal.value.length === 0 ||
-                request.proposal.value.length > 8_192
-          ) return failed("TARGET_INVALID");
+          const isCheckable = isCheckableWriterFieldType(request.fieldType);
+          // SELECT_ONE and RADIO_GROUP name exactly one option; CHECKBOX_GROUP names 1-20
+          // distinct options; CHECKBOX_BOOLEAN may only ask for a tick (unticked is the empty
+          // state, so it is never a write); every other type is one non-empty scalar.
+          const maxOptionKeys = request.fieldType === "CHECKBOX_GROUP" ? limits.maxCheckboxGroupOptionKeys : 1;
+          let validProposal: boolean;
+          if (isChoiceWriterFieldType(request.fieldType)) {
+            const proposedKeys = exactInput(request.proposal, ["kind", "optionKeys"]) &&
+              request.proposal.kind === "OPTIONS" &&
+              Array.isArray(request.proposal.optionKeys)
+              ? request.proposal.optionKeys as unknown[]
+              : null;
+            validProposal = proposedKeys !== null &&
+              proposedKeys.length >= 1 &&
+              proposedKeys.length <= maxOptionKeys;
+            if (validProposal && proposedKeys !== null) {
+              const seenOptionKeys = new Set<string>();
+              for (const optionKey of proposedKeys) {
+                charge(context);
+                if (
+                  typeof optionKey !== "string" ||
+                  !/^[a-f0-9]{64}$/u.test(optionKey) ||
+                  seenOptionKeys.has(optionKey)
+                ) validProposal = false;
+                if (typeof optionKey === "string") seenOptionKeys.add(optionKey);
+              }
+            }
+          } else if (request.fieldType === "CHECKBOX_BOOLEAN") {
+            validProposal = exactInput(request.proposal, ["kind", "value"]) &&
+              request.proposal.kind === "BOOLEAN" &&
+              request.proposal.value === true;
+          } else {
+            validProposal = exactInput(request.proposal, ["kind", "value"]) &&
+              request.proposal.kind === "SCALAR" &&
+              typeof request.proposal.value === "string" &&
+              request.proposal.value.length > 0 &&
+              request.proposal.value.length <= 8_192;
+          }
+          if (!validProposal) return failed("TARGET_INVALID");
 
           const graph = extractGraph(context);
           const currentFields = flattened(context, graph);
@@ -2532,22 +2613,190 @@ function installProtectedBrowserWorld(input: Readonly<{
             target.fieldType !== request.fieldType ||
             currentFields[target.fieldIndex]?.control !== target.control
           ) return failed("TARGET_INVALID");
-          const liveFieldType = classifyNativeWriterFieldType(
-            target.control,
-            target.control instanceof NativeHTMLInputElement
-              ? nativeApply(nativeInputTypeGet, target.control, []) as string
-              : null,
-            target.control instanceof NativeHTMLSelectElement
-              ? Boolean(nativeApply(nativeSelectMultipleGet, target.control, []))
-              : null,
-            isNativeCustomCombobox(context, target.control)
-          );
+          const liveFieldType = isCheckable
+            ? classifyCheckableWriterTarget(
+              context,
+              target.control,
+              currentFields[target.fieldIndex].choices,
+              (input) => nativeApply(nativeInputTypeGet, input, []) as string
+            )
+            : classifyNativeWriterFieldType(
+              target.control,
+              target.control instanceof NativeHTMLInputElement
+                ? nativeApply(nativeInputTypeGet, target.control, []) as string
+                : null,
+              target.control instanceof NativeHTMLSelectElement
+                ? Boolean(nativeApply(nativeSelectMultipleGet, target.control, []))
+                : null,
+              isNativeCustomCombobox(context, target.control)
+            );
           if (liveFieldType !== target.fieldType) return failed("TARGET_INVALID");
           candidate.semanticReferenceIds = graph.references.semanticReferenceIds;
           candidate.nativeLabelControls = graph.references.nativeLabelControls;
           candidate.nativeLabels = graph.references.nativeLabels;
           refreshObservation(context);
           if (candidate.writerEpoch !== applicantStateEpoch) return failed("CANDIDATE_INVALID");
+
+          if (isCheckable) {
+            const ownerForm = currentFields[target.fieldIndex].ownerForm;
+            const members: HTMLInputElement[] = [];
+            if (target.fieldType === "CHECKBOX_BOOLEAN") {
+              if (!(target.control instanceof NativeHTMLInputElement) || target.choices.length !== 0) {
+                return failed("TARGET_INVALID");
+              }
+              members.push(target.control);
+            } else {
+              for (const choice of target.choices) {
+                charge(context);
+                if (!(choice.option instanceof NativeHTMLInputElement)) return failed("TARGET_INVALID");
+                members.push(choice.option);
+              }
+            }
+            // The field's whole group is every input of the same checkable type, name and form
+            // owner, including hidden ones the inspection never showed: ticking a radio unticks
+            // the rest of its group, and a hidden ticked box is still part of the answer.
+            // Without a form, only Ashby's panel can own controls, and inspection already
+            // refused any same-named radio outside it. Names compare case-insensitively, a
+            // superset of the browser's own radio grouping.
+            const checkableKind = target.fieldType === "RADIO_GROUP" ? "radio" : "checkbox";
+            const rawGroupName = members[0].getAttribute("name") ?? "";
+            chargeString(context, rawGroupName);
+            const groupName = rawGroupName.toLowerCase();
+            if (target.fieldType === "RADIO_GROUP" && !groupName) return failed("TARGET_INVALID");
+            const outsideMembers: HTMLInputElement[] = [];
+            if (groupName) {
+              const sealedMembers = new Set<Element>(members);
+              const consider = [(element: unknown): void => {
+                charge(context);
+                if (
+                  !(element instanceof NativeHTMLInputElement) ||
+                  sealedMembers.has(element) ||
+                  (nativeApply(nativeInputTypeGet, element, []) as string).toLowerCase() !== checkableKind
+                ) return;
+                const name = element.getAttribute("name") ?? "";
+                chargeString(context, name);
+                if (name.toLowerCase() === groupName) outsideMembers.push(element);
+              }][0];
+              if (ownerForm instanceof NativeHTMLFormElement) {
+                const listed = nativeApply(nativeFormElementsGet, ownerForm, []) as HTMLFormControlsCollection;
+                for (let index = 0; index < listed.length; index += 1) consider(listed[index]);
+              } else {
+                const walker = document.createTreeWalker(ownerForm, NodeFilter.SHOW_ELEMENT);
+                for (let node = walker.nextNode(); node; node = walker.nextNode()) consider(node);
+              }
+            }
+            // Preserve existing: any tick in the field or its wider group means the applicant
+            // or the page already answered, so nothing is written.
+            for (const member of members) {
+              charge(context);
+              if (nativeApply(nativeInputCheckedGet, member, [])) return plain([["status", "PRESERVED_EXISTING"]]);
+            }
+            for (const other of outsideMembers) {
+              charge(context);
+              if (nativeApply(nativeInputCheckedGet, other, [])) return plain([["status", "PRESERVED_EXISTING"]]);
+            }
+
+            const selected: HTMLInputElement[] = [];
+            if (target.fieldType === "CHECKBOX_BOOLEAN") {
+              selected.push(members[0]);
+            } else {
+              for (const optionKey of (request.proposal as Readonly<{ optionKeys: readonly string[] }>).optionKeys) {
+                charge(context);
+                const choice = target.choicesByKey.get(optionKey);
+                if (!choice || !(choice.option instanceof NativeHTMLInputElement)) return failed("TARGET_INVALID");
+                selected.push(choice.option);
+              }
+            }
+            for (const control of selected) {
+              charge(context);
+              if (
+                nativeApply(nativeInputDisabledGet, control, []) ||
+                nativeApply(nativeMatches, control, [":disabled"])
+              ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+            }
+
+            const expectedEvents: Array<Readonly<{ target: EventTarget; type: string }>> = [];
+            for (const control of selected) {
+              charge(context);
+              expectedEvents.push(nativeFreeze({ target: control, type: "input" }));
+              expectedEvents.push(nativeFreeze({ target: control, type: "change" }));
+            }
+            const owned: OwnedWriterEventWindow = {
+              expected: nativeFreeze(expectedEvents),
+              index: 0,
+              unexpected: false
+            };
+            if (ownedWriterEventWindow !== null) return failed("UNEXPECTED_ACTIVITY");
+            const semanticRevisionBeforeTicks = semanticRevision;
+            ownedWriterEventWindow = owned;
+            mutationStarted = true;
+            for (let step = 0; step < selected.length; step += 1) {
+              const control = selected[step];
+              // A listener on an earlier option may have changed the page: stop before the
+              // next tick rather than writing into a moved or replaced control.
+              drainRecords(context);
+              if (
+                ownedWriterEventWindow !== owned ||
+                owned.unexpected ||
+                owned.index !== step * 2 ||
+                candidate.stickyDetached ||
+                semanticRevision !== semanticRevisionBeforeTicks ||
+                !control.isConnected ||
+                (nativeApply(nativeInputTypeGet, control, []) as string).toLowerCase() !== checkableKind ||
+                nativeApply(nativeInputCheckedGet, control, []) ||
+                nativeApply(nativeInputDisabledGet, control, []) ||
+                nativeApply(nativeMatches, control, [":disabled"])
+              ) return failed("UNEXPECTED_ACTIVITY");
+              nativeApply(nativeInputCheckedSet, control, [true]);
+              const checkableInputEvent = new NativeEvent("input", {
+                bubbles: true,
+                cancelable: false,
+                composed: false
+              });
+              nativeApply(nativeDispatchEvent, control, [checkableInputEvent]);
+              const checkableChangeEvent = new NativeEvent("change", {
+                bubbles: true,
+                cancelable: false,
+                composed: false
+              });
+              nativeApply(nativeDispatchEvent, control, [checkableChangeEvent]);
+            }
+
+            drainRecords(context);
+            const postGraph = extractGraph(context);
+            const postFields = flattened(context, postGraph);
+            if (
+              ownedWriterEventWindow !== owned ||
+              owned.unexpected ||
+              owned.index !== owned.expected.length ||
+              !postFields ||
+              !sameGraph(context, candidate, postGraph, postFields) ||
+              postFields[target.fieldIndex]?.control !== target.control
+            ) return failed("UNEXPECTED_ACTIVITY");
+            // Verify the value: exactly the approved members are ticked, and nothing else in a
+            // radio group became ticked.
+            const selectedSet = new Set<Element>(selected);
+            for (const member of members) {
+              charge(context);
+              if (Boolean(nativeApply(nativeInputCheckedGet, member, [])) !== selectedSet.has(member)) {
+                return failed("UNEXPECTED_ACTIVITY");
+              }
+            }
+            for (const other of outsideMembers) {
+              charge(context);
+              if (nativeApply(nativeInputCheckedGet, other, [])) return failed("UNEXPECTED_ACTIVITY");
+            }
+            candidate.semanticReferenceIds = postGraph.references.semanticReferenceIds;
+            candidate.nativeLabelControls = postGraph.references.nativeLabelControls;
+            candidate.nativeLabels = postGraph.references.nativeLabels;
+            refreshObservation(context);
+            if (owned.unexpected || owned.index !== owned.expected.length) {
+              return failed("UNEXPECTED_ACTIVITY");
+            }
+            candidate.writerEpoch = applicantStateEpoch;
+            ownedWriterEventWindow = null;
+            return plain([["status", "FILLED"]]);
+          }
 
           if (!isSelect) {
             const proposalValue = (request.proposal as Readonly<{ value: string }>).value;
@@ -2574,8 +2823,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (currentValue.length > 0) return plain([["status", "PRESERVED_EXISTING"]]);
 
             const owned: OwnedWriterEventWindow = {
-              target: target.control,
-              expected: nativeFreeze(["input"]),
+              expected: nativeFreeze([nativeFreeze({ target: target.control, type: "input" })]),
               index: 0,
               unexpected: false
             };
@@ -2657,8 +2905,10 @@ function installProtectedBrowserWorld(input: Readonly<{
           ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
 
           const owned: OwnedWriterEventWindow = {
-            target: target.control,
-            expected: nativeFreeze(["input", "change"]),
+            expected: nativeFreeze([
+              nativeFreeze({ target: target.control, type: "input" }),
+              nativeFreeze({ target: target.control, type: "change" })
+            ]),
             index: 0,
             unexpected: false
           };

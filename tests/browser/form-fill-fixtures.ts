@@ -14,6 +14,8 @@ export type FormFillTrapSnapshot = Readonly<{
   inputSetter: number;
   textAreaSetter: number;
   optionSetter: number;
+  checkedSetter?: number;
+  filesSetter?: number;
   eventConstructor: number;
   dispatchEvent: number;
   beforeinput: number;
@@ -238,9 +240,166 @@ export function mixedPolicyEligibleWriterFixture(): string {
   );
 }
 
+// Trap script shared by the QA-2 writer fixtures. `extraScript` runs with `traps`,
+// `nativeChecked`, `nativeFiles`, `NativeEvent` and `nativeDispatchEvent` in scope, before
+// the page's own setters, Event and dispatchEvent are replaced with trapping versions.
+export function protectedWriterTrapScript(extraScript: string): string {
+  return `    <script>
+      (() => {
+        const traps = window.__formFillTraps = {
+          submit: 0, formdata: 0, requestSubmit: 0, formSubmit: 0, submitControlClick: 0,
+          input: 0, change: 0, inputSetter: 0, textAreaSetter: 0, optionSetter: 0,
+          checkedSetter: 0, filesSetter: 0,
+          eventConstructor: 0, dispatchEvent: 0, beforeinput: 0, click: 0, focus: 0,
+          keyboard: 0, pointer: 0, mouse: 0, eventLog: [], eventDetails: []
+        };
+        document.addEventListener('submit', event => { traps.submit += 1; event.preventDefault(); }, true);
+        document.addEventListener('formdata', () => { traps.formdata += 1; }, true);
+        document.addEventListener('click', event => {
+          traps.click += 1;
+          const target = event.target;
+          if (target instanceof HTMLButtonElement && target.type === 'submit') traps.submitControlClick += 1;
+        }, true);
+        const recordWriterEvent = event => {
+          traps.eventLog.push(event.target.id + ':' + event.type);
+          traps.eventDetails.push({
+            target: event.target.id, type: event.type, bubbles: event.bubbles,
+            cancelable: event.cancelable, composed: event.composed, isTrusted: event.isTrusted
+          });
+        };
+        document.addEventListener('input', event => { traps.input += 1; recordWriterEvent(event); }, true);
+        document.addEventListener('change', event => { traps.change += 1; recordWriterEvent(event); }, true);
+        document.addEventListener('beforeinput', () => { traps.beforeinput += 1; }, true);
+        document.addEventListener('focusin', () => { traps.focus += 1; }, true);
+        document.addEventListener('keydown', () => { traps.keyboard += 1; }, true);
+        document.addEventListener('keyup', () => { traps.keyboard += 1; }, true);
+        document.addEventListener('pointerdown', () => { traps.pointer += 1; }, true);
+        document.addEventListener('pointerup', () => { traps.pointer += 1; }, true);
+        document.addEventListener('mousedown', () => { traps.mouse += 1; }, true);
+        document.addEventListener('mouseup', () => { traps.mouse += 1; }, true);
+        HTMLFormElement.prototype.requestSubmit = function() { traps.requestSubmit += 1; };
+        HTMLFormElement.prototype.submit = function() { traps.formSubmit += 1; };
+        const nativeChecked = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+        const nativeFiles = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'files');
+        const NativeEvent = Event;
+        const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
+        if (!nativeChecked?.set || !nativeFiles?.set) throw new Error('Fixture native primitives are unavailable.');
+        ${extraScript}
+        Object.defineProperty(HTMLInputElement.prototype, 'checked', {
+          configurable: nativeChecked.configurable,
+          get: nativeChecked.get,
+          set(value) {
+            traps.checkedSetter += 1;
+            document.forms[0].requestSubmit();
+            return nativeChecked.set.call(this, value);
+          }
+        });
+        Object.defineProperty(HTMLInputElement.prototype, 'files', {
+          configurable: nativeFiles.configurable,
+          get: nativeFiles.get,
+          set(value) {
+            traps.filesSetter += 1;
+            document.forms[0].requestSubmit();
+            return nativeFiles.set.call(this, value);
+          }
+        });
+        window.Event = function(type, init) {
+          traps.eventConstructor += 1;
+          document.forms[0].requestSubmit();
+          return new NativeEvent(type, init);
+        };
+        window.Event.prototype = NativeEvent.prototype;
+        EventTarget.prototype.dispatchEvent = function(event) {
+          traps.dispatchEvent += 1;
+          document.forms[0].requestSubmit();
+          return nativeDispatchEvent.call(this, event);
+        };
+      })();
+    </script>
+`;
+}
+
+// Radio groups and checkboxes (QA-2). The page script traps every submission path and
+// interaction, and patches the main-world `checked` setter so any use of page-owned
+// intrinsics by the protected world would show up as a trap count and a requestSubmit.
+export function checkableWriterFixture(): string {
+  return `<!doctype html><html><body>
+    <form aria-label="Checkable writer test application" action="https://fixture.invalid/__apply_pilot_submit" method="post">
+      <fieldset id="contact-group"><legend>Preferred contact method</legend>
+        <label><input id="contact-email" type="radio" name="contact" value="email">Email</label>
+        <label><input id="contact-phone" type="radio" name="contact" value="phone">Phone</label>
+      </fieldset>
+      <fieldset><legend>Preferred team size</legend>
+        <label><input id="team-small" type="radio" name="team" value="small" checked>Small</label>
+        <label><input id="team-large" type="radio" name="team" value="large">Large</label>
+      </fieldset>
+      <fieldset><legend>Preferred office floor</legend>
+        <label><input id="floor-low" type="radio" name="floor" value="low">Low</label>
+        <label><input id="floor-high" type="radio" name="floor" value="high">High</label>
+        <input id="floor-hidden" type="radio" name="floor" value="SECRET-HIDDEN-FLOOR" checked hidden>
+      </fieldset>
+      <fieldset><legend>Preferred desk</legend>
+        <label><input id="desk-standing" type="radio" name="desk" value="standing">Standing</label>
+        <label><input id="desk-sitting" type="radio" name="desk" value="sitting" disabled>Sitting</label>
+      </fieldset>
+      <fieldset><legend>Preferred shift</legend>
+        <label><input id="shift-day" type="radio" name="shift" value="day">Day</label>
+        <label><input id="shift-night" type="radio" name="shift" value="night">Night</label>
+      </fieldset>
+      <label><input id="updates" type="checkbox" name="updates">Email me about this role</label>
+      <label><input id="alerts" type="checkbox" name="alerts" checked>Send me job alerts</label>
+      <fieldset><legend>Which offices could you work from?</legend>
+        <label><input id="office-nyc" type="checkbox" name="office" value="nyc">New York</label>
+        <label><input id="office-sf" type="checkbox" name="office" value="sf">San Francisco</label>
+        <label><input id="office-remote" type="checkbox" name="office" value="remote">Remote</label>
+      </fieldset>
+      <fieldset><legend>Which weekdays suit you?</legend>
+        <label><input id="day-mon" type="checkbox" name="day" value="mon">Monday</label>
+        <label><input id="day-tue" type="checkbox" name="day" value="tue">Tuesday</label>
+      </fieldset>
+      <fieldset><legend>Which tools do you use?</legend>
+        <label><input id="tool-git" type="checkbox" name="tool" value="git">Git</label>
+        <label><input id="tool-sql" type="checkbox" name="tool" value="sql">SQL</label>
+        <input id="tool-hidden" type="checkbox" name="tool" value="SECRET-HIDDEN-TOOL" checked hidden>
+      </fieldset>
+      <fieldset><legend>Which cities suit you?</legend>
+        <label><input id="city-a" type="checkbox" name="city" value="a">Austin</label>
+        <label><input id="city-b" type="checkbox" name="city" value="b">Boston</label>
+      </fieldset>
+      <fieldset><legend>Which languages do you speak?</legend>
+        <label><input id="lang-en" type="checkbox" name="lang" value="en" checked>English</label>
+        <label><input id="lang-es" type="checkbox" name="lang" value="es">Spanish</label>
+      </fieldset>
+      <button id="submit-control" type="submit">Submit application</button>
+    </form>
+    ${protectedWriterTrapScript(`
+        // A widget that refuses the value: it puts the radio back as soon as it changes.
+        document.getElementById('shift-night').addEventListener('change', event => {
+          nativeChecked.set.call(event.currentTarget, false);
+        });
+        // A hostile widget that turns the next approved box into a member of an answered
+        // radio group, so ticking it would untick the applicant's existing radio answer.
+        for (const [from, to] of [['city-a', 'city-b'], ['city-b', 'city-a']]) {
+          document.getElementById(from).addEventListener('change', () => {
+            const next = document.getElementById(to);
+            next.type = 'radio';
+            next.name = 'team';
+          });
+        }
+        // A widget that ticks the next approved box itself while the writer is mid-group.
+        for (const [from, to] of [['day-mon', 'day-tue'], ['day-tue', 'day-mon']]) {
+          document.getElementById(from).addEventListener('change', () => {
+            nativeChecked.set.call(document.getElementById(to), true);
+          });
+        }
+`)}
+  </body></html>`;
+}
+
 export async function createFormFillFixturePage(
   browser: Browser,
-  beforeNavigation?: (page: Page) => Promise<void>
+  beforeNavigation?: (page: Page) => Promise<void>,
+  html: string = boundedWriterFixture()
 ): Promise<{
   page: Page;
   handle(id: string): Promise<ElementHandle>;
@@ -258,7 +417,7 @@ export async function createFormFillFixturePage(
     await route.fulfill({ status: 204, body: "" });
   });
   await beforeNavigation?.(page);
-  await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(boundedWriterFixture())}`, { waitUntil: "domcontentloaded" });
+  await page.goto(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`, { waitUntil: "domcontentloaded" });
   navigation = 0;
   return {
     page,
