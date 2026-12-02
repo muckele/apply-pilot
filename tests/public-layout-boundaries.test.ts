@@ -49,6 +49,7 @@ const apiRoutePaths = [
   "app/api/application-runs/[id]/execution-token/route.ts",
   "app/api/application-runs/[id]/execution-tokens/[tokenId]/route.ts",
   "app/api/application-runs/[id]/fill-attempt/route.ts",
+  "app/api/application-runs/[id]/fill-attempt/documents/[fieldKey]/route.ts",
   "app/api/application-runs/[id]/form-inspection/route.ts",
   "app/api/application-runs/[id]/prepare/route.ts",
   "app/api/application-runs/[id]/resolve-review/route.ts",
@@ -196,7 +197,7 @@ test("the complete current-main API inventory remains outside route groups", () 
   const actualRoutes = collectRouteHandlers("app/api").sort();
 
   assert.deepEqual(actualRoutes, [...apiRoutePaths].sort());
-  assert.equal(actualRoutes.length, 86);
+  assert.equal(actualRoutes.length, 87);
   assert.equal(actualRoutes.some((routePath) => routePath.includes("/(public)/")), false);
   assert.equal(actualRoutes.some((routePath) => routePath.includes("/(product)/")), false);
 });

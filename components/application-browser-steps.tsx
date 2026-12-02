@@ -276,7 +276,7 @@ function AnswerCard({ answer }: { answer: AnswerPacketAnswer }) {
       </div>
       <span className="w-fit rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700">{dispositionLabel(answer.disposition)}</span>
     </div>
-    {answer.dispositionReason ? <p className="mt-2 text-sm text-slate-700">{dispositionReasonLabel(answer.dispositionReason)}</p> : null}
+    {answer.dispositionReason ? <p className="mt-2 text-sm text-slate-700">{dispositionReasonLabel(answer.dispositionReason, answer.fieldType)}</p> : null}
     {hint ? <p className="mt-2 text-sm text-slate-700">{hint.text} {/* A new tab: this tab must stay on the run for the companion's connection. */}
       <a href={hint.href} target="_blank" rel="noopener noreferrer" className="font-medium text-brand-700 underline">Open Your application details</a>
     </p> : null}

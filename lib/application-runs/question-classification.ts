@@ -54,7 +54,7 @@ export type ApplicationAnswerDispositionReason =
 // 3: QA-1 (D039): "Name", city/region/country/location and combined GitHub-or-website labels;
 //    work authorization, sponsorship, voluntary self-identification, salary expectation and
 //    relocation are proposable only from the applicant's own saved answer.
-export const CLASSIFIER_VERSION = 3 as const;
+export const CLASSIFIER_VERSION = 4 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -1303,7 +1303,12 @@ function legalAttestationMatch(evidence: Evidence): SemanticMatch | null {
 }
 
 function documentMatch(evidence: Evidence, fieldType: ClassifierFieldType): SemanticMatch | null {
-  const resumeLabels = [["resume"], ["résumé"], ["curriculum", "vitae"], ["cv"]] as const;
+  // A combined label ("Resume/CV", "CV or résumé") names the one résumé upload (QA-2c).
+  const resumeLabels = [
+    ["resume"], ["résumé"], ["curriculum", "vitae"], ["cv"],
+    ["resume", "cv"], ["résumé", "cv"], ["cv", "resume"], ["cv", "résumé"],
+    ["resume", "or", "cv"], ["résumé", "or", "cv"], ["cv", "or", "resume"], ["cv", "or", "résumé"]
+  ] as const;
   const coverLetterLabels = [["cover", "letter"]] as const;
   const semanticEvidence: Evidence = {
     question: withoutFiniteVerbHomographs(evidence.question),

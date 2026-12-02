@@ -252,6 +252,9 @@ test("guarded orchestration uses the exact private generation and server order w
       },
       async recoverExpiredFillAttempt(): Promise<never> {
         throw new Error("live smoke must not recover");
+      },
+      async getFillAttemptDocument(): Promise<never> {
+        throw new Error("this smoke acquires no file field");
       }
     } satisfies SameOriginClientWithFill;
 

@@ -24,8 +24,8 @@ import {
   type ApplicationFormInspectionReport
 } from "@/lib/application-runs/form-inspection";
 import {
-  parseFillWriterProposal,
-  type FillWriterProposal
+  parseFillWriteRequestProposal,
+  type FillWriteRequestProposal
 } from "@/lib/application-runs/fill-writer-proposal";
 
 
@@ -509,11 +509,22 @@ export function createApplicationFormInspectionControllerWithRuntime(
       ) {
         throw controllerError("FORM_GENERATION_INVALIDATED");
       }
-      let parsed: FillWriterProposal;
+      let parsed: FillWriteRequestProposal;
       try {
-        parsed = parseFillWriterProposal(request.proposal, request.fieldType);
+        // A FILE_UPLOAD request carries the verified bytes (QA-2c), never a bare reference.
+        parsed = parseFillWriteRequestProposal(request.proposal, request.fieldType);
       } catch {
         throw controllerError("FORM_GENERATION_INVALIDATED");
+      }
+      if (parsed.kind === "FILE") {
+        const accepted = normalized.constraints.acceptedFileTypes;
+        if (
+          normalized.classification !== "DOCUMENT" ||
+          normalized.constraints.multiple ||
+          (accepted.length > 0 && !accepted.includes("DOCX"))
+        ) {
+          throw controllerError("FORM_GENERATION_INVALIDATED");
+        }
       }
       if (parsed.kind === "OPTIONS") {
         // The request must already be in canonical (sorted, distinct) order, and every key

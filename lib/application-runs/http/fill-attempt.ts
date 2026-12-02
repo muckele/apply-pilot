@@ -44,7 +44,8 @@ export function createApplicationRunFillAttemptRouteHandlers(
           userId,
           runId,
           expectedStateVersion: body.expectedStateVersion,
-          actorKind: kind
+          actorKind: kind,
+          ...(body.attachDocuments === true ? { attachDocuments: true as const } : {})
         });
         return NextResponse.json(result, { status: 201, headers: NO_STORE });
       } catch (error) {

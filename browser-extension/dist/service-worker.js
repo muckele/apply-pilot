@@ -125,7 +125,9 @@
     "SELECT_ONE",
     "RADIO_GROUP",
     "CHECKBOX_BOOLEAN",
-    "CHECKBOX_GROUP"
+    "CHECKBOX_GROUP",
+    // QA-2c: the approved résumé or cover letter, delivered during the live attempt only.
+    "FILE_UPLOAD"
   ];
   var FILL_STEP_RESULTS = [
     "FILLED",
@@ -188,6 +190,7 @@
   }
   function parseFillProposal(value, fieldType, binding) {
     if (!isRecord(value)) throw new FillPlanError("proposal");
+    if (fieldType === "FILE_UPLOAD") throw new FillPlanError("file");
     if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
       const raw = value.optionKeys;
       if (value.kind !== "OPTIONS" || !exactKeys(value, ["kind", "optionKeys"]) || !Array.isArray(raw) || !raw.every((key) => typeof key === "string" && SHA256.test(key))) throw new FillPlanError("option");

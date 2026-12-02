@@ -222,7 +222,7 @@ function inputWithSerializedByteLength(targetBytes: number): BrowserFormInspecti
   return sized;
 }
 
-test("same-origin client exposes only the eight fixed operations", () => {
+test("same-origin client exposes only the nine fixed operations", () => {
   const client = makeClient();
   assert.deepEqual(Object.keys(client).sort(), [
     "acquireFillAttempt",
@@ -230,6 +230,7 @@ test("same-origin client exposes only the eight fixed operations", () => {
     "getApplicationRun",
     "getAutomationPolicy",
     "getCurrentAnswerPacket",
+    "getFillAttemptDocument",
     "getFillAttemptStatus",
     "publishFormInspection",
     "recoverExpiredFillAttempt"
@@ -937,7 +938,7 @@ test("Fill acquisition uses the fixed route once and freezes exact server-issued
   assert.deepEqual(calls, [{
     url: FILL_ATTEMPT_URL,
     options: {
-      data: JSON.stringify({ expectedStateVersion: 7 }),
+      data: JSON.stringify({ expectedStateVersion: 7, attachDocuments: true }),
       headers: { "Content-Type": "application/json" },
       failOnStatusCode: false,
       maxRedirects: 0,
@@ -1171,4 +1172,95 @@ test("Fill parsers reject extra, mismatched, duplicate, and malformed authority"
     const client = makeClient({ async get(url) { return response(url, 200, body); } });
     await assert.rejects(client.getFillAttemptStatus(RUN_ID), hasCode("INVALID_FILL_STATUS_RESPONSE"));
   }
+});
+
+// QA-2c: the approved résumé for one acquired file field of the live attempt.
+const DOCUMENT_URL = `${FILL_ATTEMPT_URL}/documents/${FIELD_KEY}?attempt=${FILL_ATTEMPT_ID}`;
+const DOCX_BYTES = Buffer.from("PK\u0003\u0004synthetic", "latin1");
+
+function documentResponse(overrides: Record<string, unknown> = {}) {
+  return {
+    artifactType: "RESUME",
+    documentId: "clw0000000000000000000009",
+    contentHash: "c".repeat(64),
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX_BYTES.length,
+    sha256: "a".repeat(64),
+    base64: DOCX_BYTES.toString("base64"),
+    ...overrides
+  };
+}
+
+test("an acquired file field's document is fetched once from its fixed attempt-scoped URL", async () => {
+  const calls: Array<{ url: string; options: RequestOptions }> = [];
+  const client = makeClient({
+    async get(url, options) {
+      calls.push({ url, options });
+      return response(url, 200, documentResponse());
+    }
+  });
+  const delivery = await client.getFillAttemptDocument({
+    runId: RUN_ID,
+    fillAttemptId: FILL_ATTEMPT_ID,
+    normalizedFieldKey: FIELD_KEY
+  });
+  assert.deepEqual(calls, [{ url: DOCUMENT_URL, options: { failOnStatusCode: false, maxRedirects: 0 } }]);
+  assert.deepEqual(delivery, documentResponse());
+  assert.equal(Object.isFrozen(delivery), true);
+});
+
+test("a document request for another run, attempt shape or field key is refused before dispatch", async () => {
+  let dispatched = 0;
+  const client = makeClient({ async get(url) { dispatched += 1; return response(url, 200, documentResponse()); } });
+  for (const input of [
+    { runId: OTHER_RUN_ID, fillAttemptId: FILL_ATTEMPT_ID, normalizedFieldKey: FIELD_KEY },
+    { runId: RUN_ID, fillAttemptId: "not-a-uuid", normalizedFieldKey: FIELD_KEY },
+    { runId: RUN_ID, fillAttemptId: FILL_ATTEMPT_ID, normalizedFieldKey: "../other" },
+    { runId: RUN_ID, fillAttemptId: FILL_ATTEMPT_ID, normalizedFieldKey: FIELD_KEY, extra: 1 }
+  ]) {
+    await assert.rejects(client.getFillAttemptDocument(input as never), SameOriginClientError, JSON.stringify(input));
+  }
+  assert.equal(dispatched, 0);
+});
+
+test("document refusals keep closed codes, and a malformed body or a redirect is never trusted", async () => {
+  for (const code of ["FILL_STALE", "FILL_DOCUMENT_UNAVAILABLE", "FILL_POLICY_DENIED"]) {
+    const client = makeClient({ async get(url) { return response(url, 409, { code, error: BACKEND_MESSAGE_SENTINEL }); } });
+    await assert.rejects(
+      client.getFillAttemptDocument({ runId: RUN_ID, fillAttemptId: FILL_ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }),
+      hasCode(code, BACKEND_MESSAGE_SENTINEL)
+    );
+  }
+  const malformed = makeClient({ async get(url) { return response(url, 200, documentResponse({ fileName: "x.docx" })); } });
+  await assert.rejects(
+    malformed.getFillAttemptDocument({ runId: RUN_ID, fillAttemptId: FILL_ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }),
+    hasCode("INVALID_FILL_DOCUMENT_RESPONSE")
+  );
+  const redirected = makeClient({ async get() { return response(`${ORIGIN}/elsewhere`, 200, documentResponse()); } });
+  await assert.rejects(
+    redirected.getFillAttemptDocument({ runId: RUN_ID, fillAttemptId: FILL_ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }),
+    hasCode("SAME_ORIGIN_RESPONSE_MISMATCH")
+  );
+});
+
+test("an acquisition that hands the companion a résumé reference parses as a document proposal", async () => {
+  const reference = {
+    kind: "DOCUMENT_REFERENCE",
+    artifactType: "RESUME",
+    documentId: "clw0000000000000000000009",
+    contentHash: "c".repeat(64)
+  };
+  const body = fillAcquisitionResponse({
+    eligibleFields: [{
+      stepKey: STEP_KEY,
+      normalizedFieldKey: FIELD_KEY,
+      fieldFingerprint: FIELD_FINGERPRINT,
+      fieldType: "FILE_UPLOAD",
+      proposal: reference
+    }]
+  });
+  const client = makeClient({ async post(url) { return response(url, 201, body); } });
+  const acquired = await client.acquireFillAttempt({ runId: RUN_ID, expectedStateVersion: 7 }, () => undefined);
+  assert.deepEqual(acquired.eligibleFields[0].proposal, reference);
 });
