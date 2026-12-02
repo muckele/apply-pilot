@@ -381,8 +381,9 @@
     for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
     return hex;
   }
-  async function resolveDocumentWrites(writes, fetchDocument) {
+  async function resolveDocumentWrites(writes, fetchDocument, leaveForUser = () => false) {
     const resolved = [];
+    const leftForUser = /* @__PURE__ */ new Set();
     for (const write of writes) {
       const { proposal } = write;
       if (write.fieldType !== "FILE_UPLOAD") {
@@ -391,7 +392,14 @@
         continue;
       }
       if (proposal.kind !== "DOCUMENT_REFERENCE") throw new FillPlanError("document");
-      const delivery = await fetchDocument(write.normalizedFieldKey);
+      let delivery;
+      try {
+        delivery = await fetchDocument(write.normalizedFieldKey);
+      } catch (error) {
+        if (!leaveForUser(error)) throw error;
+        leftForUser.add(write.normalizedFieldKey);
+        continue;
+      }
       const file = await verifyFillDocumentDelivery(delivery, proposal, webCryptoSha256Hex);
       resolved.push(Object.freeze({
         normalizedFieldKey: write.normalizedFieldKey,
@@ -400,7 +408,7 @@
         proposal: file
       }));
     }
-    return resolved;
+    return Object.freeze({ writes: resolved, leftForUser });
   }
   function mapWorldWriteResult(value) {
     if (isRecord2(value)) {
@@ -433,7 +441,19 @@
   function stoppedBeforeWriting(acquisition, errorCode2) {
     return body(acquisition, untouched(acquisition), errorCode2);
   }
-  function finalizeBodyFromResults(acquisition, results) {
+  function finalizeBodyFromResults(acquisition, tabResults, leftForUser = /* @__PURE__ */ new Set()) {
+    const results = [];
+    let next = 0;
+    for (const field of acquisition.eligibleFields) {
+      if (leftForUser.has(field.stepKey.slice(field.stepKey.lastIndexOf(":") + 1))) {
+        results.push({ status: "MANUAL", reason: "UNWRITABLE" });
+      } else if (next < tabResults.length) {
+        results.push(tabResults[next]);
+        next += 1;
+      } else {
+        break;
+      }
+    }
     const steps = untouched(acquisition);
     for (let index = 0; index < steps.length; index += 1) {
       if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
@@ -544,6 +564,11 @@
     if (code === "FILL_STALE" || code === "FILL_POLICY_DENIED") return code;
     return "FILL_TARGET_TRUST_LOST";
   }
+  function leaveDocumentForUser(error) {
+    if (!(error instanceof ExtensionApiError)) return error instanceof TypeError;
+    return error.code !== "FILL_STALE" && error.code !== "FILL_POLICY_DENIED";
+  }
+  var FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
   async function runExtensionFill(input) {
     const { api: api2, tab, run } = input;
     let packet = null;
@@ -586,16 +611,31 @@
         const plan = planFillWrites(acquired, bindings);
         const resolved = await resolveDocumentWrites(
           plan.writes,
-          (normalizedFieldKey) => api2.fillDocument(run.id, plan.acquisition.attemptId, normalizedFieldKey)
+          (normalizedFieldKey) => api2.fillDocument(run.id, plan.acquisition.attemptId, normalizedFieldKey),
+          leaveDocumentForUser
         ).then(
-          (writes) => ({ writes, stop: null }),
-          (error) => ({ writes: null, stop: documentStopCode(error) })
+          (result) => ({ writes: result.writes, leftForUser: result.leftForUser, stop: null }),
+          (error) => ({ writes: null, leftForUser: null, stop: documentStopCode(error) })
         );
         if (resolved.writes === null) {
           finalize = stoppedBeforeWriting(plan.acquisition, resolved.stop);
         } else {
-          const written = await tab.write(resolved.writes);
-          finalize = written.verified ? finalizeBodyFromResults(plan.acquisition, written.results) : stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+          const sendsFile = resolved.writes.some((write) => write.fieldType === "FILE_UPLOAD");
+          let written;
+          try {
+            written = await tab.write(resolved.writes);
+          } catch (error) {
+            if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+            throw error;
+          }
+          const reply = written;
+          if (reply?.verified === true && Array.isArray(reply.results)) {
+            finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
+          } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
+            return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+          } else {
+            finalize = stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+          }
         }
       } catch (error) {
         const raw = acquired;
@@ -756,7 +796,9 @@
     SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
     APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
     RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
-    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page."
+    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page.",
+    // QA-2c: a write the page couldn't confirm after the résumé was sent to it.
+    FILL_WRITE_UNCONFIRMED: "Apply Pilot couldn't confirm what it filled. Check every answer and the attached résumé before you press Submit. Nothing was submitted."
   };
   function buildPanelModel(state) {
     if (!state) {

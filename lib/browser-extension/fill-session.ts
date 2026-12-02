@@ -71,12 +71,24 @@ export function questionsLeftForYou(packet: PublicPacket, results: Readonly<Reco
 
 type Api = Pick<ExtensionApiClient, "publishInspection" | "writerBindings" | "acquireFill" | "finalizeFill" | "fillStatus" | "recoverFill" | "fillDocument">;
 
-// A document that can't be fetched or verified stops the Fill before anything is written (QA-2c).
+// A document that fails its checks, or an attempt that went stale or was refused, stops the Fill
+// before anything is written (QA-2c). Any other failure to fetch a document (the server couldn't
+// send it right now, a rate limit, the network) leaves only that field for the user.
 function documentStopCode(error: unknown): StoppedEarlyCode {
   const code = error instanceof ExtensionApiError ? error.code : null;
   if (code === "FILL_STALE" || code === "FILL_POLICY_DENIED") return code;
   return "FILL_TARGET_TRUST_LOST";
 }
+
+function leaveDocumentForUser(error: unknown): boolean {
+  if (!(error instanceof ExtensionApiError)) return error instanceof TypeError;
+  return error.code !== "FILL_STALE" && error.code !== "FILL_POLICY_DENIED";
+}
+
+// QA-2c: once a file has gone to the page, a write the content script can't confirm may still
+// have attached it. Such a Fill isn't finalized: its lease runs out and recovery records the
+// unconfirmed steps as failed, keeping the "sent" record, so the file is never attached twice.
+export const FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
 
 export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {
   const { api, tab, run } = input;
@@ -125,21 +137,36 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     let finalize: FinalizeBody;
     try {
       const plan = planFillWrites(acquired, bindings);
-      const resolved: { writes: WorldWriteRequest[]; stop: null } | { writes: null; stop: StoppedEarlyCode } =
+      const resolved:
+        | { writes: WorldWriteRequest[]; leftForUser: ReadonlySet<string>; stop: null }
+        | { writes: null; leftForUser: null; stop: StoppedEarlyCode } =
         await resolveDocumentWrites(
           plan.writes,
-          (normalizedFieldKey) => api.fillDocument(run.id, plan.acquisition.attemptId, normalizedFieldKey)
+          (normalizedFieldKey) => api.fillDocument(run.id, plan.acquisition.attemptId, normalizedFieldKey),
+          leaveDocumentForUser
         ).then(
-          (writes) => ({ writes, stop: null }),
-          (error: unknown) => ({ writes: null, stop: documentStopCode(error) })
+          (result) => ({ writes: result.writes, leftForUser: result.leftForUser, stop: null }),
+          (error: unknown) => ({ writes: null, leftForUser: null, stop: documentStopCode(error) })
         );
       if (resolved.writes === null) {
         finalize = stoppedBeforeWriting(plan.acquisition, resolved.stop);
       } else {
-        const written = await tab.write(resolved.writes);
-        finalize = written.verified
-          ? finalizeBodyFromResults(plan.acquisition, written.results)
-          : stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+        const sendsFile = resolved.writes.some((write) => write.fieldType === "FILE_UPLOAD");
+        let written: Awaited<ReturnType<FillTabPort["write"]>> | null;
+        try {
+          written = await tab.write(resolved.writes);
+        } catch (error) {
+          if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+          throw error;
+        }
+        const reply = written as { verified?: unknown; results?: unknown } | null;
+        if (reply?.verified === true && Array.isArray(reply.results)) {
+          finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
+        } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
+          return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+        } else {
+          finalize = stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+        }
       }
     } catch (error) {
       const raw = acquired as { attemptId?: unknown; runStateVersion?: unknown; eligibleFields?: unknown };

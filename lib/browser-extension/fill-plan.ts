@@ -263,13 +263,16 @@ export async function webCryptoSha256Hex(bytes: Uint8Array): Promise<string> {
 
 // QA-2c: each file field's document is fetched once, after acquisition, and checked here
 // (reference, size, zip signature, SHA-256 by Web Crypto) before it becomes the world's FILE
-// write. The world hashes the bytes again before it builds the File. Any failure throws, and
-// the caller stops the Fill before anything is written.
+// write. The world hashes the bytes again before it builds the File. A failed check throws,
+// and the caller stops the Fill before anything is written. A fetch the caller says to leave
+// for the user (the server couldn't send it right now) drops only that field.
 export async function resolveDocumentWrites(
   writes: readonly PlannedWrite[],
-  fetchDocument: (normalizedFieldKey: string) => Promise<unknown>
-): Promise<WorldWriteRequest[]> {
+  fetchDocument: (normalizedFieldKey: string) => Promise<unknown>,
+  leaveForUser: (error: unknown) => boolean = () => false
+): Promise<Readonly<{ writes: WorldWriteRequest[]; leftForUser: ReadonlySet<string> }>> {
   const resolved: WorldWriteRequest[] = [];
+  const leftForUser = new Set<string>();
   for (const write of writes) {
     const { proposal } = write;
     if (write.fieldType !== "FILE_UPLOAD") {
@@ -278,7 +281,14 @@ export async function resolveDocumentWrites(
       continue;
     }
     if (proposal.kind !== "DOCUMENT_REFERENCE") throw new FillPlanError("document");
-    const delivery = await fetchDocument(write.normalizedFieldKey);
+    let delivery: unknown;
+    try {
+      delivery = await fetchDocument(write.normalizedFieldKey);
+    } catch (error) {
+      if (!leaveForUser(error)) throw error;
+      leftForUser.add(write.normalizedFieldKey);
+      continue;
+    }
     const file = await verifyFillDocumentDelivery(delivery, proposal, webCryptoSha256Hex);
     resolved.push(Object.freeze({
       normalizedFieldKey: write.normalizedFieldKey,
@@ -287,7 +297,7 @@ export async function resolveDocumentWrites(
       proposal: file
     }));
   }
-  return resolved;
+  return Object.freeze({ writes: resolved, leftForUser });
 }
 
 function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; errorCode: StoppedEarlyCode | null } {
@@ -332,8 +342,25 @@ export function stoppedBeforeWriting(acquisition: AcquisitionLike, errorCode: St
 }
 
 // `results` is what the content script returned, in eligibleFields order. It stops after the
-// first FAILED, so a shorter list than expected without a FAILED is itself a failure.
-export function finalizeBodyFromResults(acquisition: AcquisitionLike, results: readonly unknown[]): FinalizeBody {
+// first FAILED, so a shorter list than expected without a FAILED is itself a failure. Fields in
+// `leftForUser` were never sent to the page and end MANUAL.
+export function finalizeBodyFromResults(
+  acquisition: AcquisitionLike,
+  tabResults: readonly unknown[],
+  leftForUser: ReadonlySet<string> = new Set()
+): FinalizeBody {
+  const results: unknown[] = [];
+  let next = 0;
+  for (const field of acquisition.eligibleFields) {
+    if (leftForUser.has(field.stepKey.slice(field.stepKey.lastIndexOf(":") + 1))) {
+      results.push({ status: "MANUAL", reason: "UNWRITABLE" });
+    } else if (next < tabResults.length) {
+      results.push(tabResults[next]);
+      next += 1;
+    } else {
+      break;
+    }
+  }
   const steps = untouched(acquisition);
   for (let index = 0; index < steps.length; index += 1) {
     if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");

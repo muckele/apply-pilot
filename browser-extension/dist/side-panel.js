@@ -105,7 +105,9 @@
     SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
     APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
     RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
-    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page."
+    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page.",
+    // QA-2c: a write the page couldn't confirm after the résumé was sent to it.
+    FILL_WRITE_UNCONFIRMED: "Apply Pilot couldn't confirm what it filled. Check every answer and the attached résumé before you press Submit. Nothing was submitted."
   };
   function buildPanelModel(state) {
     if (!state) {

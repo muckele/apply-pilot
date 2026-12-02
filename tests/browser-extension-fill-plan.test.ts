@@ -266,10 +266,11 @@ test("a résumé field is planned as its approved reference, and becomes the FIL
   assert.deepEqual(plan.writes[1].proposal, RESUME_REFERENCE);
 
   const fetched: string[] = [];
-  const writes = await resolveDocumentWrites(plan.writes, async (normalizedFieldKey) => {
+  const { writes, leftForUser } = await resolveDocumentWrites(plan.writes, async (normalizedFieldKey) => {
     fetched.push(normalizedFieldKey);
     return delivery();
   });
+  assert.equal(leftForUser.size, 0);
   assert.deepEqual(fetched, [KEY_FILE]);
   assert.deepEqual(writes[0], plan.writes[0]);
   assert.deepEqual(writes[1], {
@@ -309,4 +310,20 @@ test("a document reference is never planned for anything but a bound file field"
     () => planFillWrites(acquisition({ eligibleFields: [{ ...fileField, proposal: { kind: "SCALAR", value: "resume.docx" } }] }), fileBindings),
     FillPlanError
   );
+});
+
+test("a document the caller leaves for the user drops only that field, and it ends MANUAL", async () => {
+  const plan = planFillWrites(acquisition({ eligibleFields: [acquisition().eligibleFields[0], fileField] }), fileBindings);
+  const { writes, leftForUser } = await resolveDocumentWrites(
+    plan.writes,
+    async () => { throw new Error("unavailable"); },
+    () => true
+  );
+  assert.deepEqual(writes.map((write) => write.normalizedFieldKey), [KEY_A]);
+  assert.deepEqual([...leftForUser], [KEY_FILE]);
+  const body = finalizeBodyFromResults(plan.acquisition, [{ status: "FILLED" }], leftForUser);
+  assert.equal(body.outcome, "COMPLETED");
+  assert.deepEqual(body.steps.map((step) => step.result), ["FILLED", "MANUAL"]);
+  // A refusal the caller doesn't leave for the user still throws.
+  await assert.rejects(resolveDocumentWrites(plan.writes, async () => { throw new Error("stale"); }, () => false));
 });
