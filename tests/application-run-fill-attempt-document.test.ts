@@ -34,7 +34,7 @@ let SAFE_DOCX: Buffer;
 async function safeDocx(label: string): Promise<Buffer> {
   const archive = new JSZip();
   archive.file("[Content_Types].xml", `<Types><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
-  archive.file("_rels/.rels", `<Relationships><Relationship Id="rId1" Type="officeDocument" Target="word/document.xml"/></Relationships>`);
+  archive.file("_rels/.rels", `<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
   archive.file("word/document.xml", `<w:document><w:t>${label}</w:t></w:document>`);
   return archive.generateAsync({ type: "nodebuffer", compression: "DEFLATE" });
 }
@@ -221,6 +221,7 @@ function fakeState(options: {
   resumeText?: string;
   coverText?: string;
   stepUpdateCount?: number;
+  policy?: Record<string, unknown> | null;
 } = {}) {
   const state = {
     run: filledRun(options.run),
@@ -260,6 +261,21 @@ function fakeState(options: {
     },
     applicationRun: {
       findFirst: async () => ({ ...state.run, application: { ...state.run.application }, jobPosting: { ...state.run.jobPosting } })
+    },
+    applicationAutomationPolicy: {
+      findUnique: async () => options.policy === undefined
+        ? {
+            id: "policy-1",
+            userId: USER_ID,
+            enabled: true,
+            // QA-5: an extension Fill doesn't need the Assisted Fill mode, so neither does this route.
+            mode: "PREPARE_ONLY",
+            allowedHosts: ["jobs.ashbyhq.com"],
+            blockedHosts: [],
+            sensitiveAnswerPolicy: "EXCLUDE",
+            finalReviewRequired: true
+          }
+        : options.policy
     },
     applicationRunStep: {
       updateMany: async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
@@ -488,4 +504,41 @@ test("a lost race on the step record issues nothing", async () => {
   const fake = fakeState({ stepUpdateCount: 0 });
   await assert.rejects(serviceFor(fake).service.issueFillAttemptDocument(input()), refusedWith("FILL_DOCUMENT_UNAVAILABLE", 409));
   assert.equal(fake.state.audits.length, 0);
+});
+
+test("the user's Fill policy and the run's host are checked before anything renders (review L3)", async () => {
+  const base = {
+    id: "policy-1",
+    userId: USER_ID,
+    enabled: true,
+    mode: "FILL_AND_REVIEW",
+    allowedHosts: ["jobs.ashbyhq.com"],
+    blockedHosts: [],
+    sensitiveAnswerPolicy: "EXCLUDE",
+    finalReviewRequired: true
+  };
+  for (const policy of [
+    null,
+    { ...base, enabled: false },
+    { ...base, allowedHosts: ["boards.greenhouse.io"] },
+    { ...base, blockedHosts: ["jobs.ashbyhq.com"] },
+    { ...base, userId: "someone-else" }
+  ]) {
+    const fake = fakeState({ policy });
+    const { service, rendered } = serviceFor(fake);
+    await assert.rejects(service.issueFillAttemptDocument(input()), refusedWith("FILL_POLICY_DENIED", 403), JSON.stringify(policy));
+    assert.equal(rendered.length, 0);
+  }
+});
+
+test("a row's review facts must agree with its status (review N1)", async () => {
+  const approvedWrongHash = fakeState();
+  const row = approvedWrongHash.state.verified.answerRows.find((candidate) => candidate.normalizedFieldKey === RESUME_KEY)!;
+  (row as { finalValueHash: string }).finalValueHash = "0".repeat(64);
+  await assert.rejects(serviceFor(approvedWrongHash).service.issueFillAttemptDocument(input()), refusedWith("FILL_INTERNAL"));
+
+  const pendingButReviewed = fakeState({ specs: [resumeSpec({ status: "PENDING" })] });
+  const pendingRow = pendingButReviewed.state.verified.answerRows[0];
+  (pendingRow as { reviewedByUser: boolean }).reviewedByUser = true;
+  await assert.rejects(serviceFor(pendingButReviewed).service.issueFillAttemptDocument(input()), refusedWith("FILL_INTERNAL"));
 });

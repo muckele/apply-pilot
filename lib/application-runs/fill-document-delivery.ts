@@ -61,7 +61,8 @@ export class FillDocumentDeliveryError extends Error {
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
-const DOCUMENT_ID = /^[a-z0-9]{20,40}$/;
+// answer-packet-domain.ts's SAFE_IDENTIFIER_PATTERN.
+const DOCUMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const MAX_BASE64_LENGTH = 4 * Math.ceil(FILL_DOCUMENT_MAX_BYTES / 3);
 const DELIVERY_KEYS = [

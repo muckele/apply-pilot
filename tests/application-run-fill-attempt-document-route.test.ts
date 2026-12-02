@@ -26,7 +26,7 @@ function context(id = RUN_ID, fieldKey = FIELD_KEY) {
 
 function dependencies(overrides: Record<string, unknown> = {}) {
   return {
-    requireUserId: async () => USER_ID,
+    requireActor: async () => ({ userId: USER_ID, kind: "SESSION" as const, tokenId: null }),
     checkRateLimit: async () => undefined,
     issueFillAttemptDocument: async () => ({ issued: true }) as never,
     ...overrides
@@ -42,7 +42,7 @@ test("GET authenticates, validates, rate limits and returns the issued document 
   const calls: unknown[] = [];
   const issued = { artifactType: "RESUME", base64: "UEsDBA==" };
   const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
-    requireUserId: async () => { calls.push("auth"); return USER_ID; },
+    requireActor: async () => { calls.push("auth"); return { userId: USER_ID, kind: "SESSION" as const, tokenId: null }; },
     checkRateLimit: async (key: string, limit: number, windowMs: number) => { calls.push(["rate", key, limit, windowMs]); },
     issueFillAttemptDocument: async (input: unknown) => { calls.push(["issue", input]); return issued as never; }
   }));
@@ -89,9 +89,21 @@ test("service refusals and sign-in failures keep their closed codes and stay unc
   assert.equal((await response.json()).code, "FILL_DOCUMENT_UNAVAILABLE");
 
   const unauthenticated = createFillAttemptDocumentRouteHandlers(dependencies({
-    requireUserId: async () => { throw new UnauthorizedError(); }
+    requireActor: async () => { throw new UnauthorizedError(); }
   }));
   const denied = await unauthenticated.GET(request(), context());
   assert.equal(denied.status, 401);
   assert.equal(denied.headers.get("Cache-Control"), "no-store");
+});
+
+test("only the signed-in session (the companion) fetches documents until the extension attaches them (review N4)", async () => {
+  let issued = false;
+  const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
+    requireActor: async () => ({ userId: USER_ID, kind: "EXTENSION" as const, tokenId: "tok1" }),
+    issueFillAttemptDocument: async () => { issued = true; return {} as never; }
+  }));
+  const response = await handlers.GET(request(), context());
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).code, "FILL_POLICY_DENIED");
+  assert.equal(issued, false);
 });

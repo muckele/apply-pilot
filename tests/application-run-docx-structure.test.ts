@@ -137,3 +137,41 @@ test("a package whose central directory and local headers disagree is refused", 
   // Truncate the archive: the end record no longer sits at the end.
   assert.throws(() => assertSafeDocxStructure(bytes.subarray(0, bytes.length - 3)), DocxStructureError);
 });
+
+test("escapes, other encodings and unknown relationship types can't slip past the check (review L2)", async () => {
+  const rels = (relationship: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relationship}</Relationships>`;
+  const styles = `<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>`;
+  assertSafeDocxStructure(await zip(minimal({ "word/_rels/document.xml.rels": rels(styles) })));
+
+  const cases: Array<[string, Record<string, string | Uint8Array>, string]> = [
+    ["escaped external mode", { "word/_rels/document.xml.rels": rels(styles.replace('Target="styles.xml"', 'Target="http&#58;//tracker.example.test/x" TargetMode="&#69;xternal"')) }, "entity reference"],
+    ["escaped template type", { "word/_rels/settings.xml.rels": rels(`<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/&#97;ttachedTemplate" Target="t.dotm"/>`) }, "entity reference"],
+    ["alt chunk", { "word/_rels/document.xml.rels": rels(`<Relationship Id="rId7" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/aFChunk" Target="chunk.html"/>`) }, "relationship type"],
+    ["hyperlink", { "word/_rels/document.xml.rels": rels(`<Relationship Id="rId8" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="page.html"/>`) }, "relationship type"],
+    ["internal mode spelled oddly", { "word/_rels/document.xml.rels": rels(styles.replace("/>", ' TargetMode="Other"/>')) }, "external relationship"],
+    ["UTF-16 part", { "word/_rels/document.xml.rels": new Uint8Array(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(rels(styles), "utf16le")])) }, "encoding"],
+    ["declared other encoding", { "word/_rels/document.xml.rels": rels(styles).replace('encoding="UTF-8"', 'encoding="UTF-16"') }, "encoding"],
+    ["invalid UTF-8", { "word/document.xml": new Uint8Array([0x3c, 0x77, 0xff, 0xfe, 0x3e]) }, "encoding"]
+  ];
+  for (const [label, entries, reason] of cases) {
+    await assert.rejects(async () => assertSafeDocxStructure(await zip(minimal(entries))), refusedWith(reason), label);
+  }
+});
+
+test("a decoy attribute, a prefixed element or a repeated attribute can't hide a relationship's type (review R1)", async () => {
+  const rels = (relationship: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" xmlns:x="urn:x" xmlns:r="http://schemas.openxmlformats.org/package/2006/relationships">${relationship}</Relationships>`;
+  const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+  for (const [label, relationship] of [
+    ["decoy namespaced attribute", `<Relationship Id="rId7" x:Type="${office}styles" Type="${office}aFChunk" Target="chunk.html"/>`],
+    ["prefixed element", `<r:Relationship Id="rId8" Type="${office}oleObject" Target="media/obj.dat"/>`],
+    ["repeated attribute", `<Relationship Id="rId9" Type="${office}styles" Type="${office}aFChunk" Target="chunk.html"/>`]
+  ] as const) {
+    await assert.rejects(
+      async () => assertSafeDocxStructure(await zip(minimal({ "word/_rels/document.xml.rels": rels(relationship) }))),
+      refusedWith("relationship type"),
+      label
+    );
+  }
+});

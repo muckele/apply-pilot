@@ -15,6 +15,27 @@ const LOCAL_SIGNATURE = 0x04034b50;
 const EOCD_MIN_LENGTH = 22;
 const WORD_MAIN_CONTENT_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml";
 const REQUIRED_PARTS = ["[Content_Types].xml", "_rels/.rels", "word/document.xml"] as const;
+// The internal parts a plain Word document links to. Everything else (hyperlinks, images, OLE
+// objects, alt chunks, sub-documents, attached templates) is refused: our renderer emits none.
+const OFFICE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+const ALLOWED_RELATIONSHIP_TYPES = new Set([
+  `${OFFICE}officeDocument`,
+  "http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties",
+  `${OFFICE}extended-properties`,
+  `${OFFICE}custom-properties`,
+  `${OFFICE}styles`,
+  `${OFFICE}stylesWithEffects`,
+  `${OFFICE}numbering`,
+  `${OFFICE}footnotes`,
+  `${OFFICE}endnotes`,
+  `${OFFICE}settings`,
+  `${OFFICE}webSettings`,
+  `${OFFICE}comments`,
+  `${OFFICE}fontTable`,
+  `${OFFICE}theme`,
+  `${OFFICE}header`,
+  `${OFFICE}footer`
+]);
 
 export class DocxStructureError extends Error {
   constructor(readonly reason: string) {
@@ -162,11 +183,27 @@ function checkRelationships(xml: string): void {
     }
   }
   if (/attachedTemplate/iu.test(xml)) refuse("attached template");
+  // Plain, unprefixed elements and attributes only: the renderer emits nothing else, and a prefix
+  // or a repeated attribute could show these checks a different value than a consumer reads.
+  if (/<\/?[\w.-]+:Relationships?\b/u.test(xml)) refuse("relationship type");
+  for (const match of xml.matchAll(/<Relationship\b[^>]*>/gsu)) {
+    if (/\s[\w.-]+:[\w.-]+\s*=/u.test(match[0])) refuse("relationship type");
+    const types = attributes(match[0], "Type");
+    const modes = attributes(match[0], "TargetMode");
+    if (types.length !== 1 || modes.length > 1) refuse("relationship type");
+    if (modes.length === 1 && modes[0] !== "Internal") refuse("external relationship");
+    if (!ALLOWED_RELATIONSHIP_TYPES.has(types[0])) refuse("relationship type");
+  }
+}
+
+// Every value of an exact, whitespace-preceded attribute name in one tag.
+function attributes(tag: string, name: string): string[] {
+  return [...tag.matchAll(new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, "gsu"))].map((match) => match[2]);
 }
 
 function attribute(tag: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, "su").exec(tag);
-  return match ? match[2] : null;
+  const values = attributes(tag, name);
+  return values.length === 1 ? values[0] : null;
 }
 
 // The content type of /word/document.xml, whatever order the Override's attributes are in.
@@ -188,7 +225,7 @@ export function assertSafeDocxStructure(input: Uint8Array): void {
   for (const part of REQUIRED_PARTS) if (!names.has(part)) refuse("missing part");
 
   let totalInflated = 0;
-  const decoder = new TextDecoder("utf-8", { fatal: false });
+  const decoder = new TextDecoder("utf-8", { fatal: true });
   for (const entry of entries) {
     if (entry.name.endsWith("/")) {
       if (entry.uncompressedSize !== 0) refuse("entry size");
@@ -200,8 +237,26 @@ export function assertSafeDocxStructure(input: Uint8Array): void {
     const content = readEntryBytes(bytes, entry, centralOffset);
     const lower = entry.name.toLowerCase();
     if (!lower.endsWith(".xml") && !lower.endsWith(".rels")) continue;
-    const xml = decoder.decode(content);
+    // UTF-8 only, so the checks below read the same text a consumer will.
+    if (content.length >= 2 && ((content[0] === 0xff && content[1] === 0xfe) || (content[0] === 0xfe && content[1] === 0xff))) {
+      refuse("encoding");
+    }
+    let xml: string;
+    try {
+      xml = decoder.decode(content);
+    } catch {
+      refuse("encoding");
+    }
+    if (xml.includes("\u0000")) refuse("encoding");
+    const declared = /^\uFEFF?<\?xml\b[^>]*\bencoding\s*=\s*(["'])(.*?)\1/u.exec(xml);
+    if (declared && declared[2].toLowerCase() !== "utf-8") refuse("encoding");
     if (/<!DOCTYPE|<!ENTITY/iu.test(xml)) refuse("document type declaration");
+    // No character references in the package's own wiring: they could spell a scheme, a mode
+    // or a relationship type the checks below would not see.
+    if (
+      (lower.endsWith(".rels") || entry.name === "[Content_Types].xml" || lower === "word/settings.xml") &&
+      /&(?!(?:amp|lt|gt|quot|apos);)/u.test(xml)
+    ) refuse("entity reference");
     if (lower.endsWith(".rels")) checkRelationships(xml);
     if (lower === "word/settings.xml" && /attachedTemplate/iu.test(xml)) refuse("attached template");
     if (entry.name === "[Content_Types].xml") {

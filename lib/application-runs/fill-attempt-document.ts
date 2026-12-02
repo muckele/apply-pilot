@@ -24,6 +24,7 @@ import {
   type FillDocumentArtifactType,
   type FillDocumentDelivery
 } from "@/lib/application-runs/fill-document-delivery";
+import { isHostAllowedForExecution, parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { isApplicationAutomationEnabled, type AutomationEnv } from "@/lib/application-runs/policy";
 import { renderCanonicalApplicationDocumentV1 } from "@/lib/documents/export-renderer";
 import { prisma } from "@/lib/prisma";
@@ -144,6 +145,35 @@ async function lockOwnedRun(
   return run;
 }
 
+// The user's own Fill policy and the run's host, as acquisition checks them. The Assisted Fill
+// mode is not asked: an extension Fill (QA-5) doesn't need it, and this route serves both.
+async function assertPolicyAllowsDocument(tx: ApplicationRunAnswerPacketTransaction, run: DocumentRun): Promise<void> {
+  const policy = await tx.applicationAutomationPolicy.findUnique({
+    where: { userId: run.userId },
+    select: {
+      userId: true,
+      enabled: true,
+      allowedHosts: true,
+      blockedHosts: true,
+      sensitiveAnswerPolicy: true,
+      finalReviewRequired: true
+    }
+  });
+  const target = parseExecutionTargetUrl(run.applyUrlSnapshot);
+  if (
+    !policy ||
+    policy.userId !== run.userId ||
+    !policy.enabled ||
+    policy.sensitiveAnswerPolicy !== "EXCLUDE" ||
+    policy.finalReviewRequired !== true ||
+    !target ||
+    target.host !== run.applyHost ||
+    !isHostAllowedForExecution(target.host, policy)
+  ) {
+    throw policyDenied();
+  }
+}
+
 function assertPacketMatchesRun(run: DocumentRun, verified: VerifiedCurrentAnswerPacket | null): VerifiedCurrentAnswerPacket {
   if (
     !verified ||
@@ -227,10 +257,17 @@ function documentForField(
   } catch {
     throw internal();
   }
+  const proposalHash = proposal.kind === "DOCUMENT_REFERENCE" ? computeApplicationAnswerProposalHash(proposal) : null;
+  // The row's review facts must agree with its status: an approved row carries the user's own
+  // approval of exactly this proposal; a pending one (an extension Fill, QA-5) carries none.
+  const reviewFactsAgree = row.status === "APPROVED"
+    ? row.reviewedByUser && row.reviewedAt !== null && row.finalValueHash === proposalHash &&
+      row.reviewHashVersion === "CANONICAL_PROPOSAL_V1"
+    : !row.reviewedByUser && row.reviewedAt === null && row.finalValueHash === null;
   if (
     proposal.kind !== "DOCUMENT_REFERENCE" ||
-    computeApplicationAnswerProposalHash(row.proposal) !== computeApplicationAnswerProposalHash(proposal) ||
-    (row.finalValueHash !== null && row.finalValueHash !== computeApplicationAnswerProposalHash(proposal))
+    computeApplicationAnswerProposalHash(row.proposal) !== proposalHash ||
+    !reviewFactsAgree
   ) {
     throw internal();
   }
@@ -313,6 +350,7 @@ export function createFillAttemptDocumentService(dependencies: FillAttemptDocume
         }
         const databaseNow = await readDatabaseClock(tx);
         if (databaseNow.getTime() >= run.fillLeaseExpiresAt.getTime()) throw stale();
+        await assertPolicyAllowsDocument(tx, run);
 
         const steps = await tx.$queryRaw<LockedStep[]>`
           SELECT "stepKey", "action", "status", "attemptNumber", "redactedValueSummary",

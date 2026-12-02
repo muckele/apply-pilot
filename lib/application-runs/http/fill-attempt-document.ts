@@ -1,10 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
+import { PublicApiError } from "@/lib/api-errors";
 import { issueFillAttemptDocument } from "@/lib/application-runs/fill-attempt-document";
 import {
-  requireApplicationRunUserId,
-  type RequireApplicationRunUserId
+  requireApplicationRunActor,
+  type ApplicationRunActor
 } from "@/lib/application-runs/http/run-actor";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { apiErrorResponse } from "@/lib/user-context";
@@ -21,8 +22,12 @@ const pathSchema = z.object({
 }).strict();
 const querySchema = z.object({ attempt: z.string().uuid() }).strict();
 
+// Who may fetch a document. The companion signs in with the browser session; the extension's
+// token is added when the extension attaches documents (QA-2c, part 2).
+const DOCUMENT_ACTOR_KINDS: ReadonlySet<ApplicationRunActor["kind"]> = new Set(["SESSION"]);
+
 type FillAttemptDocumentRouteDependencies = {
-  requireUserId: RequireApplicationRunUserId;
+  requireActor: (request: Request) => Promise<ApplicationRunActor>;
   checkRateLimit: typeof checkRateLimit;
   issueFillAttemptDocument: typeof issueFillAttemptDocument;
 };
@@ -33,7 +38,11 @@ export function createFillAttemptDocumentRouteHandlers(dependencies: FillAttempt
   return {
     async GET(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId(request);
+        const actor = await dependencies.requireActor(request);
+        if (!DOCUMENT_ACTOR_KINDS.has(actor.kind)) {
+          throw new PublicApiError("Fill is not allowed by the current automation policy.", 403, { code: "FILL_POLICY_DENIED" });
+        }
+        const userId = actor.userId;
         const { id: runId, fieldKey } = pathSchema.parse(await context.params);
         const { attempt } = querySchema.parse(Object.fromEntries(request.nextUrl.searchParams.entries()));
         await dependencies.checkRateLimit(`application-runs:fill-attempt:document:${userId}`, 20, 60_000);
@@ -54,7 +63,7 @@ export function createFillAttemptDocumentRouteHandlers(dependencies: FillAttempt
 }
 
 const handlers = createFillAttemptDocumentRouteHandlers({
-  requireUserId: requireApplicationRunUserId,
+  requireActor: requireApplicationRunActor,
   checkRateLimit,
   issueFillAttemptDocument
 });

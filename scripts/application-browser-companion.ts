@@ -113,8 +113,10 @@ function boundedOwnedCleanup(cleanup: () => Promise<void>): Promise<void> {
 // QA-2c (review N3): Playwright's protocol log records every CDP call's arguments, and the
 // approved résumé crosses CDP as one. The companion never runs with it on.
 export function assertCompanionLoggingIsSafe(env: Readonly<Record<string, string | undefined>>): void {
-  const namespaces = (env.DEBUG ?? "").split(/[\s,]+/).filter(Boolean);
-  if (namespaces.some((namespace) => namespace === "*" || namespace === "pw:*" || namespace === "pw:protocol")) {
+  // The debug module matches wildcards anywhere ("pw:p*", "*protocol"), so refuse any wildcard and
+  // any Playwright namespace rather than try to predict its matching.
+  const debug = (env.DEBUG ?? "").toLowerCase();
+  if (debug.includes("*") || debug.includes("pw")) {
     throw new ApplicationBrowserError(
       "Turn off Playwright protocol logging (DEBUG) before starting the Apply Pilot browser.",
       "COMPANION_PROTOCOL_LOGGING"

@@ -157,3 +157,12 @@ test("the sent-document record holds ids and hashes only, in one canonical form"
     fileName: "apply-pilot-resume.docx"
   }), FillDocumentDeliveryError);
 });
+
+test("a document id follows the answer packet's own identifier rule", async () => {
+  for (const documentId of ["clw0000000000000000000009", "resume_1-A", "x".repeat(128)]) {
+    assert.equal(parseFillDocumentDelivery(delivery({ documentId })).documentId, documentId);
+  }
+  for (const documentId of ["../other", "-leading", "x".repeat(129), "", "a b"]) {
+    assert.throws(() => parseFillDocumentDelivery(delivery({ documentId })), FillDocumentDeliveryError, documentId);
+  }
+});
