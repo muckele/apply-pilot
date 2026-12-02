@@ -21,6 +21,23 @@ function hasSessionCookie(request: NextRequest) {
   ].some((name) => Boolean(request.cookies.get(name)?.value));
 }
 
+// The Apply Pilot extension calls these with its own scoped token (Bearer jmc_...) and no
+// cookie. Each route checks that token itself; this list only stops the cookie gate from
+// answering first. Nothing else accepts a bearer token.
+const ID = "[a-z0-9]{20,40}";
+export const EXTENSION_BEARER_PATHS: readonly RegExp[] = [
+  /^\/api\/browser-capture(?:\/answers)?$/,
+  /^\/api\/browser-extension\/(?:session|applies)$/,
+  new RegExp(`^/api/browser-extension/runs/${ID}/writer-bindings$`),
+  new RegExp(`^/api/application-runs/${ID}(?:/(?:form-inspection|answer-packet|fill-attempt|complete-by-user|answers/${ID}/review))?$`)
+];
+
+function hasExtensionBearerToken(request: NextRequest) {
+  const authorization = request.headers.get("authorization") ?? "";
+  return /^Bearer jmc_[A-Za-z0-9_-]+$/.test(authorization) &&
+    EXTENSION_BEARER_PATHS.some((pattern) => pattern.test(request.nextUrl.pathname));
+}
+
 function isPublicPath(pathname: string) {
   return (
     publicPagePaths.has(pathname) ||
@@ -47,7 +64,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  if (hasSessionCookie(request)) {
+  if (hasSessionCookie(request) || hasExtensionBearerToken(request)) {
     return NextResponse.next();
   }
 

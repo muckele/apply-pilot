@@ -4,12 +4,13 @@ import { toPublicApplicationRunAnswerPacket } from "@/lib/application-runs/answe
 import { getCurrentAnswerPacket } from "@/lib/application-runs/answer-packet-service";
 import { applicationRunPathSchema } from "@/lib/application-runs/contracts";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
+import { apiErrorResponse } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 type ApplicationRunAnswerPacketRouteDependencies = {
-  requireUserId: typeof requireUserId;
+  requireUserId: RequireApplicationRunUserId;
   checkRateLimit: typeof checkRateLimit;
   getCurrentAnswerPacket: typeof getCurrentAnswerPacket;
 };
@@ -20,9 +21,9 @@ export function createApplicationRunAnswerPacketRouteHandlers(
   dependencies: ApplicationRunAnswerPacketRouteDependencies
 ) {
   return {
-    async GET(_request: Request, context: RouteContext) {
+    async GET(request: Request, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId();
+        const userId = await dependencies.requireUserId(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         await dependencies.checkRateLimit(`application-runs:answer-packet:read:${userId}`, 60, 60_000);
         const result = await dependencies.getCurrentAnswerPacket({ userId, runId });
@@ -45,7 +46,7 @@ export function createApplicationRunAnswerPacketRouteHandlers(
 }
 
 const handlers = createApplicationRunAnswerPacketRouteHandlers({
-  requireUserId,
+  requireUserId: requireApplicationRunUserId,
   checkRateLimit,
   getCurrentAnswerPacket
 });
