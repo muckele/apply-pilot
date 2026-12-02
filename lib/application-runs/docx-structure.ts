@@ -183,17 +183,27 @@ function checkRelationships(xml: string): void {
     }
   }
   if (/attachedTemplate/iu.test(xml)) refuse("attached template");
+  // Plain, unprefixed elements and attributes only: the renderer emits nothing else, and a prefix
+  // or a repeated attribute could show these checks a different value than a consumer reads.
+  if (/<\/?[\w.-]+:Relationships?\b/u.test(xml)) refuse("relationship type");
   for (const match of xml.matchAll(/<Relationship\b[^>]*>/gsu)) {
-    const type = attribute(match[0], "Type");
-    const mode = attribute(match[0], "TargetMode");
-    if (mode !== null && mode !== "Internal") refuse("external relationship");
-    if (type === null || !ALLOWED_RELATIONSHIP_TYPES.has(type)) refuse("relationship type");
+    if (/\s[\w.-]+:[\w.-]+\s*=/u.test(match[0])) refuse("relationship type");
+    const types = attributes(match[0], "Type");
+    const modes = attributes(match[0], "TargetMode");
+    if (types.length !== 1 || modes.length > 1) refuse("relationship type");
+    if (modes.length === 1 && modes[0] !== "Internal") refuse("external relationship");
+    if (!ALLOWED_RELATIONSHIP_TYPES.has(types[0])) refuse("relationship type");
   }
 }
 
+// Every value of an exact, whitespace-preceded attribute name in one tag.
+function attributes(tag: string, name: string): string[] {
+  return [...tag.matchAll(new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, "gsu"))].map((match) => match[2]);
+}
+
 function attribute(tag: string, name: string): string | null {
-  const match = new RegExp(`\\b${name}\\s*=\\s*(["'])(.*?)\\1`, "su").exec(tag);
-  return match ? match[2] : null;
+  const values = attributes(tag, name);
+  return values.length === 1 ? values[0] : null;
 }
 
 // The content type of /word/document.xml, whatever order the Override's attributes are in.

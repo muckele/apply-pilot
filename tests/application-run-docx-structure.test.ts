@@ -158,3 +158,20 @@ test("escapes, other encodings and unknown relationship types can't slip past th
     await assert.rejects(async () => assertSafeDocxStructure(await zip(minimal(entries))), refusedWith(reason), label);
   }
 });
+
+test("a decoy attribute, a prefixed element or a repeated attribute can't hide a relationship's type (review R1)", async () => {
+  const rels = (relationship: string) =>
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships" xmlns:x="urn:x" xmlns:r="http://schemas.openxmlformats.org/package/2006/relationships">${relationship}</Relationships>`;
+  const office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
+  for (const [label, relationship] of [
+    ["decoy namespaced attribute", `<Relationship Id="rId7" x:Type="${office}styles" Type="${office}aFChunk" Target="chunk.html"/>`],
+    ["prefixed element", `<r:Relationship Id="rId8" Type="${office}oleObject" Target="media/obj.dat"/>`],
+    ["repeated attribute", `<Relationship Id="rId9" Type="${office}styles" Type="${office}aFChunk" Target="chunk.html"/>`]
+  ] as const) {
+    await assert.rejects(
+      async () => assertSafeDocxStructure(await zip(minimal({ "word/_rels/document.xml.rels": rels(relationship) }))),
+      refusedWith("relationship type"),
+      label
+    );
+  }
+});
