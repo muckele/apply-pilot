@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -11,6 +11,9 @@ import { PublicApiError } from "@/lib/api-errors";
 import { createApplicationRunAnswerPacketRouteHandlers } from "@/lib/application-runs/http/answer-packet";
 import { createCompleteApplicationRunByUserRouteHandlers } from "@/lib/application-runs/http/complete-by-user";
 import { createApplicationRunFillAttemptRouteHandlers } from "@/lib/application-runs/http/fill-attempt";
+import { createFillAttemptDocumentRouteHandlers } from "@/lib/application-runs/http/fill-attempt-document";
+import { FILL_DOCUMENT_MEDIA_TYPE } from "@/lib/application-runs/fill-document-delivery";
+import { renderCanonicalApplicationDocumentV1 } from "@/lib/documents/export-renderer";
 import { createPublishApplicationRunFormInspectionRouteHandlers } from "@/lib/application-runs/http/form-inspection";
 import { createApplicationRunActorResolver } from "@/lib/application-runs/http/run-actor";
 import { FILL_ELIGIBLE_FIELD_TYPES } from "@/lib/application-runs/fill-attempt-domain";
@@ -80,7 +83,18 @@ export type StubRun = {
   onAcquireRequested: (() => void) | null;
   finalize: Record<string, unknown> | null;
   completedBy: string | null;
+  // QA-2c: the run has an approved résumé, and what the document route hands out for it.
+  withResume: boolean;
+  documentOverride: ((delivery: Record<string, unknown>) => unknown) | null;
+  onDocumentRequested: (() => Promise<void> | void) | null;
+  attempt: { id: string; fileKeys: Set<string>; sent: Set<string> } | null;
 };
+
+// The synthetic approved résumé (QA-2c), rendered by the real canonical renderer.
+export const SYNTHETIC_RESUME = {
+  id: "clw0000000000000000000031",
+  text: "Sam Synthetic\nsam.synthetic@example.com\n\nEXPERIENCE\nEngineer, Synthetic Co\n- Built careful synthetic tools"
+} as const;
 
 export type ApiRecord = { method: string; path: string; status: number; authorization: "bearer" | "cookie" | "none"; origin: string | null };
 
@@ -98,11 +112,19 @@ function packetFor(run: StubRun) {
     const choice = singleChoice && saved
       ? field.choices.find((candidate) => candidate.label === saved.value)
       : undefined;
-    const proposal = !saved || !writable
+    const resume = run.withResume && field.fieldType === "FILE_UPLOAD" && field.semanticFieldKey === "document.resume"
+      ? {
+          kind: "DOCUMENT_REFERENCE" as const,
+          artifactType: "RESUME" as const,
+          documentId: SYNTHETIC_RESUME.id,
+          contentHash: createHash("sha256").update(SYNTHETIC_RESUME.text).digest("hex")
+        }
+      : null;
+    const proposal = resume ?? (!saved || !writable
       ? null
       : singleChoice
         ? (choice ? { kind: "OPTIONS" as const, optionKeys: [choice.key] } : null)
-        : { kind: "SCALAR" as const, value: saved.value };
+        : { kind: "SCALAR" as const, value: saved.value });
     return {
       id: `ans${field.normalizedFieldKey.slice(0, 22)}`,
       normalizedFieldKey: field.normalizedFieldKey,
@@ -160,19 +182,22 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
   let tokenCounter = 0;
 
   const runs = new Map<string, StubRun>();
+  const resumeBytes = await renderCanonicalApplicationDocumentV1({ artifactType: "RESUME", content: SYNTHETIC_RESUME.text });
   // Switches a test can flip: refuse the extension's own sign-in while the site's still works.
   const flags = { refuseExtensionSignIn: false };
   for (const site of ["greenhouse", "lever", "ashby"] as const) {
     runs.set(RUN_IDS[site], {
       id: RUN_IDS[site], userId: OWNER, site, applyUrl: EMPLOYER_URLS[site], state: "READY", stateVersion: 4,
       inspectionVersion: 0, packetVersion: 0, normalized: null, gate: null, acquiredBy: [], stateBeforeAcquire: [],
-      holdAcquire: null, onAcquireRequested: null, finalize: null, completedBy: null
+      holdAcquire: null, onAcquireRequested: null, finalize: null, completedBy: null,
+      withResume: false, documentOverride: null, onDocumentRequested: null, attempt: null
     });
   }
   runs.set(RUN_IDS.foreign, {
     id: RUN_IDS.foreign, userId: OTHER_USER, site: "lever", applyUrl: EMPLOYER_URLS.lever, state: "READY", stateVersion: 4,
     inspectionVersion: 0, packetVersion: 0, normalized: null, gate: null, acquiredBy: [], stateBeforeAcquire: [],
-    holdAcquire: null, onAcquireRequested: null, finalize: null, completedBy: null
+    holdAcquire: null, onAcquireRequested: null, finalize: null, completedBy: null,
+    withResume: false, documentOverride: null, onDocumentRequested: null, attempt: null
   });
 
   const prismaClient = {
@@ -293,7 +318,7 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
   const fillAttempt = createApplicationRunFillAttemptRouteHandlers({
     requireActor: runActor,
     checkRateLimit: noRateLimit,
-    acquireFillAttempt: (async (input: { userId: string; runId: string; expectedStateVersion: number; actorKind: string }) => {
+    acquireFillAttempt: (async (input: { userId: string; runId: string; expectedStateVersion: number; actorKind: string; attachDocuments?: true }) => {
       const run = ownedRun(input.userId, input.runId);
       run.acquiredBy.push(input.actorKind);
       run.stateBeforeAcquire.push(run.state);
@@ -306,8 +331,11 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
       const packet = packetFor(run);
       const attemptId = randomUUID();
       const fields = run.normalized!.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
+      // As the real server: a file field only for a client that attaches documents, and last.
       const eligibleFields = packet.answers
         .filter((answer) => answer.proposal !== null)
+        .filter((answer) => answer.proposal?.kind !== "DOCUMENT_REFERENCE" || input.attachDocuments === true)
+        .sort((left, right) => Number(left.fieldType === "FILE_UPLOAD") - Number(right.fieldType === "FILE_UPLOAD"))
         .map((answer) => {
           const field = fields.find((candidate) => candidate.normalizedFieldKey === answer.normalizedFieldKey)!;
           return {
@@ -320,6 +348,11 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
         });
       run.stateVersion += 1;
       run.state = "FILLING";
+      run.attempt = {
+        id: attemptId,
+        fileKeys: new Set(eligibleFields.filter((field) => field.fieldType === "FILE_UPLOAD").map((field) => field.normalizedFieldKey)),
+        sent: new Set()
+      };
       return {
         attemptId,
         runStateVersion: run.stateVersion,
@@ -339,6 +372,35 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
       return { ok: true };
     }) as never,
     recoverExpiredFillAttempt: (async () => ({})) as never
+  });
+
+  // QA-2c: the real document route handler over a stub that keeps the server's rules: only the
+  // run's own live attempt, only an acquired file field, once.
+  const documents = createFillAttemptDocumentRouteHandlers({
+    requireActor: runActor,
+    checkRateLimit: noRateLimit,
+    issueFillAttemptDocument: (async (input: { userId: string; runId: string; fillAttemptId: string; normalizedFieldKey: string }) => {
+      const run = ownedRun(input.userId, input.runId);
+      await run.onDocumentRequested?.();
+      if (run.state !== "FILLING" || run.attempt?.id !== input.fillAttemptId) {
+        throw new PublicApiError("stale", 409, { code: "FILL_STALE" });
+      }
+      if (!run.attempt.fileKeys.has(input.normalizedFieldKey) || run.attempt.sent.has(input.normalizedFieldKey)) {
+        throw new PublicApiError("unavailable", 409, { code: "FILL_DOCUMENT_UNAVAILABLE" });
+      }
+      run.attempt.sent.add(input.normalizedFieldKey);
+      const delivery = {
+        artifactType: "RESUME",
+        documentId: SYNTHETIC_RESUME.id,
+        contentHash: createHash("sha256").update(SYNTHETIC_RESUME.text).digest("hex"),
+        fileName: "apply-pilot-resume.docx",
+        mediaType: FILL_DOCUMENT_MEDIA_TYPE,
+        byteLength: resumeBytes.length,
+        sha256: createHash("sha256").update(resumeBytes).digest("hex"),
+        base64: resumeBytes.toString("base64")
+      };
+      return run.documentOverride ? run.documentOverride(delivery) : delivery;
+    }) as never
   });
 
   const complete = createCompleteApplicationRunByUserRouteHandlers({
@@ -404,6 +466,10 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
         checkRateLimit: noRateLimit,
         prismaClient: prismaClient as never
       }).POST(request, { params: Promise.resolve({ id: match[1] }) });
+    }
+    match = /^\/api\/application-runs\/([a-z0-9]+)\/fill-attempt\/documents\/([a-f0-9]{64})$/.exec(pathname);
+    if (method === "GET" && match) {
+      return documents.GET(request, { params: Promise.resolve({ id: match[1], fieldKey: match[2] }) });
     }
     match = /^\/api\/application-runs\/([a-z0-9]+)\/(form-inspection|fill-attempt|complete-by-user|answer-packet)$/.exec(pathname);
     if (match) {
@@ -570,6 +636,7 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     origin,
     context,
     worker,
+    resumeBytes,
     flags,
     runs,
     records,

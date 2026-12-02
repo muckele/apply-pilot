@@ -26,9 +26,11 @@ import {
   reconcileFillFinalization,
   STOPPED_EARLY_FILL_ERRORS,
   type FillErrorCode,
+  type FillEligibleField,
   type FillStepResult,
   type VerifiedFillCandidate
 } from "@/lib/application-runs/fill-attempt-domain";
+import { isFillSentDocumentReference } from "@/lib/application-runs/fill-document-delivery";
 import { MAX_FIELDS_TOTAL } from "@/lib/application-runs/form-inspection";
 import { isHostAllowedForExecution, parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { isApplicationAutomationEnabled, type AutomationEnv } from "@/lib/application-runs/policy";
@@ -51,7 +53,10 @@ const acquireInputSchema = z.object({
   userId: serviceUserIdSchema,
   runId: serviceRunIdSchema,
   expectedStateVersion: z.number().int().safe().nonnegative(),
-  actorKind: z.enum(FILL_ACTOR_KINDS).default("SESSION")
+  actorKind: z.enum(FILL_ACTOR_KINDS).default("SESSION"),
+  // QA-2c: the client can fetch and attach the approved documents. A client that can't (an
+  // older extension build) never acquires a file field, so it is never handed one.
+  attachDocuments: z.literal(true).optional()
 }).strict();
 const statusInputSchema = z.object({ userId: serviceUserIdSchema, runId: serviceRunIdSchema }).strict();
 const attemptIdSchema = z.string().uuid();
@@ -159,7 +164,27 @@ type FillRun = LockedAnswerPacketRun & {
   fillAttemptId: string | null;
   fillLeaseExpiresAt: Date | null;
   errorCategory: string | null;
+  // The plan's review reasons and their acknowledgement (read for QA-2c's document hold).
+  reviewReasons?: unknown;
+  reviewAcknowledgedAt?: Date | null;
 };
+
+// QA-2c: the plan's truth flags. While any is unacknowledged, an extension Fill leaves the
+// tailored document for the user to check instead of attaching it without their OK. Evidence
+// gaps and low planner confidence don't hold it: they are on most runs and don't mean the
+// document says anything untrue. Unreadable reasons hold it.
+const TRUTH_REVIEW_REASONS = new Set([
+  "unknown_requirement_ids",
+  "unknown_evidence_ids",
+  "exaggerated_evidence_removed",
+  "invented_numeric_claims"
+]);
+
+function truthFlagsUnacknowledged(run: FillRun): boolean {
+  if (!Array.isArray(run.reviewReasons)) return true;
+  return (run.reviewAcknowledgedAt ?? null) === null &&
+    run.reviewReasons.some((reason) => TRUTH_REVIEW_REASONS.has(String(reason)));
+}
 
 type StoredFillStep = {
   stepKey: string;
@@ -445,6 +470,7 @@ function eligibleCandidates(
       if (NEVER_UNREVIEWED_CLASSIFICATIONS.has(String(answer.classification))) throw fillInternal();
       const kind = extensionUnreviewedFillKind(answer, run);
       if (kind === null || rejectedInRun.has(answer.normalizedFieldKey)) return leftForUser;
+      if (kind === "DOCUMENT" && truthFlagsUnacknowledged(run)) return leftForUser;
       unreviewed.set(answer.normalizedFieldKey, kind);
     }
     if (
@@ -528,6 +554,60 @@ async function rejectedFieldKeysInRun(
   return new Set(rows.map((row) => row.normalizedFieldKey));
 }
 
+// QA-2c: which file fields get the approved document in this attempt. Only for a client that
+// attaches documents; only the run's own selected document (anything else means the packet is
+// stale); only an input that takes DOCX; and never a field this run already sent a document to,
+// so a second press can't overwrite a file the applicant put there themselves (review S1).
+async function gateDocumentFields(
+  tx: ApplicationRunAnswerPacketTransaction,
+  run: FillRun,
+  verified: VerifiedCurrentAnswerPacket,
+  candidates: readonly FillEligibleField[],
+  attachDocuments: boolean
+): Promise<FillEligibleField[]> {
+  if (!candidates.some((candidate) => candidate.fieldType === "FILE_UPLOAD")) return [...candidates];
+  if (!attachDocuments) return candidates.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD");
+  const sent = await tx.applicationRunStep.findMany({
+    where: {
+      runId: run.id,
+      userId: run.userId,
+      action: "FILL_FIELD",
+      stepKey: { startsWith: "fill:" },
+      artifactReference: { not: null }
+    },
+    select: { stepKey: true, artifactReference: true }
+  });
+  const sentFieldKeys = new Set(sent.map((step) => step.stepKey.slice(step.stepKey.lastIndexOf(":") + 1)));
+  // One document field per document type: if two inputs ask for the résumé, neither gets it
+  // and both are left for the user (review F5).
+  const perType = new Map<string, number>();
+  for (const candidate of candidates) {
+    if (candidate.proposal.kind !== "DOCUMENT_REFERENCE") continue;
+    perType.set(candidate.proposal.artifactType, (perType.get(candidate.proposal.artifactType) ?? 0) + 1);
+  }
+  return candidates.filter((candidate) => {
+    if (candidate.fieldType !== "FILE_UPLOAD") return true;
+    const proposal = candidate.proposal;
+    const field = verified.fieldsByKey.get(candidate.normalizedFieldKey);
+    if (proposal.kind !== "DOCUMENT_REFERENCE" || !field) throw fillInternal();
+    const isResume = proposal.artifactType === "RESUME";
+    const selectedId = isResume ? run.resumeVersionId : run.coverLetterVersionId;
+    const selectedHash = isResume ? run.resumeContentHash : run.coverLetterContentHash;
+    if (selectedId === null || proposal.documentId !== selectedId || proposal.contentHash !== selectedHash) {
+      throw fillStale();
+    }
+    const accepted = field.constraints.acceptedFileTypes;
+    if (field.constraints.multiple || (accepted.length > 0 && !accepted.includes("DOCX"))) return false;
+    if ((perType.get(proposal.artifactType) ?? 0) !== 1) return false;
+    return !sentFieldKeys.has(candidate.normalizedFieldKey);
+  });
+}
+
+// A step holds a sent-document record only after the server issued that file (QA-2c).
+function keepsSentDocument(result: FillStepResult): boolean {
+  return result === "FILLED" || result === "FAILED";
+}
+
 function validTerminalSteps(fillAttemptId: string, steps: readonly StoredFillStep[]): boolean {
   const prefix = `fill:${fillAttemptId}:`;
   const keys = new Set<string>();
@@ -544,7 +624,7 @@ function validTerminalSteps(fillAttemptId: string, steps: readonly StoredFillSte
       FIELD_KEY_PATTERN.test(suffix) &&
       step.semanticFieldKey === null &&
       step.adapter === null &&
-      step.artifactReference === null;
+      (step.artifactReference === null || isFillSentDocumentReference(step.artifactReference));
     keys.add(step.stepKey);
     sequences.add(step.sequence);
     return valid;
@@ -770,8 +850,15 @@ export function createApplicationRunFillAttemptService(
         const rejectedInRun = parsed.actorKind === "EXTENSION"
           ? await rejectedFieldKeysInRun(tx, run)
           : new Set<string>();
-        const eligible = eligibleCandidates(run, verified, parsed.actorKind, rejectedInRun);
-        const eligibleFields = eligible.fields;
+        const candidates = eligibleCandidates(run, verified, parsed.actorKind, rejectedInRun);
+        const eligibleFields = await gateDocumentFields(
+          tx,
+          run,
+          verified,
+          candidates.fields,
+          parsed.attachDocuments === true
+        );
+        const eligible: EligibleFill = { fields: eligibleFields, unreviewed: candidates.unreviewed };
         if (eligibleFields.length === 0) throw noEligibleFields();
 
         try {
@@ -1072,7 +1159,7 @@ export function createApplicationRunFillAttemptService(
               attemptNumber: 1,
               semanticFieldKey: null,
               adapter: null,
-              artifactReference: null,
+              artifactReference: source.artifactReference,
               status: "PENDING",
               redactedValueSummary: null,
               errorCategory: null,
@@ -1083,7 +1170,10 @@ export function createApplicationRunFillAttemptService(
               status: terminal.status,
               redactedValueSummary: terminal.redactedValueSummary,
               errorCategory: terminal.errorCategory,
-              completedAt: databaseNow
+              completedAt: databaseNow,
+              ...(source.artifactReference !== null && !keepsSentDocument(terminal.redactedValueSummary)
+                ? { artifactReference: null }
+                : {})
             }
           });
           if (update.count !== 1) throw fillInternal();
@@ -1189,7 +1279,7 @@ export function createApplicationRunFillAttemptService(
               attemptNumber: 1,
               semanticFieldKey: null,
               adapter: null,
-              artifactReference: null,
+              artifactReference: step.source.artifactReference,
               status: unresolvedStatus,
               redactedValueSummary: null,
               errorCategory: null,

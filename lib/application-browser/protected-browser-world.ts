@@ -105,6 +105,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeDisconnect = NativeMutationObserver.prototype.disconnect;
     const nativeAddEventListener = EventTarget.prototype.addEventListener;
     const nativeRemoveEventListener = EventTarget.prototype.removeEventListener;
+    const nativeComposedPath = Event.prototype.composedPath;
     const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
     const nativeMatches = Element.prototype.matches;
     const inputValueDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "value");
@@ -1502,8 +1503,12 @@ function installProtectedBrowserWorld(input: Readonly<{
             const restrictions = acceptedFileTypes(source);
             const multiple = source.hasAttribute("multiple");
             if (multiple && restrictions.unknown) fail("FORM_STRUCTURE_UNSUPPORTED");
+            // A list that names DOCX takes the approved document whatever else it names (an
+            // Ashby résumé input also lists formats such as .odt). Without DOCX an unknown entry
+            // could be a wildcard, so the field stays the applicant's (QA-2c).
+            const unknownWithoutDocx = restrictions.unknown && !restrictions.accepted.includes("DOCX");
             // A directory picker (webkitdirectory) selects many files: never a single upload.
-            const field = restrictions.unknown || source.hasAttribute("webkitdirectory") ? unsupportedField(
+            const field = unknownWithoutDocx || source.hasAttribute("webkitdirectory") ? unsupportedField(
               question, helpText, "UNSUPPORTED_CONTROL", required
             ) : {
               question,
@@ -2286,7 +2291,20 @@ function installProtectedBrowserWorld(input: Readonly<{
       }
     }][0];
     observeRoot(operationContext(), document);
+    // QA-2c (review S1): once the applicant puts a file into this page themselves, by choosing
+    // one (a trusted input or change on a file input, including one in an open shadow root) or
+    // dropping one (a trusted drop), Fill attaches no document here and leaves the field to them.
+    // Many upload widgets take the file and empty the native input, so the writer could not
+    // otherwise tell the applicant's own upload from an empty field.
+    let applicantChoseFile = false;
+    const isApplicantFileEvent = [(event: Event): boolean => {
+      if (!event.isTrusted || (event.type !== "input" && event.type !== "change")) return false;
+      const path = nativeApply(nativeComposedPath, event, []) as EventTarget[];
+      const origin = path.length > 0 ? path[0] : event.target;
+      return origin instanceof NativeHTMLInputElement && origin.type === "file";
+    }][0];
     const onApplicantState = [(event: Event) => {
+      if (isApplicantFileEvent(event)) applicantChoseFile = true;
       const owned = ownedWriterEventWindow;
       if (owned) {
         if (
@@ -2303,6 +2321,10 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     nativeApply(nativeAddEventListener, protectedWindow, ["input", onApplicantState, true]);
     nativeApply(nativeAddEventListener, protectedWindow, ["change", onApplicantState, true]);
+    const onApplicantDrop = [(event: Event) => {
+      if (event.isTrusted) applicantChoseFile = true;
+    }][0];
+    nativeApply(nativeAddEventListener, protectedWindow, ["drop", onApplicantDrop, true]);
 
     const isStyleRiskRelated = [(context: OperationContext, target: EventTarget | null): boolean => {
       return target instanceof NativeNode && isRelated(context, target);
@@ -2976,6 +2998,8 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (nativeApply(nativeFileListLengthGet, currentFiles, []) !== 0) {
               return plain([["status", "PRESERVED_EXISTING"]]);
             }
+            // The applicant put a file into this page themselves: this field is theirs to check.
+            if (applicantChoseFile) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
 
             // Decode and hash before touching the page: a wrong size or hash attaches nothing.
             const attachment = request.proposal as Readonly<{
@@ -3294,6 +3318,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         rootObservers.clear();
         nativeApply(nativeRemoveEventListener, protectedWindow, ["input", onApplicantState, true]);
         nativeApply(nativeRemoveEventListener, protectedWindow, ["change", onApplicantState, true]);
+        nativeApply(nativeRemoveEventListener, protectedWindow, ["drop", onApplicantDrop, true]);
         nativeApply(nativeRemoveEventListener, document, ["load", onStyleRisk, true]);
         for (const eventName of styleRiskEvents) {
           nativeApply(nativeRemoveEventListener, protectedWindow, [eventName, onStyleRisk, true]);

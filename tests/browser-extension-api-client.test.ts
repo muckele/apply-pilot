@@ -137,3 +137,46 @@ test("an expired Fill is recovered through the existing fill-attempt route, with
     }
   ]);
 });
+
+test("Fill says it attaches documents, and fetches each one with the bearer token from its attempt-scoped URL (QA-2c)", async () => {
+  const sent: Array<{ url: string; method: string; body: unknown; authorization: string | null; credentials: unknown }> = [];
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async (url, init) => {
+      sent.push({
+        url,
+        method: String(init.method),
+        body: init.body === undefined ? undefined : JSON.parse(String(init.body)),
+        authorization: new Headers(init.headers).get("authorization"),
+        credentials: init.credentials
+      });
+      return json(200, { ok: true });
+    }
+  });
+  const runId = "clz8w7m9a0002qwer1234tyui";
+  const attempt = "6f1c1a52-0000-4000-8000-0000000000bb";
+  const key = "a".repeat(64);
+  await client.acquireFill(runId, 7);
+  await client.fillDocument(runId, attempt, key);
+  assert.deepEqual(sent, [
+    {
+      url: `http://localhost:3000/api/application-runs/${runId}/fill-attempt`,
+      method: "POST",
+      body: { expectedStateVersion: 7, attachDocuments: true },
+      authorization: "Bearer jmc_ok",
+      credentials: "omit"
+    },
+    {
+      url: `http://localhost:3000/api/application-runs/${runId}/fill-attempt/documents/${key}?attempt=${attempt}`,
+      method: "GET",
+      body: undefined,
+      authorization: "Bearer jmc_ok",
+      credentials: "omit"
+    }
+  ]);
+  for (const [badAttempt, badKey] of [["not-a-uuid", key], [attempt, "../../x"], [attempt, "A".repeat(64)]]) {
+    await assert.rejects(client.fillDocument(runId, badAttempt, badKey));
+  }
+  assert.equal(sent.length, 2);
+});

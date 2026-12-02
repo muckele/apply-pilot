@@ -153,7 +153,8 @@ test("no answer ever waits for the user's OK in the panel, and only what will be
     ["Name", "READY"],
     ["LinkedIn", "LEFT_FOR_YOU"],
     ["I certify that the information above is true", "LEFT_FOR_YOU"],
-    ["Resume/CV", "LEFT_FOR_YOU"],
+    // QA-2c: the run's own approved résumé is attached too.
+    ["Resume/CV", "READY"],
     // An AI-written answer is typed too, and keeps its "check it" marker (QA-3, the owner's rule).
     ["Why this team?", "READY"],
     ["Phone", "READY"]

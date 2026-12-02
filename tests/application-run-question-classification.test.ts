@@ -32,7 +32,8 @@ function classify(
 test("classifier exports the complete closed V1 value sets and version", () => {
   // Version 2: contact fields are proposable from confirmed applicant details (D034).
   // Version 3: QA-1 (D039) adds more labels and the applicant's own saved answers.
-  assert.equal(CLASSIFIER_VERSION, 3);
+  // Version 4: QA-2c reads a combined "Resume/CV" upload label as the résumé.
+  assert.equal(CLASSIFIER_VERSION, 4);
   assert.deepEqual(APPLICATION_QUESTION_CLASSIFICATIONS, [
     "CONTACT",
     "PROFESSIONAL_LINK",
@@ -380,6 +381,21 @@ test("generic citizenship context preserves the matching server-owned semantic i
     "eligibility.citizenship"
   );
   assert.equal(classify("Experience supporting citizen developers").classification, "EXPERIENCE");
+});
+
+test("a combined résumé-or-CV upload label is the résumé (QA-2c, Greenhouse's \"Resume/CV\")", () => {
+  for (const question of ["Resume/CV", "Resume / CV", "CV/Resume", "Résumé/CV", "Resume or CV", "CV or résumé"]) {
+    assert.deepEqual(classify(question, { fieldType: "FILE_UPLOAD" }), {
+      classification: "DOCUMENT",
+      semanticFieldKey: "document.resume",
+      permittedDisposition: "PROPOSABLE",
+      dispositionReason: null
+    }, question);
+  }
+  // Outside a file upload it is never proposed.
+  assert.notEqual(classify("Resume/CV", { fieldType: "TEXTAREA" }).permittedDisposition, "PROPOSABLE");
+  // A label naming the résumé and the cover letter together is still ambiguous.
+  assert.equal(classify("Resume/CV and cover letter", { fieldType: "FILE_UPLOAD" }).semanticFieldKey, null);
 });
 
 test("document terms require transfer intent outside a file-upload control", () => {

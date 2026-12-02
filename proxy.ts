@@ -29,7 +29,9 @@ export const EXTENSION_BEARER_PATHS: readonly RegExp[] = [
   /^\/api\/browser-capture(?:\/answers)?$/,
   /^\/api\/browser-extension\/(?:session|applies)$/,
   new RegExp(`^/api/browser-extension/runs/${ID}/writer-bindings$`),
-  new RegExp(`^/api/application-runs/${ID}(?:/(?:form-inspection|answer-packet|fill-attempt|complete-by-user))?$`)
+  new RegExp(`^/api/application-runs/${ID}(?:/(?:form-inspection|answer-packet|fill-attempt|complete-by-user))?$`),
+  // QA-2c: the approved document for one acquired file field of a live Fill.
+  new RegExp(`^/api/application-runs/${ID}/fill-attempt/documents/[a-f0-9]{64}$`)
 ];
 
 function hasExtensionBearerToken(request: NextRequest) {

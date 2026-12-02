@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { runApplicationBrowserCompanion } from "@/scripts/application-browser-companion";
+import { assertCompanionLoggingIsSafe, runApplicationBrowserCompanion } from "@/scripts/application-browser-companion";
 
 const RUN_ID = "clz8w7m9a0002qwer1234tyui";
 const APP_ORIGIN = "https://apply.example.com";
@@ -477,5 +477,18 @@ test("companion prints plain next steps: start, sign-in when needed, then connec
   for (const line of [...signedOut.output, ...signedIn.output]) {
     assert.equal(line.includes(APP_ORIGIN), false);
     assert.equal(/cookie|token|password|secret/i.test(line), false);
+  }
+});
+
+test("the companion refuses to start with Playwright protocol logging on (QA-2c, review N3)", () => {
+  // Protocol logs would record every write's arguments, including the attached résumé.
+  // Any wildcard, and any Playwright namespace at all: the debug module's own matching is wider
+  // than exact names ("pw:p*", "pw*" and "*protocol" all switch the protocol log on).
+  for (const debug of ["pw:protocol", "pw:*", "*", "pw:api,pw:protocol", "foo, pw:*", "pw:p*", "pw*", "*protocol", "pw:api", "PW:PROTOCOL"]) {
+    assert.throws(() => assertCompanionLoggingIsSafe({ DEBUG: debug }), (error: unknown) =>
+      error instanceof Error && "code" in error && error.code === "COMPANION_PROTOCOL_LOGGING", debug);
+  }
+  for (const env of [{}, { DEBUG: "" }, { DEBUG: "express:router" }, { DEBUG: "prisma:client,next:server" }]) {
+    assert.doesNotThrow(() => assertCompanionLoggingIsSafe(env), JSON.stringify(env));
   }
 });

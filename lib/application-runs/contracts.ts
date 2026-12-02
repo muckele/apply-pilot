@@ -64,7 +64,9 @@ const nonnegativeSafeVersionSchema = z.number().int().safe().nonnegative();
 
 export const acquireApplicationRunFillAttemptBodySchema = z
   .object({
-    expectedStateVersion: nonnegativeSafeVersionSchema
+    expectedStateVersion: nonnegativeSafeVersionSchema,
+    // QA-2c: sent only by a client that can fetch and attach the approved documents.
+    attachDocuments: z.literal(true).optional()
   })
   .strict();
 

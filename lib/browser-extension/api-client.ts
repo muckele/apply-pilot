@@ -57,6 +57,9 @@ async function errorFrom(response: Response): Promise<ExtensionApiError> {
   );
 }
 
+const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const SHA256 = /^[a-f0-9]{64}$/;
+
 export function createExtensionApiClient(input: Readonly<{
   appOrigin: string;
   fetch: FetchLike;
@@ -140,8 +143,16 @@ export function createExtensionApiClient(input: Readonly<{
       request<{ formFingerprint: string; bindings: unknown[] }>(
         "POST", `/api/browser-extension/runs/${encodeURIComponent(runId)}/writer-bindings`, body
       ),
+    // This build fetches and attaches the approved documents (QA-2c).
     acquireFill: (runId: string, expectedStateVersion: number) =>
-      request<unknown>("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion }),
+      request<unknown>("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion, attachDocuments: true }),
+    // The approved résumé or cover letter for one acquired file field, during the live attempt.
+    async fillDocument(runId: string, fillAttemptId: string, normalizedFieldKey: string) {
+      if (!UUID.test(fillAttemptId) || !SHA256.test(normalizedFieldKey)) {
+        throw new ExtensionApiError(400, null, "Invalid document request.");
+      }
+      return request<unknown>("GET", `${run(runId)}/fill-attempt/documents/${normalizedFieldKey}?attempt=${fillAttemptId}`);
+    },
     finalizeFill: (runId: string, body: unknown) => request<unknown>("PATCH", `${run(runId)}/fill-attempt`, body),
     fillStatus: (runId: string) => request<FillStatus>("GET", `${run(runId)}/fill-attempt`),
     // A Fill left running by a closed tab: once its lease has run out, the server marks its

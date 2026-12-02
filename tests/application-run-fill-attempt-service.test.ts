@@ -323,6 +323,7 @@ function createFakeState(options: {
   stepUpdateCounts?: number[];
   runUpdateCount?: number;
   rejectedFieldKeys?: string[];
+  deliveredSteps?: Array<Record<string, unknown>>;
 } = {}) {
   const state = {
     policy: options.policy === undefined ? createPolicy() : options.policy,
@@ -434,7 +435,11 @@ function createFakeState(options: {
         state.stepRows.push(...args.data);
         return { count: args.data.length };
       },
-      findMany: async () => {
+      findMany: async (args?: { where?: Record<string, unknown> }) => {
+        if (args?.where && "artifactReference" in args.where) {
+          state.operations.push("read-delivered-documents");
+          return options.deliveredSteps ?? [];
+        }
         state.operations.push("read-steps");
         return state.terminalSteps;
       },
@@ -2452,4 +2457,262 @@ test("QA-5 written answers (the owner's rule): an AI draft that passed the truth
   const session = createFakeState({ run: createRun(), verified: extensionPacket([written(keys[0], "7".repeat(64))]) });
   await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
   assert.equal(session.writes.length, 0);
+});
+
+// QA-2c: the approved résumé or cover letter.
+const RESUME_ID = "clw0000000000000000000011";
+const RESUME_HASH = "d".repeat(64);
+const RESUME_FIELD_KEY = "c".repeat(64);
+const RESUME_FINGERPRINT = "e".repeat(64);
+const RESUME_PROPOSAL = { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: RESUME_ID, contentHash: RESUME_HASH } as const;
+const SENT_RESUME = JSON.stringify({
+  schema: "apply-pilot/fill-sent-document/v1",
+  artifactType: "RESUME",
+  documentId: RESUME_ID,
+  contentHash: RESUME_HASH,
+  fileSha256: "a".repeat(64),
+  byteLength: 7_571,
+  fileName: "apply-pilot-resume.docx"
+});
+
+function createDocumentPacket(options: { acceptedFileTypes?: string[]; proposal?: unknown } = {}): VerifiedCurrentAnswerPacket {
+  const base = createVerifiedPacket();
+  const proposal = options.proposal ?? RESUME_PROPOSAL;
+  const resumeField = {
+    ...base.fieldsByKey.get(FIELD_KEY)!,
+    normalizedFieldKey: RESUME_FIELD_KEY,
+    semanticFieldKey: "document.resume",
+    question: "Resume",
+    normalizedQuestion: "resume",
+    fieldType: "FILE_UPLOAD",
+    classification: "DOCUMENT",
+    fieldFingerprint: RESUME_FINGERPRINT,
+    constraints: {
+      ...base.fieldsByKey.get(FIELD_KEY)!.constraints,
+      acceptedFileTypes: options.acceptedFileTypes ?? []
+    }
+  };
+  const resumeAnswer = {
+    ...base.packet.answers[0],
+    normalizedFieldKey: RESUME_FIELD_KEY,
+    normalizedQuestion: "resume",
+    semanticFieldKey: "document.resume",
+    fieldFingerprint: RESUME_FINGERPRINT,
+    fieldType: "FILE_UPLOAD",
+    classification: "DOCUMENT",
+    proposal,
+    sourceType: "TAILORED_RESUME",
+    sourceIds: [RESUME_ID]
+  };
+  const resumeRow = {
+    ...base.answerRows[0],
+    ...resumeAnswer,
+    id: "answer-resume",
+    originalQuestion: "Resume",
+    proposedValue: null,
+    finalValueHash: computeApplicationAnswerProposalHash(proposal as never)
+  };
+  // The résumé comes first in packet order; Fill must still attach it last.
+  return {
+    ...base,
+    packet: { ...base.packet, answers: [resumeAnswer, base.packet.answers[0]] },
+    answerRows: [resumeRow, base.answerRows[0]],
+    fieldsByKey: new Map<string, unknown>([[RESUME_FIELD_KEY, resumeField], [FIELD_KEY, base.fieldsByKey.get(FIELD_KEY)!]]),
+    summary: { ...base.summary, fieldCount: 2, proposableCount: 2, approvedCount: 2 }
+  } as unknown as VerifiedCurrentAnswerPacket;
+}
+
+function documentRun(overrides: Record<string, unknown> = {}) {
+  return createRun({ resumeVersionId: RESUME_ID, resumeContentHash: RESUME_HASH, ...overrides });
+}
+
+test("an approved résumé field is acquired only when the client attaches documents, and it goes last (QA-2c)", async () => {
+  const withoutFiles = createFakeState({ run: documentRun(), verified: createDocumentPacket() });
+  const textOnly = await serviceFor(withoutFiles).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 });
+  assert.deepEqual(textOnly.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
+  assert.equal(withoutFiles.operations.includes("read-delivered-documents"), false);
+
+  const withFiles = createFakeState({ run: documentRun(), verified: createDocumentPacket() });
+  const result = await serviceFor(withFiles).acquireFillAttempt({
+    userId: USER_ID,
+    runId: RUN_ID,
+    expectedStateVersion: 7,
+    attachDocuments: true
+  });
+  assert.deepEqual(result.eligibleFields.map((field) => [field.fieldType, field.proposal]), [
+    ["TEXT", { kind: "SCALAR", value: "Reviewed exact value" }],
+    ["FILE_UPLOAD", RESUME_PROPOSAL]
+  ]);
+  assert.deepEqual(withFiles.stepRows.map((step) => [step.stepKey, step.sequence, step.artifactReference]), [
+    [`fill:${ATTEMPT_ID}:${FIELD_KEY}`, 0, null],
+    [`fill:${ATTEMPT_ID}:${RESUME_FIELD_KEY}`, 1, null]
+  ]);
+});
+
+test("a file field that won't take DOCX, or that this run already sent its document to, is left for the user", async () => {
+  const pdfOnly = createFakeState({ run: documentRun(), verified: createDocumentPacket({ acceptedFileTypes: ["PDF"] }) });
+  const pdfResult = await serviceFor(pdfOnly).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
+  });
+  assert.deepEqual(pdfResult.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
+
+  const docx = createFakeState({ run: documentRun(), verified: createDocumentPacket({ acceptedFileTypes: ["DOCX", "PDF"] }) });
+  const docxResult = await serviceFor(docx).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
+  });
+  assert.deepEqual(docxResult.eligibleFields.map((field) => field.fieldType), ["TEXT", "FILE_UPLOAD"]);
+
+  // An earlier attempt in this run already sent (or may have sent) the résumé to that field:
+  // never send it again, so an applicant's own replacement can't be overwritten (S1).
+  const earlier = createFakeState({
+    run: documentRun(),
+    verified: createDocumentPacket(),
+    deliveredSteps: [{ stepKey: `fill:c56a4180-65aa-42ec-a945-5fd21dec0538:${RESUME_FIELD_KEY}`, artifactReference: SENT_RESUME }]
+  });
+  const earlierResult = await serviceFor(earlier).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
+  });
+  assert.deepEqual(earlierResult.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
+});
+
+test("a document proposal that no longer names the run's selected résumé is stale", async () => {
+  for (const run of [
+    documentRun({ resumeContentHash: "0".repeat(64) }),
+    documentRun({ resumeVersionId: "clw0000000000000000000012" }),
+    createRun()
+  ]) {
+    const state = createFakeState({ run, verified: createDocumentPacket() });
+    await assert.rejects(
+      serviceFor(state).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true }),
+      (error: unknown) => assertFillError(error, "FILL_STALE", 409)
+    );
+    assert.equal(state.stepRows.length, 0);
+  }
+});
+
+test("the acquire input accepts only a true or absent attachDocuments", async () => {
+  for (const attachDocuments of ["yes", 1, null]) {
+    const state = createFakeState({ run: documentRun(), verified: createDocumentPacket() });
+    await assert.rejects(
+      serviceFor(state).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments }),
+      (error: unknown) => assertFillError(error, "FILL_INTERNAL")
+    );
+  }
+});
+
+test("FINALIZE keeps the sent-document record for a filled or failed attachment and clears it when nothing was attached", async () => {
+  for (const [result, errorCode, outcome, stoppedError, kept] of [
+    ["FILLED", null, "COMPLETED", null, true],
+    ["FAILED", "FILL_WRITE_FAILED", "STOPPED_EARLY", "FILL_WRITE_FAILED", true],
+    ["PRESERVED_EXISTING", null, "COMPLETED", null, false],
+    ["MANUAL", null, "COMPLETED", null, false],
+    ["NOT_ATTEMPTED", null, "STOPPED_EARLY", "FILL_TARGET_TRUST_LOST", false]
+  ] as const) {
+    const steps = [createAttemptStep(RESUME_FIELD_KEY, 0, { artifactReference: SENT_RESUME })];
+    const state = createFakeState({ run: createFillingRun(), terminalSteps: steps });
+    await serviceFor(state).finalizeFillAttempt(completedFinalizationInput(
+      [{ stepKey: steps[0].stepKey, result, errorCode }],
+      { outcome, errorCode: stoppedError }
+    ));
+    const update = state.writes.find((write) => write.model === "applicationRunStep") as {
+      args: { where: Record<string, unknown>; data: Record<string, unknown> };
+    };
+    assert.equal(update.args.where.artifactReference, SENT_RESUME, result);
+    assert.equal(state.terminalSteps[0].artifactReference, kept ? SENT_RESUME : null, result);
+  }
+});
+
+test("RECOVER keeps a sent-document record: the bytes may have reached the page", async () => {
+  const steps = [createAttemptStep(RESUME_FIELD_KEY, 0, { artifactReference: SENT_RESUME })];
+  const state = createFakeState({
+    run: createFillingRun({ fillLeaseExpiresAt: DB_NOW }),
+    terminalSteps: steps
+  });
+  const result = await serviceFor(state).recoverExpiredFillAttempt(recoveryInput());
+  assert.equal(result.outcome, "RECOVERED_AFTER_LOSS");
+  assert.equal(state.terminalSteps[0].artifactReference, SENT_RESUME);
+  assert.equal(state.terminalSteps[0].redactedValueSummary, "FAILED");
+});
+
+test("GET accepts a valid sent-document record and fails closed on anything else in artifactReference", async () => {
+  const stepKey = `fill:${ATTEMPT_ID}:${RESUME_FIELD_KEY}`;
+  const terminal = (artifactReference: string) => createFakeState({
+    run: createRun({ state: "READY_FOR_USER_SUBMISSION", fillAttemptId: ATTEMPT_ID, fillLeaseExpiresAt: null }),
+    terminalSteps: [{
+      stepKey, sequence: 0, action: "FILL_FIELD", semanticFieldKey: null, adapter: null,
+      artifactReference, attemptNumber: 1, status: "SUCCEEDED",
+      redactedValueSummary: "FILLED", errorCategory: null
+    }]
+  });
+  const valid = await serviceFor(terminal(SENT_RESUME)).getFillAttemptStatus({ userId: USER_ID, runId: RUN_ID });
+  assert.equal(valid.outcome, "COMPLETED");
+  assert.deepEqual(valid.steps, [{ stepKey, result: "FILLED", errorCode: null }]);
+  const invalid = await serviceFor(terminal("raw-secret")).getFillAttemptStatus({ userId: USER_ID, runId: RUN_ID });
+  assert.equal(invalid.errorCode, "FILL_INTERNAL");
+  assert.deepEqual(invalid.steps, []);
+});
+
+// QA-2c part 2: an extension Fill attaches the run's own résumé without a per-answer OK (QA-5's
+// DOCUMENT rule), except while the plan has truth flags the user hasn't acknowledged.
+function pendingDocumentPacket(): VerifiedCurrentAnswerPacket {
+  const packet = createDocumentPacket();
+  const resumeRow = packet.answerRows.find((row) => row.normalizedFieldKey === RESUME_FIELD_KEY)!;
+  Object.assign(resumeRow, {
+    status: "PENDING",
+    reviewedByUser: false,
+    reviewedAt: null,
+    finalValueHash: null,
+    reviewHashVersion: null
+  });
+  return packet;
+}
+
+test("an extension Fill attaches the run's own résumé without a per-answer OK, unless truth flags are unacknowledged", async () => {
+  const cases: Array<[string, Record<string, unknown>, boolean]> = [
+    ["no plan review reasons", { reviewReasons: [], reviewAcknowledgedAt: null }, true],
+    ["evidence gaps only", { reviewReasons: ["evidence_gaps_present", "planner_confidence_below_threshold"], reviewAcknowledgedAt: null }, true],
+    ["invented numbers, unacknowledged", { reviewReasons: ["evidence_gaps_present", "invented_numeric_claims"], reviewAcknowledgedAt: null }, false],
+    ["exaggeration removed, unacknowledged", { reviewReasons: ["exaggerated_evidence_removed"], reviewAcknowledgedAt: null }, false],
+    ["unknown evidence, acknowledged", { reviewReasons: ["unknown_evidence_ids"], reviewAcknowledgedAt: DB_NOW }, true],
+    ["review reasons unreadable", { reviewReasons: undefined, reviewAcknowledgedAt: null }, false]
+  ];
+  for (const [label, run, attached] of cases) {
+    const state = createFakeState({ run: documentRun(run), verified: pendingDocumentPacket() });
+    const result = await extensionAcquire(state, {}, { attachDocuments: true });
+    assert.deepEqual(
+      result.eligibleFields.map((field) => field.fieldType),
+      attached ? ["TEXT", "FILE_UPLOAD"] : ["TEXT"],
+      label
+    );
+    const audit = state.audits.find((entry) => entry.action === "application-run-fill-attempt.acquire");
+    assert.equal((audit?.metadata as { unreviewedDocumentCount: number }).unreviewedDocumentCount, attached ? 1 : 0, label);
+  }
+});
+
+test("a session Fill still needs the user's own approval of the résumé", async () => {
+  const state = createFakeState({ run: documentRun({ reviewReasons: [], reviewAcknowledgedAt: null }), verified: pendingDocumentPacket() });
+  await assert.rejects(
+    serviceFor(state).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true }),
+    (error: unknown) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409)
+  );
+});
+
+test("two inputs asking for the same document get neither: one document per type per attempt (review F5)", async () => {
+  const packet = createDocumentPacket();
+  const resumeField = packet.fieldsByKey.get(RESUME_FIELD_KEY)!;
+  const resumeAnswer = packet.packet.answers.find((answer) => answer.normalizedFieldKey === RESUME_FIELD_KEY)!;
+  const resumeRow = packet.answerRows.find((row) => row.normalizedFieldKey === RESUME_FIELD_KEY)!;
+  const secondKey = "9".repeat(64);
+  const secondFingerprint = "8".repeat(64);
+  const twice = {
+    ...packet,
+    packet: { ...packet.packet, answers: [...packet.packet.answers, { ...resumeAnswer, normalizedFieldKey: secondKey, fieldFingerprint: secondFingerprint }] },
+    answerRows: [...packet.answerRows, { ...resumeRow, id: "answer-resume-2", normalizedFieldKey: secondKey, fieldFingerprint: secondFingerprint }],
+    fieldsByKey: new Map<string, unknown>([...packet.fieldsByKey, [secondKey, { ...resumeField, normalizedFieldKey: secondKey, fieldFingerprint: secondFingerprint }]])
+  } as unknown as VerifiedCurrentAnswerPacket;
+  const state = createFakeState({ run: documentRun(), verified: twice });
+  const result = await serviceFor(state).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
+  });
+  assert.deepEqual(result.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
 });

@@ -27,6 +27,8 @@ test("proxy lets a Bearer jmc_ request through only on the extension's own route
     `/api/application-runs/${RUN}/form-inspection`,
     `/api/application-runs/${RUN}/answer-packet`,
     `/api/application-runs/${RUN}/fill-attempt`,
+    // QA-2c: the approved document for one acquired file field.
+    `/api/application-runs/${RUN}/fill-attempt/documents/${"a".repeat(64)}?attempt=6f1c1a52-0000-4000-8000-0000000000bb`,
     `/api/application-runs/${RUN}/complete-by-user`
   ]) {
     assert.ok(passedThrough(proxy(bearer(path))), path);
@@ -48,6 +50,9 @@ test("proxy still refuses a Bearer request anywhere else, and any non-jmc bearer
     `/api/application-runs/${RUN}/companion-sign-in-code`,
     "/api/browser-capture/tokens",
     `/api/application-runs/${RUN}/fill-attempt/extra`,
+    `/api/application-runs/${RUN}/fill-attempt/documents`,
+    `/api/application-runs/${RUN}/fill-attempt/documents/${"A".repeat(64)}`,
+    `/api/application-runs/${RUN}/fill-attempt/documents/${"a".repeat(64)}/extra`,
     "/jobs"
   ]) {
     const response = proxy(bearer(path));

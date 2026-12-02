@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 
 import {
@@ -120,6 +121,7 @@ type HarnessOptions = {
   recoverResult?: BrowserFillAttemptStatus;
   onAssertCurrent?: (call: number) => void | Promise<void>;
   now?: () => number;
+  documents?: Array<unknown>;
 };
 
 function harness(options: HarnessOptions = {}) {
@@ -132,6 +134,8 @@ function harness(options: HarnessOptions = {}) {
   const writes = [...(options.writes ?? [{ status: "FILLED" }, { status: "PRESERVED_EXISTING" }, { status: "MANUAL", reason: "UNWRITABLE" }])];
   const finalizeErrors = [...(options.finalizeErrors ?? [])];
   const finalizeResults = [...(options.finalizeResults ?? [])];
+  const documents = [...(options.documents ?? [])];
+  const documentRequests: unknown[] = [];
   let targetUrl: string | null = TARGET_URL;
   let acquireCalls = 0;
   let acquireDispatches = 0;
@@ -201,6 +205,14 @@ function harness(options: HarnessOptions = {}) {
       if (error) throw error;
       return finalizeResults.shift() ?? terminalStatus(input);
     },
+    async getFillAttemptDocument(input: unknown) {
+      calls.push(`document:${(input as { normalizedFieldKey: string }).normalizedFieldKey}`);
+      documentRequests.push(structuredClone(input));
+      const next = documents.shift();
+      if (next instanceof Error) throw next;
+      if (next === undefined) throw new Error("unexpected document request");
+      return next;
+    },
     async recoverExpiredFillAttempt(_input: unknown, assertReadyToDispatch: () => void) {
       calls.push("recover");
       recoverCalls += 1;
@@ -264,6 +276,7 @@ function harness(options: HarnessOptions = {}) {
     finalizations,
     boundAuthorities,
     writeRequests,
+    documentRequests,
     service,
     execute,
     counts: () => ({
@@ -1045,5 +1058,131 @@ test("an exact rejected acquisition response preserves the closed backend code w
     assert.equal(value.calls.includes("status"), false, code);
     assert.equal(value.writeRequests.length, 0, code);
     assert.equal(value.counts().finalizeCalls, 0, code);
+  }
+});
+
+// QA-2c: the approved résumé travels after acquisition, is verified here (Node), and is bound
+// into the controller's authority as the exact FILE write before anything is written.
+const RESUME_KEY = "9".repeat(64);
+const RESUME_REFERENCE = {
+  kind: "DOCUMENT_REFERENCE",
+  artifactType: "RESUME",
+  documentId: "clw0000000000000000000009",
+  contentHash: "c".repeat(64)
+} as const;
+const DOCX = Buffer.concat([Buffer.from("PK\u0003\u0004", "latin1"), Buffer.from("synthetic résumé bytes")]);
+const DOCX_SHA = createHash("sha256").update(DOCX).digest("hex");
+
+function documentAcquisition(): BrowserFillAcquisition {
+  const base = acquisition(1);
+  return {
+    ...base,
+    eligibleFields: [
+      ...base.eligibleFields,
+      {
+        stepKey: `fill:${ATTEMPT_ID}:${RESUME_KEY}`,
+        normalizedFieldKey: RESUME_KEY,
+        fieldFingerprint: "8".repeat(64),
+        fieldType: "FILE_UPLOAD",
+        proposal: RESUME_REFERENCE
+      }
+    ] as unknown as BrowserFillAcquisition["eligibleFields"]
+  };
+}
+
+function delivery(overrides: Record<string, unknown> = {}) {
+  return {
+    artifactType: "RESUME",
+    documentId: RESUME_REFERENCE.documentId,
+    contentHash: RESUME_REFERENCE.contentHash,
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX.length,
+    sha256: DOCX_SHA,
+    base64: DOCX.toString("base64"),
+    ...overrides
+  };
+}
+
+const FILE_WRITE = {
+  kind: "FILE",
+  fileName: "apply-pilot-resume.docx",
+  mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  byteLength: DOCX.length,
+  sha256: DOCX_SHA,
+  base64: DOCX.toString("base64")
+};
+
+test("an acquired résumé is fetched once, verified, bound as the exact FILE write and written last", async () => {
+  const value = harness({
+    acquired: documentAcquisition(),
+    documents: [delivery()],
+    writes: [{ status: "FILLED" }, { status: "FILLED" }]
+  });
+  const result = await value.execute();
+
+  assert.equal(result.disposition, "FINALIZED");
+  assert.deepEqual(value.documentRequests, [{ runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: RESUME_KEY }]);
+  const order = value.calls.filter((call) => call === "acquire" || call === "bind" || call.startsWith("document:") || call.startsWith("write:"));
+  assert.deepEqual(order, ["acquire", `document:${RESUME_KEY}`, "bind", `write:${FIELD_KEYS[0]}`, `write:${RESUME_KEY}`]);
+  const fileRequest = {
+    normalizedFieldKey: RESUME_KEY,
+    fieldFingerprint: "8".repeat(64),
+    fieldType: "FILE_UPLOAD",
+    proposal: FILE_WRITE
+  };
+  assert.deepEqual(value.boundAuthorities, [{
+    formFingerprint: FORM_FINGERPRINT,
+    fields: [writeRequestFor(value.acquired.eligibleFields[0]), fileRequest]
+  }]);
+  assert.deepEqual(value.writeRequests[1], fileRequest);
+  assert.deepEqual(value.finalizations[0]?.steps.map((step) => step.result), ["FILLED", "FILLED"]);
+  // The bytes never surface in the result the caller (and the control page) sees.
+  assert.equal(JSON.stringify(result).includes(DOCX.toString("base64").slice(0, 16)), false);
+});
+
+test("a wrong hash, a wrong size or another document attaches nothing and stops before any write", async () => {
+  const tampered = Buffer.concat([DOCX, Buffer.from("!")]);
+  for (const [label, bad] of [
+    ["wrong hash", delivery({ sha256: "0".repeat(64) })],
+    ["wrong size", delivery({ byteLength: tampered.length, base64: tampered.toString("base64") })],
+    ["other document", delivery({ documentId: "clw0000000000000000000010" })],
+    ["other text", delivery({ contentHash: "d".repeat(64) })],
+    ["malformed", { ...delivery(), extra: true }]
+  ] as const) {
+    const value = harness({ acquired: documentAcquisition(), documents: [bad] });
+    const result = await value.execute();
+    assert.equal(result.disposition, "FINALIZED", label);
+    assert.equal(value.writeRequests.length, 0, label);
+    assert.equal(value.boundAuthorities.length, 0, label);
+    assert.deepEqual(value.finalizations, [{
+      runId: RUN_ID,
+      fillAttemptId: ATTEMPT_ID,
+      expectedStateVersion: 8,
+      outcome: "STOPPED_EARLY",
+      errorCode: "FILL_TARGET_TRUST_LOST",
+      steps: [
+        { stepKey: `fill:${ATTEMPT_ID}:${FIELD_KEYS[0]}`, result: "NOT_ATTEMPTED", errorCode: null },
+        { stepKey: `fill:${ATTEMPT_ID}:${RESUME_KEY}`, result: "NOT_ATTEMPTED", errorCode: null }
+      ]
+    }], label);
+  }
+});
+
+test("a refused document fetch stops before any write with a closed reason", async () => {
+  for (const [code, expected] of [
+    ["FILL_STALE", "FILL_STALE"],
+    ["FILL_POLICY_DENIED", "FILL_POLICY_DENIED"],
+    ["FILL_DOCUMENT_UNAVAILABLE", "FILL_TARGET_TRUST_LOST"],
+    ["SAME_ORIGIN_REQUEST_FAILED", "FILL_TARGET_TRUST_LOST"]
+  ] as const) {
+    const value = harness({
+      acquired: documentAcquisition(),
+      documents: [new SameOriginClientError("refused", code)]
+    });
+    await value.execute();
+    assert.equal(value.writeRequests.length, 0, code);
+    assert.equal(value.finalizations[0]?.errorCode, expected, code);
+    assert.deepEqual(value.finalizations[0]?.steps.map((step) => step.result), ["NOT_ATTEMPTED", "NOT_ATTEMPTED"], code);
   }
 });

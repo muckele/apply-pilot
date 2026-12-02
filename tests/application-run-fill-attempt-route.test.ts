@@ -107,6 +107,21 @@ test("POST passes the caller's own kind: only the extension's token makes a Fill
   assert.deepEqual(reached, []);
 });
 
+test("POST passes a client's attachDocuments flag through, and only the literal true", async () => {
+  const calls: unknown[] = [];
+  const handlers = createApplicationRunFillAttemptRouteHandlers(dependencies({
+    acquireFillAttempt: async (input: unknown) => { calls.push(input); return {} as never; }
+  }));
+  const accepted = await handlers.POST(request("POST", { expectedStateVersion: 7, attachDocuments: true }), context());
+  assert.equal(accepted.status, 201);
+  assert.deepEqual(calls, [{ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, actorKind: "SESSION", attachDocuments: true }]);
+  for (const attachDocuments of [false, "true", 1]) {
+    const refused = await handlers.POST(request("POST", { expectedStateVersion: 7, attachDocuments }), context());
+    assert.equal(refused.status, 422, String(attachDocuments));
+  }
+  assert.equal(calls.length, 1);
+});
+
 test("GET validates and delegates an owner-only read with a per-field-safe rate limit", async () => {
   const calls: unknown[] = [];
   const expected = { state: "FILLING", fieldOperationAllowed: true };

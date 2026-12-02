@@ -91,14 +91,16 @@ function valueOf(answer: PublicPacketAnswer): string | null {
 }
 
 // Before a Fill, the rows an extension Fill would type (QA-5, mirroring saved-answer-fill.ts): an
-// answer the user approved, a pending one from their own saved answers, or a pending AI-written
-// one (still marked for them to check). Documents aren't Fill-eligible yet, so they are left.
+// answer the user approved, a pending one from their own saved answers, a pending AI-written one
+// (still marked for them to check), or the run's own approved document (QA-2c). The server has
+// the last word: what it leaves shows as "Left for you" after the Fill.
 function readyToFill(answer: PublicPacketAnswer): boolean {
   const kind = (answer.proposal as { kind?: unknown } | null)?.kind;
-  if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
+  if (!hasProposal(answer)) return false;
   if (answer.status === "APPROVED") return true;
   if (answer.status !== "PENDING") return false;
   const classification = String(answer.classification);
+  if (kind === "DOCUMENT_REFERENCE") return classification === "DOCUMENT" && answer.fieldType === "FILE_UPLOAD";
   return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) ||
     (WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" &&
       (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA"));
@@ -140,7 +142,9 @@ const FAILURE_COPY: Record<string, string> = {
   SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
   APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
   RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
-  RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page."
+  RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page.",
+  // QA-2c: a write the page couldn't confirm after the résumé was sent to it.
+  FILL_WRITE_UNCONFIRMED: "Apply Pilot couldn't confirm what it filled. Check every answer and the attached résumé before you press Submit. Nothing was submitted."
 };
 
 export function buildPanelModel(state: ExtensionTabState | null): PanelModel {

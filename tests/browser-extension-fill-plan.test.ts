@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { test } from "node:test";
 
+import { FillDocumentDeliveryError } from "@/lib/application-runs/fill-document-delivery";
 import {
   FillPlanError,
   finalizeBodyFromResults,
   planFillWrites,
+  resolveDocumentWrites,
   stoppedBeforeWriting,
+  webCryptoSha256Hex,
   type ExtensionWriterBindingSet
 } from "@/lib/browser-extension/fill-plan";
 
@@ -158,6 +162,14 @@ test("the extension's proposal rules accept and refuse exactly what the companio
     { kind: "BOOLEAN", value: true },
     { kind: "BOOLEAN", value: false },
     { kind: "BOOLEAN", value: true, extra: 1 },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "clw0000000000000000000009", contentHash: "c".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "COVER_LETTER", documentId: "clw0000000000000000000009", contentHash: "c".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "resume_1-A", contentHash: "c".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "../other", contentHash: "c".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "x".repeat(129), contentHash: "c".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "clw0000000000000000000009", contentHash: "C".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "PORTFOLIO", documentId: "clw0000000000000000000009", contentHash: "c".repeat(64) },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "clw0000000000000000000009", contentHash: "c".repeat(64), extra: 1 },
     null,
     "SCALAR"
   ];
@@ -209,4 +221,109 @@ test("radio groups and checkboxes plan like the companion: bound options only, n
   assert.deepEqual(plan.writes.map((write) => write.proposal), [{ kind: "OPTIONS", optionKeys: [CHOICE_NO] }, { kind: "BOOLEAN", value: true }]);
   assert.throws(() => planFillWrites(acquisition({ eligibleFields: [{ ...fields[1], proposal: { kind: "BOOLEAN", value: false } }] }), checkables), FillPlanError);
   assert.throws(() => planFillWrites(acquisition({ eligibleFields: [{ ...fields[0], proposal: { kind: "OPTIONS", optionKeys: ["8".repeat(64)] } }] }), checkables), FillPlanError);
+});
+
+// QA-2c: the approved résumé, fetched after acquisition and verified with Web Crypto.
+const KEY_FILE = "5".repeat(64);
+const RESUME_REFERENCE = {
+  kind: "DOCUMENT_REFERENCE",
+  artifactType: "RESUME",
+  documentId: "clw0000000000000000000009",
+  contentHash: "c".repeat(64)
+} as const;
+const DOCX = Buffer.concat([Buffer.from("PK\u0003\u0004", "latin1"), Buffer.from("synthetic résumé bytes")]);
+const DOCX_SHA = createHash("sha256").update(DOCX).digest("hex");
+const fileBindings: ExtensionWriterBindingSet = {
+  formFingerprint: FORM,
+  bindings: [
+    ...bindings.bindings,
+    { normalizedFieldKey: KEY_FILE, fieldFingerprint: "6".repeat(64), fieldType: "FILE_UPLOAD", sourceOrdinal: { form: 0, section: 0, field: 3 }, choices: [] }
+  ]
+};
+const fileField = { stepKey: `fill:${ATTEMPT}:${KEY_FILE}`, normalizedFieldKey: KEY_FILE, fieldFingerprint: "6".repeat(64), fieldType: "FILE_UPLOAD", proposal: RESUME_REFERENCE };
+
+function delivery(overrides: Record<string, unknown> = {}) {
+  return {
+    artifactType: "RESUME",
+    documentId: RESUME_REFERENCE.documentId,
+    contentHash: RESUME_REFERENCE.contentHash,
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX.length,
+    sha256: DOCX_SHA,
+    base64: DOCX.toString("base64"),
+    ...overrides
+  };
+}
+
+test("Web Crypto's SHA-256 agrees with Node's", async () => {
+  assert.equal(await webCryptoSha256Hex(new Uint8Array(DOCX)), DOCX_SHA);
+  assert.equal(await webCryptoSha256Hex(new Uint8Array()), createHash("sha256").update("").digest("hex"));
+});
+
+test("a résumé field is planned as its approved reference, and becomes the FILE write once verified", async () => {
+  const plan = planFillWrites(acquisition({ eligibleFields: [acquisition().eligibleFields[0], fileField] }), fileBindings);
+  assert.deepEqual(plan.writes[1].proposal, RESUME_REFERENCE);
+
+  const fetched: string[] = [];
+  const { writes, leftForUser } = await resolveDocumentWrites(plan.writes, async (normalizedFieldKey) => {
+    fetched.push(normalizedFieldKey);
+    return delivery();
+  });
+  assert.equal(leftForUser.size, 0);
+  assert.deepEqual(fetched, [KEY_FILE]);
+  assert.deepEqual(writes[0], plan.writes[0]);
+  assert.deepEqual(writes[1], {
+    normalizedFieldKey: KEY_FILE,
+    fieldFingerprint: "6".repeat(64),
+    fieldType: "FILE_UPLOAD",
+    proposal: {
+      kind: "FILE",
+      fileName: "apply-pilot-resume.docx",
+      mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      byteLength: DOCX.length,
+      sha256: DOCX_SHA,
+      base64: DOCX.toString("base64")
+    }
+  });
+});
+
+test("a wrong hash, a wrong size or another document is refused before any write", async () => {
+  const plan = planFillWrites(acquisition({ eligibleFields: [fileField] }), fileBindings);
+  const longer = Buffer.concat([DOCX, Buffer.from([0, 0, 0])]);
+  for (const bad of [
+    delivery({ sha256: "0".repeat(64) }),
+    delivery({ byteLength: longer.length, base64: longer.toString("base64") }),
+    delivery({ documentId: "clw0000000000000000000010" }),
+    delivery({ fileName: "resume.docx" })
+  ]) {
+    await assert.rejects(resolveDocumentWrites(plan.writes, async () => bad), FillDocumentDeliveryError);
+  }
+});
+
+test("a document reference is never planned for anything but a bound file field", () => {
+  assert.throws(
+    () => planFillWrites(acquisition({ eligibleFields: [{ ...acquisition().eligibleFields[0], proposal: RESUME_REFERENCE }] }), bindings),
+    FillPlanError
+  );
+  assert.throws(
+    () => planFillWrites(acquisition({ eligibleFields: [{ ...fileField, proposal: { kind: "SCALAR", value: "resume.docx" } }] }), fileBindings),
+    FillPlanError
+  );
+});
+
+test("a document the caller leaves for the user drops only that field, and it ends MANUAL", async () => {
+  const plan = planFillWrites(acquisition({ eligibleFields: [acquisition().eligibleFields[0], fileField] }), fileBindings);
+  const { writes, leftForUser } = await resolveDocumentWrites(
+    plan.writes,
+    async () => { throw new Error("unavailable"); },
+    () => true
+  );
+  assert.deepEqual(writes.map((write) => write.normalizedFieldKey), [KEY_A]);
+  assert.deepEqual([...leftForUser], [KEY_FILE]);
+  const body = finalizeBodyFromResults(plan.acquisition, [{ status: "FILLED" }], leftForUser);
+  assert.equal(body.outcome, "COMPLETED");
+  assert.deepEqual(body.steps.map((step) => step.result), ["FILLED", "MANUAL"]);
+  // A refusal the caller doesn't leave for the user still throws.
+  await assert.rejects(resolveDocumentWrites(plan.writes, async () => { throw new Error("stale"); }, () => false));
 });

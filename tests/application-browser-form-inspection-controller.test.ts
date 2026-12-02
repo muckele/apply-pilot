@@ -1410,3 +1410,91 @@ test("controller close is permanent, idempotent, non-emitting, and disposes its 
   assert.deepEqual(invalidations, []);
   await assert.rejects(controller.inspect(), controllerError("FORM_INSPECTION_CANCELLED"));
 });
+
+// QA-2c: a résumé upload is bound as the exact verified FILE write, never as a reference.
+function resumeUploadReport(acceptedFileTypes: string[] = []): ApplicationFormInspectionReport {
+  const value = report("Resume");
+  return applicationFormInspectionReportSchema.parse({
+    ...value,
+    forms: [{ ...value.forms[0], sections: [{ ...value.forms[0].sections[0], fields: [{
+      ...value.forms[0].sections[0].fields[0],
+      helpText: null,
+      autocomplete: null,
+      fieldType: "FILE_UPLOAD",
+      constraints: { ...value.forms[0].sections[0].fields[0].constraints, maxLength: null, acceptedFileTypes }
+    }] }] }]
+  });
+}
+
+function resumeAuthority(inspectionReport: ApplicationFormInspectionReport, proposal: unknown): AcquiredFillAuthority {
+  const normalized = buildNormalizedApplicationFormInspection({
+    authoritativeApplyHost: AUTHORITATIVE_APPLY_HOST,
+    report: inspectionReport
+  });
+  const field = normalized.snapshot.forms[0].sections[0].fields[0];
+  assert.equal(field.fieldType, "FILE_UPLOAD");
+  assert.equal(field.semanticFieldKey, "document.resume");
+  assert.equal(field.permittedDisposition, "PROPOSABLE");
+  return {
+    formFingerprint: normalized.formFingerprint,
+    fields: [{
+      normalizedFieldKey: field.normalizedFieldKey,
+      fieldFingerprint: field.fieldFingerprint,
+      fieldType: "FILE_UPLOAD",
+      proposal
+    } as ProtectedCandidateFieldWriteRequest]
+  };
+}
+
+const VERIFIED_FILE = {
+  kind: "FILE",
+  fileName: "apply-pilot-resume.docx",
+  mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  byteLength: 3,
+  sha256: "a".repeat(64),
+  base64: "UEsD"
+};
+
+test("a résumé upload is bound and written only as the exact verified FILE write", async () => {
+  const fake = new FakeProtectedTarget();
+  const inspectionReport = resumeUploadReport();
+  const extraction = controlledExtraction(inspectionReport);
+  fake.enqueueExtraction(extraction.value);
+  const controller = createController(fake);
+  const generation = await controller.inspect();
+  const authority = resumeAuthority(inspectionReport, VERIFIED_FILE);
+  controller.assertAcquiredFillAuthority(generation.generationId, authority);
+
+  // A different file (here, another hash) is not the bound write.
+  await assert.rejects(
+    controller.writeApprovedField(generation.generationId, {
+      ...authority.fields[0],
+      proposal: { ...VERIFIED_FILE, sha256: "b".repeat(64) }
+    } as ProtectedCandidateFieldWriteRequest),
+    controllerError("FORM_GENERATION_INVALIDATED")
+  );
+  assert.deepEqual(await controller.writeApprovedField(generation.generationId, authority.fields[0]), { status: "FILLED" });
+  assert.deepEqual(fake.writeRequests.map((entry) => entry.request), [authority.fields[0]]);
+  await controller.close();
+});
+
+test("a reference, a malformed file or a non-DOCX input is never bound as a résumé write", async () => {
+  for (const [inspectionReport, proposal] of [
+    [resumeUploadReport(), { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "clw0000000000000000000009", contentHash: "c".repeat(64) }],
+    [resumeUploadReport(), { ...VERIFIED_FILE, fileName: "resume.docx" }],
+    [resumeUploadReport(), { ...VERIFIED_FILE, byteLength: 4 }],
+    [resumeUploadReport(["PDF"]), VERIFIED_FILE]
+  ] as const) {
+    const fake = new FakeProtectedTarget();
+    fake.enqueueExtraction(controlledExtraction(inspectionReport).value);
+    const controller = createController(fake);
+    const generation = await controller.inspect();
+    assert.throws(
+      () => controller.assertAcquiredFillAuthority(generation.generationId, resumeAuthority(inspectionReport, proposal)),
+      controllerError("FORM_GENERATION_INVALIDATED"),
+      JSON.stringify(proposal)
+    );
+    assert.equal(fake.writeRequests.length, 0);
+    await controller.close();
+  }
+});

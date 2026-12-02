@@ -26,8 +26,8 @@ function proposable(classification: string, semanticFieldKey: string) {
   return { classification, semanticFieldKey, permittedDisposition: "PROPOSABLE", dispositionReason: null };
 }
 
-test("QA-1 bumps the classifier version so older inspections go stale", () => {
-  assert.equal(CLASSIFIER_VERSION, 3);
+test("QA-1 (3) and QA-2c (4) bump the classifier version so older inspections go stale", () => {
+  assert.equal(CLASSIFIER_VERSION, 4);
 });
 
 test("a plain Name label asks for the applicant's full name", () => {

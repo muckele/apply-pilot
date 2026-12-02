@@ -14,7 +14,10 @@ import {
   reconcileFillFinalization,
   STOPPED_EARLY_FILL_ERRORS
 } from "@/lib/application-runs/fill-attempt-domain";
-import { parseFillWriterProposal } from "@/lib/application-runs/fill-writer-proposal";
+import {
+  parseFillWriteRequestProposal,
+  parseFillWriterProposal
+} from "@/lib/application-runs/fill-writer-proposal";
 
 const ATTEMPT_ID = "550e8400-e29b-41d4-a716-446655440000";
 const OTHER_ATTEMPT_ID = "c56a4180-65aa-42ec-a945-5fd21dec0538";
@@ -50,7 +53,8 @@ test("Fill constants expose only the frozen lease, field, result, outcome, and e
     "SELECT_ONE",
     "RADIO_GROUP",
     "CHECKBOX_BOOLEAN",
-    "CHECKBOX_GROUP"
+    "CHECKBOX_GROUP",
+    "FILE_UPLOAD"
   ]);
   assert.deepEqual(FILL_STEP_RESULTS, [
     "FILLED",
@@ -81,7 +85,7 @@ test("Fill constants expose only the frozen lease, field, result, outcome, and e
   ]);
 });
 
-test("verified candidate projection preserves canonical order and excludes unwritable fields", () => {
+test("verified candidate projection keeps canonical order, puts attachments last and excludes unwritable fields", () => {
   const candidates = [
     {
       normalizedFieldKey: fieldKey(4),
@@ -145,13 +149,30 @@ test("verified candidate projection preserves canonical order and excludes unwri
     }
   ];
 
+  // A widget that takes the file and empties its input ends the attachment as WRITE_FAILED,
+  // which stops the Fill: attachments go last so they never cost the user the other answers.
   assert.deepEqual(projectVerifiedFillCandidates(candidates), [
     candidates[0],
     candidates[3],
     candidates[5],
     candidates[6],
-    candidates[8]
+    candidates[8],
+    candidates[4]
   ]);
+});
+
+test("only a document reference fills a file upload, and a document reference fills nothing else", () => {
+  const reference = {
+    kind: "DOCUMENT_REFERENCE" as const,
+    artifactType: "RESUME" as const,
+    documentId: "resume-1",
+    contentHash: "f".repeat(64)
+  };
+  assert.deepEqual(projectVerifiedFillCandidates([
+    { normalizedFieldKey: fieldKey(1), fieldFingerprint: "a".repeat(64), fieldType: "FILE_UPLOAD", proposal: { kind: "SCALAR", value: "resume.docx" } },
+    { normalizedFieldKey: fieldKey(2), fieldFingerprint: "b".repeat(64), fieldType: "TEXT", proposal: reference },
+    { normalizedFieldKey: fieldKey(3), fieldFingerprint: "c".repeat(64), fieldType: "FILE_UPLOAD", proposal: null }
+  ]), []);
 });
 
 test("fill writer proposals are frozen to the exact shape each writable type accepts", () => {
@@ -173,6 +194,14 @@ test("fill writer proposals are frozen to the exact shape each writable type acc
     kind: "BOOLEAN",
     value: true
   });
+  const document = {
+    kind: "DOCUMENT_REFERENCE",
+    artifactType: "COVER_LETTER",
+    documentId: "clw0000000000000000000009",
+    contentHash: "c".repeat(64)
+  };
+  assert.deepEqual(parseFillWriterProposal(document, "FILE_UPLOAD"), document);
+  assert.equal(Object.isFrozen(parseFillWriterProposal(document, "FILE_UPLOAD")), true);
   const frozen = parseFillWriterProposal({ kind: "OPTIONS", optionKeys: [key] }, "RADIO_GROUP");
   assert.equal(Object.isFrozen(frozen), true);
 
@@ -184,10 +213,41 @@ test("fill writer proposals are frozen to the exact shape each writable type acc
     [{ kind: "OPTIONS", optionKeys: [key] }, "CHECKBOX_BOOLEAN"],
     [{ kind: "OPTIONS", optionKeys: [key] }, "TEXT"],
     [{ kind: "SCALAR", value: "Ada", extra: true }, "TEXT"],
-    [{ kind: "OPTIONS", optionKeys: [key] }, "FILE_UPLOAD"]
+    [{ kind: "OPTIONS", optionKeys: [key] }, "FILE_UPLOAD"],
+    [{ kind: "SCALAR", value: "resume.docx" }, "FILE_UPLOAD"],
+    [{ ...document, extra: true }, "FILE_UPLOAD"],
+    [document, "TEXT"],
+    [{ kind: "FILE", fileName: "apply-pilot-resume.docx" }, "FILE_UPLOAD"]
   ] as const) {
     assertDomainRejects(() => parseFillWriterProposal(proposal, fieldType));
   }
+});
+
+test("the companion's write request for a file upload is the verified FILE proposal, shape-checked", () => {
+  const file = {
+    kind: "FILE",
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: 3,
+    sha256: "a".repeat(64),
+    base64: "UEsD"
+  };
+  assert.deepEqual(parseFillWriteRequestProposal(file, "FILE_UPLOAD"), file);
+  assert.equal(Object.isFrozen(parseFillWriteRequestProposal(file, "FILE_UPLOAD")), true);
+  assert.deepEqual(parseFillWriteRequestProposal({ kind: "SCALAR", value: "Ada" }, "TEXT"), { kind: "SCALAR", value: "Ada" });
+  for (const proposal of [
+    { ...file, fileName: "resume.docx" },
+    { ...file, mediaType: "application/pdf" },
+    { ...file, byteLength: 4 },
+    { ...file, byteLength: 0, base64: "" },
+    { ...file, sha256: "A".repeat(64) },
+    { ...file, base64: "UE*D" },
+    { ...file, extra: 1 },
+    { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "clw0000000000000000000009", contentHash: "c".repeat(64) }
+  ]) {
+    assertDomainRejects(() => parseFillWriteRequestProposal(proposal, "FILE_UPLOAD"));
+  }
+  assertDomainRejects(() => parseFillWriteRequestProposal(file, "TEXT"));
 });
 
 test("safe step mapping produces only closed ApplicationRunStep persistence fields", () => {

@@ -31,6 +31,8 @@
       typeof body2?.error === "string" ? body2.error : `Apply Pilot answered ${response.status}.`
     );
   }
+  var UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  var SHA256 = /^[a-f0-9]{64}$/;
   function createExtensionApiClient(input) {
     if (!isAllowedAppOrigin(input.appOrigin)) throw new Error("Unsupported Apply Pilot origin.");
     const origin = input.appOrigin;
@@ -98,7 +100,15 @@
         `/api/browser-extension/runs/${encodeURIComponent(runId)}/writer-bindings`,
         body2
       ),
-      acquireFill: (runId, expectedStateVersion) => request("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion }),
+      // This build fetches and attaches the approved documents (QA-2c).
+      acquireFill: (runId, expectedStateVersion) => request("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion, attachDocuments: true }),
+      // The approved résumé or cover letter for one acquired file field, during the live attempt.
+      async fillDocument(runId, fillAttemptId, normalizedFieldKey) {
+        if (!UUID.test(fillAttemptId) || !SHA256.test(normalizedFieldKey)) {
+          throw new ExtensionApiError(400, null, "Invalid document request.");
+        }
+        return request("GET", `${run(runId)}/fill-attempt/documents/${normalizedFieldKey}?attempt=${fillAttemptId}`);
+      },
       finalizeFill: (runId, body2) => request("PATCH", `${run(runId)}/fill-attempt`, body2),
       fillStatus: (runId) => request("GET", `${run(runId)}/fill-attempt`),
       // A Fill left running by a closed tab: once its lease has run out, the server marks its
@@ -125,7 +135,9 @@
     "SELECT_ONE",
     "RADIO_GROUP",
     "CHECKBOX_BOOLEAN",
-    "CHECKBOX_GROUP"
+    "CHECKBOX_GROUP",
+    // QA-2c: the approved résumé or cover letter, delivered during the live attempt only.
+    "FILE_UPLOAD"
   ];
   var FILL_STEP_RESULTS = [
     "FILLED",
@@ -158,6 +170,111 @@
   var fillErrorCodes = new Set(FILL_ERROR_CODES);
   var stoppedEarlyFillErrors = new Set(STOPPED_EARLY_FILL_ERRORS);
 
+  // lib/application-runs/fill-document-delivery.ts
+  var FILL_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
+  var FILL_DOCUMENT_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+  var FILL_DOCUMENT_FILE_NAMES = Object.freeze({
+    RESUME: "apply-pilot-resume.docx",
+    COVER_LETTER: "apply-pilot-cover-letter.docx"
+  });
+  var FillDocumentDeliveryError = class extends Error {
+    constructor(reason) {
+      super(`The approved document could not be verified: ${reason}`);
+      this.reason = reason;
+      this.name = "FillDocumentDeliveryError";
+    }
+    reason;
+    code = "FILL_TARGET_TRUST_LOST";
+  };
+  var SHA2562 = /^[a-f0-9]{64}$/;
+  var DOCUMENT_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+  var BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+  var MAX_BASE64_LENGTH = 4 * Math.ceil(FILL_DOCUMENT_MAX_BYTES / 3);
+  var DELIVERY_KEYS = [
+    "artifactType",
+    "base64",
+    "byteLength",
+    "contentHash",
+    "documentId",
+    "fileName",
+    "mediaType",
+    "sha256"
+  ];
+  function refuse(reason) {
+    throw new FillDocumentDeliveryError(reason);
+  }
+  function isRecord(value) {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+  function exactKeys(value, keys) {
+    const actual = Object.keys(value).sort();
+    return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
+  }
+  function isArtifactType(value) {
+    return value === "RESUME" || value === "COVER_LETTER";
+  }
+  function isByteLength(value) {
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= FILL_DOCUMENT_MAX_BYTES;
+  }
+  function fillDocumentFileName(artifactType) {
+    return FILL_DOCUMENT_FILE_NAMES[artifactType];
+  }
+  function expectedBase64Length(byteLength) {
+    return 4 * Math.ceil(byteLength / 3);
+  }
+  function parseFillDocumentDelivery(value) {
+    if (!isRecord(value) || !exactKeys(value, DELIVERY_KEYS)) refuse("shape");
+    const { artifactType, documentId, contentHash, fileName, mediaType, byteLength, sha256, base64 } = value;
+    if (!isArtifactType(artifactType)) refuse("artifact type");
+    if (typeof documentId !== "string" || !DOCUMENT_ID.test(documentId)) refuse("document id");
+    if (typeof contentHash !== "string" || !SHA2562.test(contentHash)) refuse("content hash");
+    if (fileName !== fillDocumentFileName(artifactType)) refuse("file name");
+    if (mediaType !== FILL_DOCUMENT_MEDIA_TYPE) refuse("media type");
+    if (!isByteLength(byteLength)) refuse("size");
+    if (typeof sha256 !== "string" || !SHA2562.test(sha256)) refuse("file hash");
+    if (typeof base64 !== "string" || base64.length > MAX_BASE64_LENGTH || base64.length !== expectedBase64Length(byteLength) || !BASE64.test(base64)) refuse("encoding");
+    return Object.freeze({
+      artifactType,
+      documentId,
+      contentHash,
+      fileName,
+      mediaType: FILL_DOCUMENT_MEDIA_TYPE,
+      byteLength,
+      sha256,
+      base64
+    });
+  }
+  function decodeFillDocumentBase64(base64, byteLength) {
+    if (base64.length !== expectedBase64Length(byteLength) || !BASE64.test(base64)) refuse("encoding");
+    let binary;
+    try {
+      binary = atob(base64);
+    } catch {
+      refuse("encoding");
+    }
+    if (binary.length !== byteLength) refuse("size");
+    const bytes = new Uint8Array(binary.length);
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  }
+  async function verifyFillDocumentDelivery(value, reference, sha256Hex) {
+    const delivery = parseFillDocumentDelivery(value);
+    if (delivery.artifactType !== reference.artifactType || delivery.documentId !== reference.documentId || delivery.contentHash !== reference.contentHash) refuse("reference");
+    const bytes = decodeFillDocumentBase64(delivery.base64, delivery.byteLength);
+    if (bytes.length < 4 || bytes[0] !== 80 || bytes[1] !== 75 || bytes[2] !== 3 || bytes[3] !== 4) {
+      refuse("format");
+    }
+    if (await sha256Hex(bytes) !== delivery.sha256) refuse("file hash");
+    return Object.freeze({
+      kind: "FILE",
+      fileName: delivery.fileName,
+      mediaType: delivery.mediaType,
+      byteLength: delivery.byteLength,
+      sha256: delivery.sha256,
+      base64: delivery.base64
+    });
+  }
+
   // lib/browser-extension/fill-plan.ts
   var EXTENSION_WRITABLE_FIELD_TYPES = FILL_ELIGIBLE_FIELD_TYPES;
   var FillPlanError = class extends Error {
@@ -167,11 +284,12 @@
       this.name = "FillPlanError";
     }
   };
-  var SHA256 = /^[a-f0-9]{64}$/;
-  var UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+  var SHA2563 = /^[a-f0-9]{64}$/;
+  var SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
+  var UUID2 = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   var MAX_SCALAR_CODE_POINTS = 2048;
   var MAX_SCALAR_UTF8_BYTES = 8 * 1024;
-  function isRecord(value) {
+  function isRecord2(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
   function isVersion(value) {
@@ -181,38 +299,47 @@
     return typeof value === "string" && EXTENSION_WRITABLE_FIELD_TYPES.includes(value);
   }
   var MAX_CHECKBOX_OPTIONS = 20;
-  function exactKeys(value, keys) {
+  function exactKeys2(value, keys) {
     const actual = Object.keys(value).sort();
     const expected = [...keys].sort();
     return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
   }
   function parseFillProposal(value, fieldType, binding) {
-    if (!isRecord(value)) throw new FillPlanError("proposal");
+    if (!isRecord2(value)) throw new FillPlanError("proposal");
+    if (fieldType === "FILE_UPLOAD") {
+      if (value.kind !== "DOCUMENT_REFERENCE" || !exactKeys2(value, ["kind", "artifactType", "documentId", "contentHash"]) || value.artifactType !== "RESUME" && value.artifactType !== "COVER_LETTER" || typeof value.documentId !== "string" || !SAFE_IDENTIFIER.test(value.documentId) || typeof value.contentHash !== "string" || !SHA2563.test(value.contentHash)) throw new FillPlanError("document");
+      return Object.freeze({
+        kind: "DOCUMENT_REFERENCE",
+        artifactType: value.artifactType,
+        documentId: value.documentId,
+        contentHash: value.contentHash
+      });
+    }
     if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
       const raw = value.optionKeys;
-      if (value.kind !== "OPTIONS" || !exactKeys(value, ["kind", "optionKeys"]) || !Array.isArray(raw) || !raw.every((key) => typeof key === "string" && SHA256.test(key))) throw new FillPlanError("option");
+      if (value.kind !== "OPTIONS" || !exactKeys2(value, ["kind", "optionKeys"]) || !Array.isArray(raw) || !raw.every((key) => typeof key === "string" && SHA2563.test(key))) throw new FillPlanError("option");
       const optionKeys = [...new Set(raw)].sort();
       if (optionKeys.length < 1 || optionKeys.length > (fieldType === "CHECKBOX_GROUP" ? MAX_CHECKBOX_OPTIONS : 1) || !optionKeys.every((key) => binding.choices.some((choice) => choice.choiceKey === key))) throw new FillPlanError("option");
       return Object.freeze({ kind: "OPTIONS", optionKeys: Object.freeze(optionKeys) });
     }
     if (fieldType === "CHECKBOX_BOOLEAN") {
-      if (value.kind !== "BOOLEAN" || !exactKeys(value, ["kind", "value"]) || value.value !== true) {
+      if (value.kind !== "BOOLEAN" || !exactKeys2(value, ["kind", "value"]) || value.value !== true) {
         throw new FillPlanError("boolean");
       }
       return Object.freeze({ kind: "BOOLEAN", value: true });
     }
-    if (value.kind !== "SCALAR" || !exactKeys(value, ["kind", "value"]) || typeof value.value !== "string" || value.value.trim().length === 0 || [...value.value].length > MAX_SCALAR_CODE_POINTS || new TextEncoder().encode(value.value).length > MAX_SCALAR_UTF8_BYTES) throw new FillPlanError("scalar");
+    if (value.kind !== "SCALAR" || !exactKeys2(value, ["kind", "value"]) || typeof value.value !== "string" || value.value.trim().length === 0 || [...value.value].length > MAX_SCALAR_CODE_POINTS || new TextEncoder().encode(value.value).length > MAX_SCALAR_UTF8_BYTES) throw new FillPlanError("scalar");
     return Object.freeze({ kind: "SCALAR", value: value.value });
   }
   function planFillWrites(value, bindingSet) {
-    if (!isRecord(value) || typeof value.attemptId !== "string" || !UUID.test(value.attemptId) || !isVersion(value.runStateVersion) || !isVersion(value.formInspectionVersion) || !isVersion(value.answerPacketVersion) || typeof value.formFingerprint !== "string" || !Array.isArray(value.eligibleFields) || value.eligibleFields.length === 0) throw new FillPlanError("acquisition");
+    if (!isRecord2(value) || typeof value.attemptId !== "string" || !UUID2.test(value.attemptId) || !isVersion(value.runStateVersion) || !isVersion(value.formInspectionVersion) || !isVersion(value.answerPacketVersion) || typeof value.formFingerprint !== "string" || !Array.isArray(value.eligibleFields) || value.eligibleFields.length === 0) throw new FillPlanError("acquisition");
     if (value.formFingerprint !== bindingSet.formFingerprint) throw new FillPlanError("form fingerprint");
     const byKey = new Map(bindingSet.bindings.map((binding) => [binding.normalizedFieldKey, binding]));
     const seen = /* @__PURE__ */ new Set();
     const fields = [];
     const writes = [];
     for (const raw of value.eligibleFields) {
-      if (!isRecord(raw) || typeof raw.normalizedFieldKey !== "string" || !SHA256.test(raw.normalizedFieldKey)) {
+      if (!isRecord2(raw) || typeof raw.normalizedFieldKey !== "string" || !SHA2563.test(raw.normalizedFieldKey)) {
         throw new FillPlanError("field");
       }
       const key = raw.normalizedFieldKey;
@@ -246,8 +373,45 @@
       writes: Object.freeze(writes)
     });
   }
+  async function webCryptoSha256Hex(bytes) {
+    const copy = new Uint8Array(bytes.byteLength);
+    copy.set(bytes);
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", copy.buffer));
+    let hex = "";
+    for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
+    return hex;
+  }
+  async function resolveDocumentWrites(writes, fetchDocument, leaveForUser = () => false) {
+    const resolved = [];
+    const leftForUser = /* @__PURE__ */ new Set();
+    for (const write of writes) {
+      const { proposal } = write;
+      if (write.fieldType !== "FILE_UPLOAD") {
+        if (proposal.kind === "DOCUMENT_REFERENCE") throw new FillPlanError("document");
+        resolved.push(Object.freeze({ ...write, proposal }));
+        continue;
+      }
+      if (proposal.kind !== "DOCUMENT_REFERENCE") throw new FillPlanError("document");
+      let delivery;
+      try {
+        delivery = await fetchDocument(write.normalizedFieldKey);
+      } catch (error) {
+        if (!leaveForUser(error)) throw error;
+        leftForUser.add(write.normalizedFieldKey);
+        continue;
+      }
+      const file = await verifyFillDocumentDelivery(delivery, proposal, webCryptoSha256Hex);
+      resolved.push(Object.freeze({
+        normalizedFieldKey: write.normalizedFieldKey,
+        fieldFingerprint: write.fieldFingerprint,
+        fieldType: write.fieldType,
+        proposal: file
+      }));
+    }
+    return Object.freeze({ writes: resolved, leftForUser });
+  }
   function mapWorldWriteResult(value) {
-    if (isRecord(value)) {
+    if (isRecord2(value)) {
       if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
       if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
       if (value.status === "MANUAL" && value.reason === "UNWRITABLE") return { result: "MANUAL", errorCode: null };
@@ -277,7 +441,19 @@
   function stoppedBeforeWriting(acquisition, errorCode2) {
     return body(acquisition, untouched(acquisition), errorCode2);
   }
-  function finalizeBodyFromResults(acquisition, results) {
+  function finalizeBodyFromResults(acquisition, tabResults, leftForUser = /* @__PURE__ */ new Set()) {
+    const results = [];
+    let next = 0;
+    for (const field of acquisition.eligibleFields) {
+      if (leftForUser.has(field.stepKey.slice(field.stepKey.lastIndexOf(":") + 1))) {
+        results.push({ status: "MANUAL", reason: "UNWRITABLE" });
+      } else if (next < tabResults.length) {
+        results.push(tabResults[next]);
+        next += 1;
+      } else {
+        break;
+      }
+    }
     const steps = untouched(acquisition);
     for (let index = 0; index < steps.length; index += 1) {
       if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
@@ -383,6 +559,16 @@
   function questionsLeftForYou(packet, results) {
     return packet.answers.filter((answer) => results[answer.normalizedFieldKey] !== "FILLED" && results[answer.normalizedFieldKey] !== "PRESERVED_EXISTING").map((answer) => answer.question).filter((question) => typeof question === "string" && question.length > 0);
   }
+  function documentStopCode(error) {
+    const code = error instanceof ExtensionApiError ? error.code : null;
+    if (code === "FILL_STALE" || code === "FILL_POLICY_DENIED") return code;
+    return "FILL_TARGET_TRUST_LOST";
+  }
+  function leaveDocumentForUser(error) {
+    if (!(error instanceof ExtensionApiError)) return error instanceof TypeError;
+    return error.code !== "FILL_STALE" && error.code !== "FILL_POLICY_DENIED";
+  }
+  var FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
   async function runExtensionFill(input) {
     const { api: api2, tab, run } = input;
     let packet = null;
@@ -423,8 +609,34 @@
       let finalize;
       try {
         const plan = planFillWrites(acquired, bindings);
-        const written = await tab.write(plan.writes);
-        finalize = written.verified ? finalizeBodyFromResults(plan.acquisition, written.results) : stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+        const resolved = await resolveDocumentWrites(
+          plan.writes,
+          (normalizedFieldKey) => api2.fillDocument(run.id, plan.acquisition.attemptId, normalizedFieldKey),
+          leaveDocumentForUser
+        ).then(
+          (result) => ({ writes: result.writes, leftForUser: result.leftForUser, stop: null }),
+          (error) => ({ writes: null, leftForUser: null, stop: documentStopCode(error) })
+        );
+        if (resolved.writes === null) {
+          finalize = stoppedBeforeWriting(plan.acquisition, resolved.stop);
+        } else {
+          const sendsFile = resolved.writes.some((write) => write.fieldType === "FILE_UPLOAD");
+          let written;
+          try {
+            written = await tab.write(resolved.writes);
+          } catch (error) {
+            if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+            throw error;
+          }
+          const reply = written;
+          if (reply?.verified === true && Array.isArray(reply.results)) {
+            finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
+          } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
+            return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+          } else {
+            finalize = stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+          }
+        }
       } catch (error) {
         const raw = acquired;
         if (typeof raw.attemptId !== "string" || typeof raw.runStateVersion !== "number" || !Array.isArray(raw.eligibleFields)) throw error;
@@ -448,10 +660,10 @@
   var FILL_CHANNEL = "apply-pilot-fill/v1";
   var PANEL_CHANNEL = "apply-pilot-panel/v1";
   var NOTE_CHANNEL = "apply-pilot-note/v1";
-  function isRecord2(value) {
+  function isRecord3(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
-  function exactKeys2(value, keys) {
+  function exactKeys3(value, keys) {
     const actual = Object.keys(value).sort();
     const expected = [...keys].sort();
     return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
@@ -461,21 +673,21 @@
     return sender.id === runtimeId && typeof sender.url === "string" && sender.url.startsWith(`${origin}/`) && (sender.origin === void 0 || sender.origin === origin);
   }
   function parsePanelRequest(value) {
-    if (!isRecord2(value) || value.channel !== PANEL_CHANNEL || typeof value.request !== "string") return null;
+    if (!isRecord3(value) || value.channel !== PANEL_CHANNEL || typeof value.request !== "string") return null;
     const tabId = value.tabId;
     const validTab = typeof tabId === "number" && Number.isSafeInteger(tabId) && tabId >= 0;
     switch (value.request) {
       case "CONNECT":
       case "STATUS":
       case "SIGN_OUT":
-        return exactKeys2(value, ["channel", "request"]) ? value : null;
+        return exactKeys3(value, ["channel", "request"]) ? value : null;
       case "SET_APP_ORIGIN":
-        return exactKeys2(value, ["channel", "request", "appOrigin"]) && typeof value.appOrigin === "string" ? value : null;
+        return exactKeys3(value, ["channel", "request", "appOrigin"]) && typeof value.appOrigin === "string" ? value : null;
       case "CAPTURE_JOB":
-        return exactKeys2(value, ["channel", "request", "job"]) && isRecord2(value.job) ? value : null;
+        return exactKeys3(value, ["channel", "request", "job"]) && isRecord3(value.job) ? value : null;
       case "TAB_STATE":
       case "COMPLETE":
-        return exactKeys2(value, ["channel", "request", "tabId"]) && validTab ? value : null;
+        return exactKeys3(value, ["channel", "request", "tabId"]) && validTab ? value : null;
       default:
         return null;
     }
@@ -544,10 +756,11 @@
   }
   function readyToFill(answer) {
     const kind = answer.proposal?.kind;
-    if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
+    if (!hasProposal(answer)) return false;
     if (answer.status === "APPROVED") return true;
     if (answer.status !== "PENDING") return false;
     const classification = String(answer.classification);
+    if (kind === "DOCUMENT_REFERENCE") return classification === "DOCUMENT" && answer.fieldType === "FILE_UPLOAD";
     return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) || WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" && (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA");
   }
   function rowsFor(packet, results) {
@@ -583,7 +796,9 @@
     SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
     APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
     RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
-    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page."
+    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page.",
+    // QA-2c: a write the page couldn't confirm after the résumé was sent to it.
+    FILL_WRITE_UNCONFIRMED: "Apply Pilot couldn't confirm what it filled. Check every answer and the attached résumé before you press Submit. Nothing was submitted."
   };
   function buildPanelModel(state) {
     if (!state) {
