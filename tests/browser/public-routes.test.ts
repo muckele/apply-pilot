@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 
-import { chromium, type Browser } from "playwright";
+import { chromium, type Browser, type Page } from "playwright";
 
 import { startNextTestServer, type NextTestServer } from "./next-test-server";
 
@@ -44,6 +44,39 @@ function contrastRatio(first: Rgba, second: Rgba) {
 function assertContrast(first: Rgba, second: Rgba, minimum: number, label: string) {
   const ratio = contrastRatio(first, second);
   assert.ok(ratio >= minimum, `${label} contrast ${ratio.toFixed(2)}:1 was below ${minimum}:1`);
+}
+
+async function assertNoHorizontalOverflow(page: Page, label: string) {
+  const dimensions = await page.evaluate(() => ({
+    clientWidth: document.documentElement.clientWidth,
+    scrollWidth: document.documentElement.scrollWidth
+  }));
+  assert.ok(dimensions.scrollWidth <= dimensions.clientWidth, `${label} overflowed: ${JSON.stringify(dimensions)}`);
+}
+
+// The one-question sign-up (QA-0) renders once it can read this browser's saved step, so its
+// question appears after hydration rather than at domcontentloaded.
+async function signUpQuestion(page: Page, name: string) {
+  const heading = page.getByRole("heading", { level: 1, name });
+  await heading.waitFor();
+  return heading;
+}
+
+// Signed out, the reachable sign-up screens are chapter 1 and screen 4 (Google sign-in); the
+// later chapters need an account. Walks them, calling `atScreen` on each.
+async function walkSignedOutSignUp(page: Page, atScreen: (screen: string) => Promise<void>) {
+  await signUpQuestion(page, "What's your work status right now?");
+  await atScreen("screen 1");
+  await page.getByRole("button", { name: "Student / first job" }).click();
+  await signUpQuestion(page, "Where are you in your job search?");
+  await atScreen("screen 2");
+  await page.getByRole("button", { name: "Actively looking" }).click();
+  await signUpQuestion(page, "What are you looking for in your next move?");
+  await page.getByRole("button", { name: "First full-time job" }).click();
+  await atScreen("screen 3");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await signUpQuestion(page, "Save your answers and see your matches.");
+  await atScreen("screen 4");
 }
 
 before(async () => {
@@ -96,11 +129,24 @@ test("the landing route renders its content and working conversion links", async
 test("signup and login render their distinct Google OAuth presentations", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 
+  // Sign-up is one question per screen (Quick Apply spec §3). Google sign-in is screen 4, after
+  // three one-tap questions, beside a terms box the person ticks themselves.
   await page.goto(`${origin}/signup`, { waitUntil: "domcontentloaded" });
   assert.equal(new URL(page.url()).pathname, "/signup");
-  assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Your next opportunity starts here.");
+  await signUpQuestion(page, "What's your work status right now?");
   assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
-  assert.equal(await page.getByRole("button", { name: "Continue with Google" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Continue with Google" }).count(), 0, "Google is not the first screen");
+  assert.equal(await page.getByRole("link", { name: "Sign in", exact: true }).last().getAttribute("href"), "/login");
+  await walkSignedOutSignUp(page, async () => {});
+  const signUpGoogle = page.getByRole("button", { name: "Continue with Google" });
+  assert.equal(await signUpGoogle.count(), 1);
+  assert.equal(await page.locator(".signup-card .public-google-button").count(), 1, "the sign-up's Google step is in its one-question card");
+  assert.equal(await signUpGoogle.isDisabled(), true, "Google stays off until the terms box is ticked");
+  const terms = page.getByRole("checkbox", { name: "I agree to Apply Pilot's terms of use." });
+  assert.equal(await terms.isChecked(), false, "the person ticks the terms box themselves");
+  assert.equal(await page.getByRole("checkbox").count(), 1, "no newsletter box");
+  await terms.check();
+  assert.equal(await signUpGoogle.isEnabled(), true);
   assert.equal(await page.getByRole("link", { name: "Sign in", exact: true }).last().getAttribute("href"), "/login");
 
   await page.getByRole("link", { name: "Sign in", exact: true }).last().click();
@@ -108,6 +154,9 @@ test("signup and login render their distinct Google OAuth presentations", async 
   assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), "Welcome back.");
   assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Continue with Google" }).count(), 1);
+  assert.equal(await page.locator(".public-auth-card .public-google-button").count(), 1, "login keeps its own sign-in card");
+  assert.equal(await page.getByRole("button", { name: "Continue with Google" }).isEnabled(), true);
+  assert.equal(await page.getByRole("checkbox").count(), 0, "login asks for no terms box");
   assert.equal(await page.getByRole("link", { name: "Sign up", exact: true }).last().getAttribute("href"), "/signup");
 
   await page.close();
@@ -187,6 +236,7 @@ test("required viewports remain width-clean and preserve accessible public contr
     for (const [width, height] of viewports) {
       await page.setViewportSize({ width, height });
       await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+      if (path === "/signup") await page.getByRole("heading", { level: 1 }).waitFor();
       const dimensions = await page.evaluate(() => ({
         clientWidth: document.documentElement.clientWidth,
         scrollWidth: document.documentElement.scrollWidth
@@ -197,6 +247,21 @@ test("required viewports remain width-clean and preserve accessible public contr
       );
       assert.equal(await page.locator("[data-app-shell]").count(), 0, path);
       assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1, `${path} at ${width}x${height}`);
+
+      if (path === "/signup") {
+        // Every screen a signed-out person can reach, each width-clean with named controls.
+        await walkSignedOutSignUp(page, async (screen) => {
+          await assertNoHorizontalOverflow(page, `/signup ${screen} at ${width}x${height}`);
+          assert.equal(await page.getByRole("heading", { level: 1 }).count(), 1, `/signup ${screen} at ${width}x${height}`);
+          const progress = page.getByRole("list", { name: "Sign-up progress" });
+          assert.equal(await progress.isVisible(), true, `/signup ${screen} progress at ${width}x${height}`);
+        });
+        const google = page.getByRole("button", { name: "Continue with Google" });
+        assert.equal(await google.isVisible(), true, `/signup Google control at ${width}x${height}`);
+        assert.equal(await page.getByRole("checkbox", { name: "I agree to Apply Pilot's terms of use." }).isVisible(), true);
+        assert.equal(await page.getByRole("button", { name: "Back" }).isVisible(), true);
+        await page.evaluate(() => localStorage.clear());
+      }
 
       if (path === "/") {
         const previewRect = await page.locator(".product-preview").boundingBox();
@@ -291,6 +356,7 @@ test("public routes remain outside AppShell while protected boundaries remain in
 
   for (const path of ["/", "/signup", "/login"]) {
     await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+    if (path === "/signup") await page.getByRole("heading", { level: 1 }).waitFor();
     assert.equal(await page.locator("[data-app-shell]").count(), 0, path);
     const overflow = await page.evaluate(() => ({
       clientWidth: document.documentElement.clientWidth,
