@@ -42,10 +42,15 @@ import { prisma } from "@/lib/prisma";
 
 const serviceUserIdSchema = z.string().trim().min(1).max(128);
 const serviceRunIdSchema = z.string().cuid();
+// Who asked for the Fill. The route takes it from the caller's credential (run-actor.ts): only the
+// extension's APPLICATION_RUN_FILL token is EXTENSION. Omitted means SESSION, the strict path.
+const FILL_ACTOR_KINDS = ["SESSION", "EXTENSION"] as const;
+type FillActorKind = (typeof FILL_ACTOR_KINDS)[number];
 const acquireInputSchema = z.object({
   userId: serviceUserIdSchema,
   runId: serviceRunIdSchema,
-  expectedStateVersion: z.number().int().safe().nonnegative()
+  expectedStateVersion: z.number().int().safe().nonnegative(),
+  actorKind: z.enum(FILL_ACTOR_KINDS).default("SESSION")
 }).strict();
 const statusInputSchema = z.object({ userId: serviceUserIdSchema, runId: serviceRunIdSchema }).strict();
 const attemptIdSchema = z.string().uuid();
@@ -153,6 +158,8 @@ type FillRun = LockedAnswerPacketRun & {
   fillAttemptId: string | null;
   fillLeaseExpiresAt: Date | null;
   errorCategory: string | null;
+  reviewReasons: string[];
+  reviewAcknowledgedAt: Date | null;
 };
 
 type StoredFillStep = {
@@ -209,13 +216,20 @@ function sanitizeFillFailure(error: unknown): never {
   throw fillInternal();
 }
 
-function policyAllowsFill(policy: FillPolicy | null, env: AutomationEnv, run: FillRun): boolean {
+// QA-5: for an extension run, installing the extension and pressing Apply is the permission, so
+// the account-wide Assisted Fill switch (mode) is not asked. Every other policy and host guard is.
+function policyAllowsFill(
+  policy: FillPolicy | null,
+  env: AutomationEnv,
+  run: FillRun,
+  actorKind: FillActorKind = "SESSION"
+): boolean {
   if (
     !isApplicationAutomationEnabled(env) ||
     policy === null ||
     policy.userId !== run.userId ||
     !policy.enabled ||
-    policy.mode !== "FILL_AND_REVIEW" ||
+    (actorKind === "SESSION" && policy.mode !== "FILL_AND_REVIEW") ||
     policy.sensitiveAnswerPolicy !== "EXCLUDE" ||
     policy.finalReviewRequired !== true
   ) {
@@ -325,6 +339,26 @@ function assertAcquisitionRunFence(run: FillRun, expectedStateVersion: number): 
   }
 }
 
+// QA-5 fence for an extension run. One Fill at a time (a live FILLING attempt still refuses), but
+// not once per run: pressing Apply again after a Fill starts a new attempt, and the writer fills
+// only what is still empty. A packet straight from the extension's read (REVIEW_REQUIRED) may be
+// filled, but never past planner review of the tailored documents that the user hasn't seen.
+const EXTENSION_ACQUIRABLE_STATES = new Set<ApplicationRunState>(["READY", "REVIEW_REQUIRED", "READY_FOR_USER_SUBMISSION"]);
+
+function assertExtensionAcquisitionRunFence(run: FillRun, expectedStateVersion: number): void {
+  if (run.state === "FILLING") throw alreadyInProgress();
+  if (!EXTENSION_ACQUIRABLE_STATES.has(run.state)) throw fillInternal();
+  if (run.fillLeaseExpiresAt !== null) throw fillInternal();
+  if (run.state === "READY" && run.fillAttemptId !== null) throw fillInternal();
+  if (run.state === "READY_FOR_USER_SUBMISSION" && run.fillAttemptId === null) throw fillInternal();
+  if (!Array.isArray(run.reviewReasons)) throw fillInternal();
+  if (run.stateVersion !== expectedStateVersion) throw fillStale();
+  if (run.reviewReasons.length > 0 && run.reviewAcknowledgedAt === null) throw reviewRequired();
+  if (run.currentFormInspectionVersion <= 0 || run.currentAnswerPacketVersion <= 0) {
+    throw reviewRequired();
+  }
+}
+
 function classifyVerifiedPacketFailure(error: unknown): never {
   if (error instanceof PublicApiError) {
     const code = error.details?.code;
@@ -336,9 +370,14 @@ function classifyVerifiedPacketFailure(error: unknown): never {
   throw fillInternal();
 }
 
+// Questions only the applicant can answer. The classifier never makes them proposable; this is a
+// second, local refusal for the one path that fills without a per-answer review.
+const NEVER_UNREVIEWED_CLASSIFICATIONS = new Set<string>(["LEGAL_ATTESTATION", "CRIMINAL_HISTORY", "CITIZENSHIP_IMMIGRATION"]);
+
 function eligibleCandidates(
   run: FillRun,
-  verified: VerifiedCurrentAnswerPacket
+  verified: VerifiedCurrentAnswerPacket,
+  actorKind: FillActorKind
 ): ReturnType<typeof projectVerifiedFillCandidates> {
   if (
     verified.inspection.runId !== run.id ||
@@ -353,7 +392,11 @@ function eligibleCandidates(
   ) {
     throw fillStale();
   }
-  if (verified.packetRecord.reviewedAt === null || !verified.summary.readyForRunResolution) {
+  // A session Fill needs the whole packet reviewed. An extension Fill decides answer by answer below.
+  if (
+    actorKind === "SESSION" &&
+    (verified.packetRecord.reviewedAt === null || !verified.summary.readyForRunResolution)
+  ) {
     throw reviewRequired();
   }
 
@@ -364,16 +407,34 @@ function eligibleCandidates(
     const row = rowsByKey.get(answer.normalizedFieldKey);
     const field = verified.fieldsByKey.get(answer.normalizedFieldKey);
     if (!row || !field) throw fillInternal();
+    const leftForUser: VerifiedFillCandidate = {
+      normalizedFieldKey: answer.normalizedFieldKey,
+      fieldFingerprint: answer.fieldFingerprint,
+      fieldType: answer.fieldType,
+      proposal: null
+    };
     if (answer.disposition !== "PROPOSABLE" || answer.proposal === null || row.status === "REJECTED") {
-      return {
-        normalizedFieldKey: answer.normalizedFieldKey,
-        fieldFingerprint: answer.fieldFingerprint,
-        fieldType: answer.fieldType,
-        proposal: null
-      };
+      return leftForUser;
     }
-    if (row.status !== "APPROVED" || !row.reviewedByUser || row.reviewedAt === null) {
-      throw reviewRequired();
+    const userApproved = row.status === "APPROVED" && row.reviewedByUser && row.reviewedAt !== null;
+    if (!userApproved) {
+      if (actorKind === "SESSION") throw reviewRequired();
+      // QA-5: an extension run fills the user's own saved answers (their confirmed application
+      // details and sign-up answers, all from the Answer Vault) without asking for their OK again.
+      // A proposal from any other source waits for the user's own OK and is left for them here.
+      // The row stays PENDING: nothing records a review the user didn't give.
+      if (
+        row.status !== "PENDING" ||
+        row.reviewedByUser ||
+        row.reviewedAt !== null ||
+        row.finalValueHash !== null ||
+        row.reviewHashVersion !== null ||
+        row.sourceType !== answer.sourceType
+      ) {
+        throw fillInternal();
+      }
+      if (answer.sourceType !== "ANSWER_VAULT") return leftForUser;
+      if (NEVER_UNREVIEWED_CLASSIFICATIONS.has(String(answer.classification))) throw fillInternal();
     }
     if (
       row.runId !== run.id ||
@@ -393,8 +454,7 @@ function eligibleCandidates(
       field.fieldFingerprint !== answer.fieldFingerprint ||
       field.fieldType !== answer.fieldType ||
       field.semanticFieldKey !== answer.semanticFieldKey ||
-      row.reviewHashVersion !== "CANONICAL_PROPOSAL_V1" ||
-      row.finalValueHash === null
+      (userApproved && (row.reviewHashVersion !== "CANONICAL_PROPOSAL_V1" || row.finalValueHash === null))
     ) {
       throw fillInternal();
     }
@@ -419,9 +479,14 @@ function eligibleCandidates(
     } catch {
       throw fillInternal();
     }
+    // The value filled is the one in the hash-verified packet, and the stored row must agree with
+    // it: the user's approved hash for a reviewed answer, or the row's own proposal for a saved one.
+    const proposalHash = computeApplicationAnswerProposalHash(proposal);
+    const rowHash = computeApplicationAnswerProposalHash(row.proposal);
     if (
-      computeApplicationAnswerProposalHash(proposal) !== row.finalValueHash ||
-      computeApplicationAnswerProposalHash(row.proposal) !== row.finalValueHash
+      userApproved
+        ? proposalHash !== row.finalValueHash || rowHash !== row.finalValueHash
+        : proposalHash !== rowHash
     ) {
       throw fillInternal();
     }
@@ -652,8 +717,12 @@ export function createApplicationRunFillAttemptService(
         const tx = untypedTx as ApplicationRunAnswerPacketTransaction;
         const policy = await lockPolicy(tx, parsed.userId);
         const run = await lockOwnedRun(tx, parsed.userId, parsed.runId);
-        if (!policyAllowsFill(policy, env, run)) throw policyDenied();
-        assertAcquisitionRunFence(run, parsed.expectedStateVersion);
+        if (!policyAllowsFill(policy, env, run, parsed.actorKind)) throw policyDenied();
+        if (parsed.actorKind === "EXTENSION") {
+          assertExtensionAcquisitionRunFence(run, parsed.expectedStateVersion);
+        } else {
+          assertAcquisitionRunFence(run, parsed.expectedStateVersion);
+        }
         try {
           await assertCurrentEvidence(tx, run);
         } catch (error) {
@@ -670,11 +739,11 @@ export function createApplicationRunFillAttemptService(
           classifyVerifiedPacketFailure(error);
         }
         if (!verified) throw reviewRequired();
-        const eligibleFields = eligibleCandidates(run, verified);
+        const eligibleFields = eligibleCandidates(run, verified, parsed.actorKind);
         if (eligibleFields.length === 0) throw noEligibleFields();
 
         try {
-          assertTransition("READY", "FILLING");
+          assertTransition(run.state, "FILLING");
         } catch {
           throw fillInternal();
         }
@@ -684,16 +753,29 @@ export function createApplicationRunFillAttemptService(
         const attemptId = attemptIdResult.data;
         const leaseExpiresAt = new Date(databaseNow.getTime() + FILL_LEASE_MS);
 
+        // A session Fill is fenced to READY with no earlier attempt. An extension Fill is fenced to the
+        // exact state and earlier attempt it was checked against, with no live lease.
         const update = await tx.applicationRun.updateMany({
-          where: {
-            id: run.id,
-            userId: parsed.userId,
-            state: "READY",
-            stateVersion: parsed.expectedStateVersion,
-            fillAttemptId: null,
-            currentFormInspectionVersion: run.currentFormInspectionVersion,
-            currentAnswerPacketVersion: run.currentAnswerPacketVersion
-          },
+          where: parsed.actorKind === "EXTENSION"
+            ? {
+                id: run.id,
+                userId: parsed.userId,
+                state: run.state,
+                stateVersion: parsed.expectedStateVersion,
+                fillAttemptId: run.fillAttemptId,
+                fillLeaseExpiresAt: null,
+                currentFormInspectionVersion: run.currentFormInspectionVersion,
+                currentAnswerPacketVersion: run.currentAnswerPacketVersion
+              }
+            : {
+                id: run.id,
+                userId: parsed.userId,
+                state: "READY",
+                stateVersion: parsed.expectedStateVersion,
+                fillAttemptId: null,
+                currentFormInspectionVersion: run.currentFormInspectionVersion,
+                currentAnswerPacketVersion: run.currentAnswerPacketVersion
+              },
           data: buildAcquireRunFillData({ fillAttemptId: attemptId, fillLeaseExpiresAt: leaseExpiresAt })
         });
         if (update.count !== 1) throw fillStale();
@@ -731,6 +813,7 @@ export function createApplicationRunFillAttemptService(
             metadata: {
               runId: run.id,
               fillAttemptId: attemptId,
+              actorKind: parsed.actorKind,
               previousStateVersion: run.stateVersion,
               nextStateVersion: run.stateVersion + 1,
               formInspectionVersion: run.currentFormInspectionVersion,

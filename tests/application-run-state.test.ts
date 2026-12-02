@@ -50,6 +50,9 @@ const APPROVED_TRANSITIONS: Array<[ApplicationRunState, ApplicationRunState]> = 
   ["REVIEW_REQUIRED", "READY"],
   ["REVIEW_REQUIRED", "READY_FOR_USER_SUBMISSION"],
   ["REVIEW_REQUIRED", "CANCELLED"],
+  // QA-5: an extension Fill may start from an unacknowledged packet or after an earlier Fill;
+  // the session (companion) path still acquires only from READY (lib/application-runs/fill-attempt.ts).
+  ["REVIEW_REQUIRED", "FILLING"],
   ["READY", "FILLING"],
   ["READY", "COMPLETED_BY_USER"],
   ["READY", "REVIEW_REQUIRED"],
@@ -58,7 +61,8 @@ const APPROVED_TRANSITIONS: Array<[ApplicationRunState, ApplicationRunState]> = 
   ["FILLING", "CANCELLED"],
   ["READY_FOR_USER_SUBMISSION", "REVIEW_REQUIRED"],
   ["READY_FOR_USER_SUBMISSION", "COMPLETED_BY_USER"],
-  ["READY_FOR_USER_SUBMISSION", "CANCELLED"]
+  ["READY_FOR_USER_SUBMISSION", "CANCELLED"],
+  ["READY_FOR_USER_SUBMISSION", "FILLING"]
 ];
 
 test("every approved transition succeeds", () => {
@@ -79,7 +83,9 @@ test("forbidden transitions fail closed with RUN_INVALID_STATE", () => {
     ["FILLING", "READY"],
     ["READY_FOR_USER_SUBMISSION", "READY"],
     ["FILLING", "COMPLETED_BY_USER"],
-    ["REVIEW_REQUIRED", "FILLING"]
+    ["REVIEW_REQUIRED", "COMPLETED_BY_USER"],
+    ["COMPLETED_BY_USER", "FILLING"],
+    ["CANCELLED", "FILLING"]
   ];
   for (const [from, to] of forbidden) {
     assert.throws(
@@ -104,11 +110,13 @@ test("the central state map represents the exact frozen Fill and architectural c
   assert.deepEqual(ALLOWED_RUN_TRANSITIONS.FILLING, ["READY_FOR_USER_SUBMISSION", "CANCELLED"]);
   assert.deepEqual(ALLOWED_RUN_TRANSITIONS.READY_FOR_USER_SUBMISSION, [
     "REVIEW_REQUIRED",
+    "FILLING",
     "COMPLETED_BY_USER",
     "CANCELLED"
   ]);
   assert.deepEqual(ALLOWED_RUN_TRANSITIONS.REVIEW_REQUIRED, [
     "READY",
+    "FILLING",
     "READY_FOR_USER_SUBMISSION",
     "CANCELLED"
   ]);

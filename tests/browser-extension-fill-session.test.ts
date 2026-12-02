@@ -136,6 +136,14 @@ test("a companion-era gate stops before any write and is named for the panel", a
   assert.ok(!h.log.some((entry) => entry.startsWith("write")));
 });
 
+test("with nothing it may fill, every question is outlined for the user and nothing is typed (QA-5)", async () => {
+  const h = harness({ acquire: async () => { throw new ExtensionApiError(409, "FILL_NO_ELIGIBLE_FIELDS", "none"); } });
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_NO_ELIGIBLE_FIELDS", packet: PACKET });
+  assert.deepEqual(h.highlighted(), ["Full name", "Why this team?"]);
+  assert.ok(!h.log.some((entry) => entry.startsWith("write") || entry === "finalize"));
+});
+
 test("stops without writing when the form changed after reading", async () => {
   const h = harness({ verified: false });
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });

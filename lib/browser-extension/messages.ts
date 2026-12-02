@@ -74,7 +74,6 @@ export type PanelRequest =
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "SET_APP_ORIGIN"; appOrigin: string }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "CAPTURE_JOB"; job: Record<string, unknown> }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "TAB_STATE"; tabId: number }>
-  | Readonly<{ channel: typeof PANEL_CHANNEL; request: "APPROVE"; tabId: number; answerId: string }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "COMPLETE"; tabId: number }>;
 
 export function parsePanelRequest(value: unknown): PanelRequest | null {
@@ -93,13 +92,6 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
     case "TAB_STATE":
     case "COMPLETE":
       return exactKeys(value, ["channel", "request", "tabId"]) && validTab ? value as PanelRequest : null;
-    case "APPROVE":
-      return exactKeys(value, ["channel", "request", "tabId", "answerId"]) &&
-        validTab &&
-        typeof value.answerId === "string" &&
-        /^[a-z0-9]{20,40}$/.test(value.answerId)
-        ? value as PanelRequest
-        : null;
     default:
       return null;
   }

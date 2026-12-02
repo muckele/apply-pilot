@@ -73,7 +73,9 @@ export type StubRun = {
   packetVersion: number;
   normalized: Normalized | null;
   gate: string | null;
-  fillAttempted: boolean;
+  // Every Fill this run was asked for, by who asked (QA-5: the extension's are EXTENSION).
+  acquiredBy: string[];
+  stateBeforeAcquire: string[];
   holdAcquire: Promise<void> | null;
   onAcquireRequested: (() => void) | null;
   finalize: Record<string, unknown> | null;
@@ -117,9 +119,10 @@ function packetFor(run: StubRun) {
       requiresReview: Boolean(saved?.aiWritten),
       sensitive: false,
       valueRedacted: false,
-      status: proposal ? "APPROVED" as const : "PENDING" as const,
-      reviewedByUser: Boolean(proposal),
-      reviewedAt: proposal ? new Date("2026-12-01T12:00:00.000Z") : null
+      // As the real server leaves a packet after the extension's read: nothing reviewed (QA-5).
+      status: "PENDING" as const,
+      reviewedByUser: false,
+      reviewedAt: null
     };
   });
   const proposable = answers.filter((answer) => answer.proposal !== null).length;
@@ -127,7 +130,7 @@ function packetFor(run: StubRun) {
     inspectionVersion: run.inspectionVersion,
     packetVersion: run.packetVersion,
     packetHash: "c".repeat(64),
-    reviewedAt: new Date("2026-12-01T12:00:00.000Z"),
+    reviewedAt: null,
     createdAt: new Date("2026-12-01T12:00:00.000Z"),
     summary: {
       fieldCount: answers.length,
@@ -135,14 +138,14 @@ function packetFor(run: StubRun) {
       ambiguousQuestionCount: 0,
       ambiguousRequiredCount: 0,
       proposableCount: proposable,
-      pendingReviewCount: 0,
-      approvedCount: proposable,
+      pendingReviewCount: proposable,
+      approvedCount: 0,
       rejectedCount: 0,
       manualOnlyCount: answers.length - proposable,
       excludedCount: 0,
       unsupportedCount: 0,
       manualRequiredCount: answers.filter((answer) => answer.required && answer.proposal === null).length,
-      readyForRunResolution: true
+      readyForRunResolution: false
     },
     answers
   };
@@ -160,13 +163,13 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
   for (const site of ["greenhouse", "lever", "ashby"] as const) {
     runs.set(RUN_IDS[site], {
       id: RUN_IDS[site], userId: OWNER, site, applyUrl: EMPLOYER_URLS[site], state: "READY", stateVersion: 4,
-      inspectionVersion: 0, packetVersion: 0, normalized: null, gate: null, fillAttempted: false,
+      inspectionVersion: 0, packetVersion: 0, normalized: null, gate: null, acquiredBy: [], stateBeforeAcquire: [],
       holdAcquire: null, onAcquireRequested: null, finalize: null, completedBy: null
     });
   }
   runs.set(RUN_IDS.foreign, {
     id: RUN_IDS.foreign, userId: OTHER_USER, site: "lever", applyUrl: EMPLOYER_URLS.lever, state: "READY", stateVersion: 4,
-    inspectionVersion: 0, packetVersion: 0, normalized: null, gate: null, fillAttempted: false,
+    inspectionVersion: 0, packetVersion: 0, normalized: null, gate: null, acquiredBy: [], stateBeforeAcquire: [],
     holdAcquire: null, onAcquireRequested: null, finalize: null, completedBy: null
   });
 
@@ -244,6 +247,15 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
       env: {}
     })
   })(request)).userId;
+  const runActor = async (request: Request) => createApplicationRunActorResolver({
+    requireUserId: async () => cookieUser(request),
+    resolveExtensionToken: (inner) => resolveBrowserToken(inner, APPLICATION_RUN_FILL_SCOPE, {
+      prismaClient: prismaClient as never,
+      now,
+      checkRateLimit: async () => {},
+      env: {}
+    })
+  })(request);
 
   function ownedRun(userId: string, runId: string): StubRun {
     const run = runs.get(runId);
@@ -273,15 +285,21 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     }) as never
   });
 
+  // Models QA-5's server: an extension Fill needs no Assisted Fill switch (this synthetic owner's is
+  // off, so anything else is refused), no per-answer OK, and may run again after an earlier Fill;
+  // only a Fill already in flight is refused.
   const fillAttempt = createApplicationRunFillAttemptRouteHandlers({
-    requireUserId: runUserId,
+    requireActor: runActor,
     checkRateLimit: noRateLimit,
-    acquireFillAttempt: (async (input: { userId: string; runId: string; expectedStateVersion: number }) => {
+    acquireFillAttempt: (async (input: { userId: string; runId: string; expectedStateVersion: number; actorKind: string }) => {
       const run = ownedRun(input.userId, input.runId);
+      run.acquiredBy.push(input.actorKind);
+      run.stateBeforeAcquire.push(run.state);
       run.onAcquireRequested?.();
       if (run.holdAcquire) await run.holdAcquire;
       if (run.gate) throw new PublicApiError("Gate", run.gate === "FILL_POLICY_DENIED" ? 403 : 409, { code: run.gate });
-      if (run.fillAttempted) throw new PublicApiError("Already filled", 409, { code: "FILL_ALREADY_IN_PROGRESS" });
+      if (input.actorKind !== "EXTENSION") throw new PublicApiError("Fill is off", 403, { code: "FILL_POLICY_DENIED" });
+      if (run.state === "FILLING") throw new PublicApiError("In flight", 409, { code: "FILL_ALREADY_IN_PROGRESS" });
       if (input.expectedStateVersion !== run.stateVersion) throw new PublicApiError("stale", 409, { code: "FILL_STALE" });
       const packet = packetFor(run);
       const attemptId = randomUUID();
@@ -298,7 +316,6 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
             proposal: answer.proposal
           };
         });
-      run.fillAttempted = true;
       run.stateVersion += 1;
       run.state = "FILLING";
       return {

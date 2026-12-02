@@ -211,19 +211,6 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
       await saveState(request.tabId, state);
       return { state };
     }
-    case "APPROVE": {
-      // Interim, until QA-5 drops re-approval for extension runs: the user's OK on one answer,
-      // through the existing review route. Filling happens on the next Apply press.
-      const state = await loadState(request.tabId);
-      const outcome = state?.outcome;
-      if (!state?.run || !outcome || !("packet" in outcome) || !outcome.packet) return { error: "NO_PACKET" };
-      const client = await api();
-      await client.reviewAnswer(state.run.id, request.answerId, outcome.packet.answerPacketVersion);
-      const refreshed = await client.answerPacket(state.run.id);
-      if (refreshed.current) state.outcome = { ...outcome, packet: refreshed.current } as FillOutcome;
-      await saveState(request.tabId, state);
-      return { state };
-    }
   }
 }
 

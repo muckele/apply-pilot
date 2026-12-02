@@ -89,7 +89,7 @@ export class FillPlanError extends Error {
 const SHA256 = /^[a-f0-9]{64}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 // answer-packet-domain.ts's scalar limits. The server already applied these, and its Unicode
-// checks, when the answer was approved; this is the extension's second line.
+// checks, when it built the packet; this is the extension's second line.
 const MAX_SCALAR_CODE_POINTS = 2_048;
 const MAX_SCALAR_UTF8_BYTES = 8 * 1_024;
 

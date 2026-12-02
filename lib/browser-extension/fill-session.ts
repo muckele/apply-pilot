@@ -26,7 +26,8 @@ export type FillTabPort = {
   dispose(): Promise<void>;
 };
 
-// The companion-era gates QA-5 removes for extension runs. Until then they are shown, not hidden.
+// The refusals an extension Fill can still meet after QA-5 (the Assisted Fill switch, re-approving
+// saved answers and "runs once" are gone for extension runs). Each is named in the side panel.
 export const FILL_GATE_CODES = [
   "FILL_POLICY_DENIED",
   "FILL_REVIEW_REQUIRED",
@@ -93,6 +94,7 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
       acquired = await api.acquireFill(run.id, published.run.stateVersion);
     } catch (error) {
       const code = codeOf(error);
+      if (code === "FILL_NO_ELIGIBLE_FIELDS") await tab.highlight(questionsLeftForYou(packet, {}));
       if (isGate(code)) return { phase: "WAITING", gate: code, packet };
       throw error;
     }

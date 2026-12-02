@@ -27,9 +27,12 @@ function context(id = RUN_ID) {
   return { params: Promise.resolve({ id }) };
 }
 
+const SESSION_ACTOR = Object.freeze({ userId: USER_ID, kind: "SESSION" as const, tokenId: null });
+const EXTENSION_ACTOR = Object.freeze({ userId: USER_ID, kind: "EXTENSION" as const, tokenId: "token-1" });
+
 function dependencies(overrides: Record<string, unknown> = {}) {
   return {
-    requireUserId: async () => USER_ID,
+    requireActor: async () => SESSION_ACTOR,
     checkRateLimit: async () => undefined,
     acquireFillAttempt: async () => ({ operation: "acquire" }) as never,
     getFillAttemptStatus: async () => ({ operation: "status" }) as never,
@@ -51,7 +54,7 @@ test("POST authenticates, validates, rate limits, and delegates exact acquisitio
   const calls: unknown[] = [];
   const expected = { attemptId: FILL_ATTEMPT_ID, runStateVersion: 8 };
   const handlers = createApplicationRunFillAttemptRouteHandlers(dependencies({
-    requireUserId: async () => { calls.push("auth"); return USER_ID; },
+    requireActor: async () => { calls.push("auth"); return SESSION_ACTOR; },
     checkRateLimit: async (key: string, limit: number, windowMs: number) => {
       calls.push(["rate", key, limit, windowMs]);
     },
@@ -69,15 +72,46 @@ test("POST authenticates, validates, rate limits, and delegates exact acquisitio
   assert.deepEqual(calls, [
     "auth",
     ["rate", `application-runs:fill-attempt:acquire:${USER_ID}`, 10, 60_000],
-    ["acquire", { userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 }]
+    ["acquire", { userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, actorKind: "SESSION" }]
   ]);
+});
+
+test("POST passes the caller's own kind: only the extension's token makes a Fill an extension Fill (QA-5)", async () => {
+  const seen: unknown[] = [];
+  const handlers = createApplicationRunFillAttemptRouteHandlers(dependencies({
+    requireActor: async () => EXTENSION_ACTOR,
+    acquireFillAttempt: async (input: unknown) => {
+      seen.push(input);
+      return { attemptId: FILL_ATTEMPT_ID } as never;
+    }
+  }));
+  const response = await handlers.POST(request("POST", { expectedStateVersion: 7 }), context());
+  assert.equal(response.status, 201);
+  assert.deepEqual(seen, [{ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, actorKind: "EXTENSION" }]);
+
+  // A signed-in page cannot claim to be the extension through the body.
+  const reached: unknown[] = [];
+  const session = createApplicationRunFillAttemptRouteHandlers(dependencies({
+    acquireFillAttempt: async (input: unknown) => {
+      reached.push(input);
+      return { attemptId: FILL_ATTEMPT_ID } as never;
+    }
+  }));
+  for (const body of [
+    { expectedStateVersion: 7, actorKind: "EXTENSION" },
+    { expectedStateVersion: 7, kind: "EXTENSION" }
+  ]) {
+    const refused = await session.POST(request("POST", body), context());
+    assert.equal(refused.status, 422, JSON.stringify(body));
+  }
+  assert.deepEqual(reached, []);
 });
 
 test("GET validates and delegates an owner-only read with a per-field-safe rate limit", async () => {
   const calls: unknown[] = [];
   const expected = { state: "FILLING", fieldOperationAllowed: true };
   const handlers = createApplicationRunFillAttemptRouteHandlers(dependencies({
-    requireUserId: async () => { calls.push("auth"); return USER_ID; },
+    requireActor: async () => { calls.push("auth"); return EXTENSION_ACTOR; },
     checkRateLimit: async (key: string, limit: number, windowMs: number) => {
       calls.push(["rate", key, limit, windowMs]);
     },
@@ -270,7 +304,7 @@ test("authentication, path, and strict Zod failures are no-store and never call 
   assert.equal(serviceCalls, 0);
 
   const unauthorized = createApplicationRunFillAttemptRouteHandlers(dependencies({
-    requireUserId: async () => { throw new UnauthorizedError(); },
+    requireActor: async () => { throw new UnauthorizedError(); },
     checkRateLimit: async () => { throw new Error("unexpected rate call"); },
     acquireFillAttempt: serviceFailure
   }));

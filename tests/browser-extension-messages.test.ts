@@ -47,11 +47,11 @@ test("fill commands have exact shapes", () => {
 
 test("panel requests have exact shapes", () => {
   assert.ok(parsePanelRequest({ channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: 7 }));
-  assert.ok(parsePanelRequest({ channel: PANEL_CHANNEL, request: "APPROVE", tabId: 7, answerId: "clz8w7m9a0002qwer1234tyui" }));
   for (const bad of [
     { channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: -1 },
     { channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: "7" },
-    { channel: PANEL_CHANNEL, request: "APPROVE", tabId: 7, answerId: "../x" },
+    // QA-5: the panel no longer approves answers one by one.
+    { channel: PANEL_CHANNEL, request: "APPROVE", tabId: 7, answerId: "clz8w7m9a0002qwer1234tyui" },
     { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, runId: "other" },
     { channel: PANEL_CHANNEL, request: "FILL_AGAIN", tabId: 7 },
     { channel: PANEL_CHANNEL, request: "SET_APP_ORIGIN" }

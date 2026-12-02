@@ -144,11 +144,6 @@ export function createExtensionApiClient(input: Readonly<{
       request<unknown>("POST", `${run(runId)}/fill-attempt`, { expectedStateVersion }),
     finalizeFill: (runId: string, body: unknown) => request<unknown>("PATCH", `${run(runId)}/fill-attempt`, body),
     answerPacket: (runId: string) => request<{ runId: string; current: PublicPacket | null }>("GET", `${run(runId)}/answer-packet`),
-    reviewAnswer: (runId: string, answerId: string, answerPacketVersion: number) =>
-      request<unknown>("POST", `${run(runId)}/answers/${encodeURIComponent(answerId)}/review`, {
-        status: "APPROVED",
-        answerPacketVersion
-      }),
     completeByUser: (runId: string) =>
       request<{ run: { state: string } }>("POST", `${run(runId)}/complete-by-user`, {
         attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE"

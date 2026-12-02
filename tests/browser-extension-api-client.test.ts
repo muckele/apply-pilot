@@ -106,3 +106,12 @@ test("completion is the user's own attestation", async () => {
   await client.completeByUser("clz8w7m9a0002qwer1234tyui");
   assert.deepEqual(sent, { attestation: "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE" });
 });
+
+test("the extension cannot approve answers: QA-5 fills the user's own saved answers without a per-answer OK", () => {
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async () => json(500, {})
+  });
+  assert.equal("reviewAnswer" in client, false);
+});

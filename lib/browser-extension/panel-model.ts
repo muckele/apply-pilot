@@ -17,7 +17,7 @@ export type ExtensionTabState = {
   fillStarted: boolean;
 };
 
-export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "NEEDS_APPROVAL" | "READY";
+export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "READY";
 
 export type PanelRow = Readonly<{
   answerId: string;
@@ -89,8 +89,9 @@ function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldRes
     if (results) {
       const result = results[answer.normalizedFieldKey];
       state = result === "FILLED" ? "FILLED" : result === "PRESERVED_EXISTING" ? "KEPT_YOURS" : "LEFT_FOR_YOU";
-    } else if (hasProposal(answer)) {
-      state = answer.status === "APPROVED" ? "READY" : "NEEDS_APPROVAL";
+    } else if (hasProposal(answer) && answer.status !== "REJECTED") {
+      // QA-5: the user's own saved answers are filled without a per-answer OK.
+      state = "READY";
     } else {
       state = "LEFT_FOR_YOU";
     }
@@ -106,11 +107,12 @@ function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldRes
   });
 }
 
+// The gates an extension Fill still has after QA-5. Nothing was typed in any of them.
 const GATE_COPY: Record<string, string> = {
-  FILL_POLICY_DENIED: "Fill is turned off for your account. Turn on Assisted Fill in Apply Pilot's Settings, then press Apply again.",
-  FILL_REVIEW_REQUIRED: "Apply Pilot needs your OK on these answers first. Press \"Use this answer\" on each one you're happy with, then press Apply again on the job's Apply page.",
-  FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot needs your OK on these answers first. Press \"Use this answer\" on each one you're happy with, then press Apply again on the job's Apply page.",
-  FILL_ALREADY_IN_PROGRESS: "This job's form was already filled once. Fill in the rest yourself; Apply Pilot won't type over anything.",
+  FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
+  FILL_REVIEW_REQUIRED: "Nothing was typed yet. First check this job's documents on its Apply page, then press Apply again.",
+  FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
+  FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Wait a few seconds, then press Apply again.",
   FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
 };
 

@@ -12,13 +12,15 @@ import {
   recoverExpiredFillAttempt
 } from "@/lib/application-runs/fill-attempt";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
+import { requireApplicationRunActor, type ApplicationRunActor } from "@/lib/application-runs/http/run-actor";
 import { apiErrorResponse } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
 type ApplicationRunFillAttemptRouteDependencies = {
-  requireUserId: RequireApplicationRunUserId;
+  // The caller's credential decides the kind: only the extension's APPLICATION_RUN_FILL token is
+  // EXTENSION (QA-5). Nothing in the request body can choose it.
+  requireActor: (request: Request) => Promise<ApplicationRunActor>;
   checkRateLimit: typeof checkRateLimit;
   acquireFillAttempt: typeof acquireFillAttempt;
   getFillAttemptStatus: typeof getFillAttemptStatus;
@@ -34,14 +36,15 @@ export function createApplicationRunFillAttemptRouteHandlers(
   return {
     async POST(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId(request);
+        const { userId, kind } = await dependencies.requireActor(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         const body = acquireApplicationRunFillAttemptBodySchema.parse(await request.json());
         await dependencies.checkRateLimit(`application-runs:fill-attempt:acquire:${userId}`, 10, 60_000);
         const result = await dependencies.acquireFillAttempt({
           userId,
           runId,
-          expectedStateVersion: body.expectedStateVersion
+          expectedStateVersion: body.expectedStateVersion,
+          actorKind: kind
         });
         return NextResponse.json(result, { status: 201, headers: NO_STORE });
       } catch (error) {
@@ -53,7 +56,7 @@ export function createApplicationRunFillAttemptRouteHandlers(
 
     async GET(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId(request);
+        const { userId } = await dependencies.requireActor(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         await dependencies.checkRateLimit(`application-runs:fill-attempt:status:${userId}`, 300, 60_000);
         const result = await dependencies.getFillAttemptStatus({ userId, runId });
@@ -67,7 +70,7 @@ export function createApplicationRunFillAttemptRouteHandlers(
 
     async PATCH(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId(request);
+        const { userId } = await dependencies.requireActor(request);
         const { id: runId } = applicationRunPathSchema.parse(await context.params);
         const body = applicationRunFillAttemptPatchBodySchema.parse(await request.json());
         await dependencies.checkRateLimit(`application-runs:fill-attempt:mutate:${userId}`, 30, 60_000);
@@ -98,7 +101,7 @@ export function createApplicationRunFillAttemptRouteHandlers(
 }
 
 const handlers = createApplicationRunFillAttemptRouteHandlers({
-  requireUserId: requireApplicationRunUserId,
+  requireActor: requireApplicationRunActor,
   checkRateLimit,
   acquireFillAttempt,
   getFillAttemptStatus,

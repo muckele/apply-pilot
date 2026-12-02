@@ -6,13 +6,14 @@ import {
 } from "@/lib/application-runs/contracts";
 import { reviewApplicationRunAnswer } from "@/lib/application-runs/service";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { requireApplicationRunUserId, type RequireApplicationRunUserId } from "@/lib/application-runs/http/run-actor";
-import { apiErrorResponse } from "@/lib/user-context";
+import { apiErrorResponse, requireUserId } from "@/lib/user-context";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
+// The signed-in session only (QA-5): an extension Fill needs no per-answer OK, so the extension's
+// token has no reason to approve or reject answers.
 type ReviewApplicationRunAnswerRouteDependencies = {
-  requireUserId: RequireApplicationRunUserId;
+  requireUserId: typeof requireUserId;
   checkRateLimit: typeof checkRateLimit;
   reviewApplicationRunAnswer: typeof reviewApplicationRunAnswer;
 };
@@ -25,7 +26,7 @@ export function createReviewApplicationRunAnswerRouteHandlers(
   return {
     async POST(request: NextRequest, context: RouteContext) {
       try {
-        const userId = await dependencies.requireUserId(request);
+        const userId = await dependencies.requireUserId();
         const { id: runId, answerId } = applicationRunAnswerPathSchema.parse(await context.params);
         const body = reviewApplicationRunAnswerBodySchema.parse(await request.json());
         await dependencies.checkRateLimit(`application-runs:answers:review:${userId}`, 60, 60_000);
@@ -47,7 +48,7 @@ export function createReviewApplicationRunAnswerRouteHandlers(
 }
 
 const handlers = createReviewApplicationRunAnswerRouteHandlers({
-  requireUserId: requireApplicationRunUserId,
+  requireUserId,
   checkRateLimit,
   reviewApplicationRunAnswer
 });
