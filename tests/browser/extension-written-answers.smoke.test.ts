@@ -23,6 +23,8 @@ const BOOK = "What's your favorite book?";
 const PRONOUNS = "What are your pronouns?";
 const GENDER = "What is your gender?";
 const FELONY = "Have you ever been convicted of a felony?";
+// A closed question: a résumé sentence would answer it misleadingly, so it is never drafted.
+const CLEARANCE = "Do you currently hold an active security clearance?";
 
 const BUILT = "Built reliable TypeScript services for payment teams.";
 const LED = "Led incident response for 3 core services.";
@@ -50,6 +52,7 @@ function writtenQuestionsForm(): string {
       ${text("q-pronouns", PRONOUNS)}
       ${text("q-gender", GENDER)}
       ${area("q-felony", FELONY)}
+      ${area("q-clearance", CLEARANCE)}
       <button type="submit" id="submit-application">Submit Application</button>
     </form>
   </div></body></html>`;
@@ -124,6 +127,7 @@ function respond(payload: WrittenAnswersPayload) {
           { text: "I led incident response for 3 core services.", factId: fact(LED) }
         ]
       },
+      // Sent only if the screen ever let it through: Gemini would find no fact to answer it.
       { questionId: wire(BOOK), status: "NO_ANSWER", sentences: [] }
     ].filter((entry) => entry.questionId)
   };
@@ -153,12 +157,12 @@ test("one Apply press fills an Ashby-shaped form's written questions from the ap
   // The press's ticket reached the server, which treated it as the consent to draft.
   assert.deepEqual(run.writtenAnswersConsented, [true]);
 
-  // What went to "Gemini": only the four written questions, the job and the applicant's facts.
+  // What went to "Gemini": only the three open written questions, the job and the applicant's facts.
   assert.equal(run.geminiPayloads?.length, 1);
   const sent = run.geminiPayloads![0];
-  assert.deepEqual(sent.questions.map((entry) => entry.question).sort(), [BOOK, PROJECT, TYPESCRIPT, WHY].sort());
+  assert.deepEqual(sent.questions.map((entry) => entry.question).sort(), [PROJECT, TYPESCRIPT, WHY].sort());
   const wire = JSON.stringify(sent);
-  for (const never of [PRONOUNS, GENDER, FELONY, "sam.synthetic@example.com", "555 0100", "Sam Synthetic"]) {
+  for (const never of [BOOK, PRONOUNS, GENDER, FELONY, CLEARANCE, "sam.synthetic@example.com", "555 0100", "Sam Synthetic"]) {
     assert.equal(wire.includes(never), false, `never sent: ${never}`);
   }
 
@@ -170,7 +174,7 @@ test("one Apply press fills an Ashby-shaped form's written questions from the ap
     "I built reliable TypeScript services for payment teams. I led incident response for 3 core services."
   );
   // What the facts can't answer, and what only the applicant answers, stay empty for them.
-  for (const selector of ["#q-book", "#q-pronouns", "#q-gender", "#q-felony"]) {
+  for (const selector of ["#q-book", "#q-pronouns", "#q-gender", "#q-felony", "#q-clearance"]) {
     assert.equal(await tab.inputValue(selector), "", selector);
   }
   // The applicant's own saved details are filled as before.
@@ -193,7 +197,7 @@ test("one Apply press fills an Ashby-shaped form's written questions from the ap
     assert.ok(marked.some((text) => text.includes(question) && text.includes("Written by Apply Pilot — check it")), question);
   }
   const left = await panel.$$eval("#left-list .question", (nodes) => nodes.map((node) => node.textContent ?? ""));
-  for (const question of [BOOK, PRONOUNS, GENDER, FELONY]) {
+  for (const question of [BOOK, PRONOUNS, GENDER, FELONY, CLEARANCE]) {
     assert.ok(left.some((text) => text.startsWith(question)), `left for the user: ${question}`);
   }
 

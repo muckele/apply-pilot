@@ -31,7 +31,7 @@ export function ApplyButton({ href, jobId, onOpened }: { href: string; jobId: st
       </p>
       <p className="job-card-copy">
         With the extension, Apply also sends {APPLY_SENDS_TO_GEMINI} to Google Gemini to draft the written answers,
-        at no extra charge. Each one is marked for you to check.
+        at no extra charge. The side panel marks each one &ldquo;Written by Apply Pilot — check it&rdquo;.
       </p>
     </div>
   );

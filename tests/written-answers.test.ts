@@ -170,7 +170,8 @@ function evidence() {
 
 const WHY = "Why do you want to work at Example Co?";
 const TELL = "Tell us about a time you improved a process.";
-const HEAR = "How did you hear about us?";
+// An open question the applicant's facts can't answer.
+const ADMIRE = "Tell us about an open-source project you admire.";
 
 function written(questionId: string, question: string, extra: Record<string, unknown> = {}) {
   return { questionId, question, helpText: null, sectionHeading: null, autocomplete: null, fieldType: "TEXTAREA" as const, maxLength: null, ...extra };
@@ -412,7 +413,7 @@ test("a question no fact can answer stays blank, whether Gemini declines or ever
   const { draftWrittenAnswers } = await import("@/lib/ai/written-answers");
   installGemini(t, (request) => ({
     answers: [
-      { questionId: wireId(request, HEAR), status: "NO_ANSWER", sentences: [] },
+      { questionId: wireId(request, ADMIRE), status: "NO_ANSWER", sentences: [] },
       {
         questionId: wireId(request, WHY),
         status: "DRAFTED",
@@ -426,7 +427,7 @@ test("a question no fact can answer stays blank, whether Gemini declines or ever
 
   const result = await draftWrittenAnswers({
     evidence: evidence(),
-    questions: [written("hear", HEAR, { fieldType: "TEXT" }), written("why", WHY)]
+    questions: [written("admire", ADMIRE), written("why", WHY)]
   }, "user-1", confirmed);
 
   for (const answer of result.answers) {

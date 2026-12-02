@@ -1518,12 +1518,40 @@ export function createApplicationRunAnswerPacketService(
   // Before the transaction opens: a Gemini call never holds the run's row locks. A drafting failure
   // never blocks the publish; the written questions are then left for the user, and the reason is
   // returned and audited.
+  // The publish's own gates, read without locks, so nothing goes to Gemini for a publish that is
+  // about to fail: someone else's run, a run that isn't open for answers, a stale version, another
+  // page, or automation that is off. The transaction checks all of them again.
+  async function publicationWouldProceed(
+    parsed: z.infer<typeof publicationInputSchema>,
+    observedTarget: ExecutionTarget
+  ): Promise<boolean> {
+    try {
+      return await prismaClient.$transaction(async (untypedTx) => {
+        const tx = untypedTx as ApplicationRunAnswerPacketTransaction;
+        const policy = await tx.applicationAutomationPolicy.findUnique({ where: { userId: parsed.userId } });
+        if (!policy || policy.sensitiveAnswerPolicy !== "EXCLUDE" || policy.finalReviewRequired !== true) return false;
+        assertAutomationCapability(policy, env);
+        const run = await readOwnedRun(tx, parsed.userId, parsed.runId);
+        assertOperationalRun(run, parsed.expectedStateVersion);
+        assertAuthoritativeTarget(run, policy as LockedPolicy, observedTarget);
+        return run.currentFormInspectionVersion === parsed.expectedFormInspectionVersion &&
+          run.currentAnswerPacketVersion === parsed.expectedAnswerPacketVersion;
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead });
+    } catch {
+      return false;
+    }
+  }
+
   async function draftForPublication(
     parsed: z.infer<typeof publicationInputSchema>,
-    snapshot: NormalizedApplicationFormSnapshot
+    snapshot: NormalizedApplicationFormSnapshot,
+    observedTarget: ExecutionTarget
   ): Promise<{ drafts: WrittenAnswerDrafts | null; unavailableCode: string | null } | null> {
     if (!parsed.writtenAnswers) return null;
     if (!draftWrittenAnswers) return { drafts: null, unavailableCode: "WRITTEN_ANSWERS_UNAVAILABLE" };
+    if (!await publicationWouldProceed(parsed, observedTarget)) {
+      return { drafts: null, unavailableCode: "WRITTEN_ANSWERS_RUN_NOT_CURRENT" };
+    }
     try {
       const drafted = await draftWrittenAnswers(parsed.userId, parsed.runId, parsed.writtenAnswers, { snapshot });
       return { drafts: writtenAnswerDraftsFor(snapshot, drafted.source, drafted.answers), unavailableCode: null };
@@ -1548,7 +1576,7 @@ export function createApplicationRunAnswerPacketService(
       authoritativeApplyHost: observedTarget.host,
       report: parsed.inspectionReport
     });
-    const drafting = await draftForPublication(parsed, freshInspection.snapshot);
+    const drafting = await draftForPublication(parsed, freshInspection.snapshot, observedTarget);
 
     return prismaClient.$transaction(async (untypedTx) => {
       const tx = untypedTx as ApplicationRunAnswerPacketTransaction;

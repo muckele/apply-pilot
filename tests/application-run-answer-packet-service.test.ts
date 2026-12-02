@@ -2047,9 +2047,12 @@ test("an extension publish with the Apply press's consent drafts the written que
     writtenAnswers: CONSENT
   }));
 
-  // One drafting call, made before the transaction opened, with the press's consent passed through.
+  // One drafting call, after a lock-free read of the publish's gates and before the publishing
+  // transaction opened (no row lock is held while Gemini works), with the press's consent passed through.
   assert.equal(drafter.calls.length, 1);
-  assert.equal(drafter.calls[0].transactionsBefore, 0);
+  assert.equal(drafter.calls[0].transactionsBefore, 1);
+  assert.equal(String(database.transactionIsolationLevels[0]), "RepeatableRead");
+  assert.equal(database.transactionIsolationLevels.length, 2);
   assert.equal(drafter.calls[0].userId, USER_ID);
   assert.equal(drafter.calls[0].runId, RUN_ID);
   assert.deepEqual(drafter.calls[0].options, CONSENT);
@@ -2226,4 +2229,35 @@ test("an extension Fill types the drafts with the saved answers, no per-answer O
   }).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: secondPublish.stateVersion, actorKind: "EXTENSION" });
   assert.equal(secondFill.eligibleFields.some((entry) => entry.normalizedFieldKey === why.normalizedFieldKey), false);
   assert.equal(secondFill.eligibleFields.length, 3);
+});
+
+test("a stale, wrong-host or someone else's publish sends nothing to Gemini", async () => {
+  const cases: Array<[string, Record<string, unknown>]> = [
+    ["stale state version", { expectedStateVersion: 3 }],
+    ["stale packet version", { expectedAnswerPacketVersion: 5 }],
+    ["stale inspection version", { expectedFormInspectionVersion: 2 }],
+    ["another host", { observedUrl: "https://jobs.elsewhere.example/apply/123" }],
+    ["another user", { userId: "user-2" }]
+  ];
+  for (const [label, overrides] of cases) {
+    const database = new FakeAnswerPacketDatabase();
+    const { drafter, packetService } = writtenService(database);
+    await assert.rejects(
+      packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+        inspectionReport: writtenReport(), writtenAnswers: CONSENT, ...overrides
+      })),
+      (error: unknown) => error instanceof PublicApiError,
+      label
+    );
+    assert.equal(drafter.calls.length, 0, label);
+    assert.equal(database.state.packets.length, 0, label);
+  }
+  // A run in the middle of a Fill sends nothing either.
+  const filling = new FakeAnswerPacketDatabase();
+  filling.state.run.state = "FILLING";
+  const { drafter, packetService } = writtenService(filling);
+  await assert.rejects(packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(), writtenAnswers: CONSENT
+  })));
+  assert.equal(drafter.calls.length, 0);
 });

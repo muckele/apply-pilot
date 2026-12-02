@@ -16,12 +16,15 @@ test("the Apply button says what pressing it sends to Google Gemini, and that it
   assert.ok(text.includes(APPLY_SENDS_TO_GEMINI), text);
   assert.match(text, /Google Gemini/u);
   assert.match(text, /no extra charge/u);
-  assert.match(text, /check/iu);
+  // The marker is in the side panel, so that is where the copy says it is.
+  assert.match(text, /side panel marks each one/u);
+  assert.match(text, /Written by Apply Pilot — check it/u);
 });
 
 test("what Apply sends names the form's written questions and the user's own facts, never contact details or saved answers", () => {
   assert.match(APPLY_SENDS_TO_GEMINI, /written questions/u);
   assert.match(APPLY_SENDS_TO_GEMINI, /résumé/u);
   assert.match(APPLY_SENDS_TO_GEMINI, /lines you added for this job/u);
+  assert.match(APPLY_SENDS_TO_GEMINI, /skills you chose to stress/u);
   assert.doesNotMatch(APPLY_SENDS_TO_GEMINI, /contact|email|phone|saved answer/iu);
 });

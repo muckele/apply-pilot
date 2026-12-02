@@ -59,8 +59,8 @@ const HELP_TEXT_CHARS = 500;
 
 // Wording that marks a question (or a line Gemini wrote) as one only the user answers. The
 // classifier excludes most of these; this independent screen also catches what it files as
-// UNKNOWN today ("What is your gender?", "What are your pronouns?"). A false match only leaves a
-// field blank for the user.
+// UNKNOWN today ("What is your gender?", "What are your pronouns?"). A false match
+// only leaves a field blank for the user.
 const SENSITIVE_WORDING: readonly RegExp[] = [
   /\bauthori[sz]ed\b[^.?!]*\bwork\b|\bwork\b[^.?!]*\bauthori[sz]ation\b|\beligib\w*\s+to\s+work\b|\blegally\b[^.?!]*\bwork\b/u,
   /\b(?:visas?|sponsor|sponsorship|immigration|citizens?|citizenship|green card|work permit|right to work|h-?1b|nationality|national origin)\b/u,
@@ -71,6 +71,27 @@ const SENSITIVE_WORDING: readonly RegExp[] = [
   /\b(?:criminal|crimes?|convicted|convictions?|felony|felonies|misdemeanou?rs?|arrested|arrests?|offen[cs]es?|background check|drug test)\b/u,
   /\b(?:certify|attest|attestation|acknowledge|i agree|agree to|consent|signature|e-?sign|legally binding|social security|ssn)\b/u
 ];
+
+// More wording that marks a question as the user's own, read on questions only: on the applicant's
+// own facts these words ("Led 18 engineers", "Built a bonus service") are ordinary and must stay.
+const SENSITIVE_QUESTION_WORDING: readonly RegExp[] = [
+  // Age, birth, gender identity and family.
+  /\b(?:18|eighteen|21|twenty[- ]one|years? old|older|younger|born|minors?)\b/u,
+  /\b(?:transgender|trans|lgbt\w*|queer|non-?binary|intersex)\b|\bidentify (?:as|with)\b/u,
+  /\b(?:children|kids|dependents?|caregiv\w*|family status|spouse)\b/u,
+  // Export control, immigration petitions and pay, in the words forms use.
+  /\bitar\b|\bexport[- ]control\w*|\bu\.?\s?s\.?\s?persons?\b|\bdeemed exports?\b|\bpetition\w*\b|\bstem opt\b|\b(?:opt|cpt)\b/u,
+  /\b(?:ote|ctc|comp|bonus|earnings?)\b|\bbase (?:salary|pay)\b|\b(?:annual|desired|expected|current|target) base\b|\bexpect\w* to (?:earn|make|be paid)\b/u,
+  // Criminal records, health, clearances.
+  /\b(?:dui|dwi|charged|charges|probation|parole|expunge\w*)\b/u,
+  /\b(?:medical|illness(?:es)?|impairments?|adjustments?)\b|\bmental health\b|\bhealth (?:conditions?|issues?|problems?|history|status)\b/u,
+  /\b(?:clearances?|polygraph)\b|\bsecurity cleared\b/u,
+  // Beliefs, memberships, agreements and ties to the employer.
+  /\b(?:political|union member\w*|non-?compete\w*|non-?solicit\w*|restrictive covenants?|relatives?|conflicts? of interest|terminated|fired)\b/u
+];
+
+// Questions the user's own saved answers cover (relocation, notice, start date), however worded.
+const SAVED_ANSWER_WORDING = /\breloc\w*|\bnotice period\b|\bstart date\b|\bearliest start\b|\bwhen can you start\b/u;
 
 // Text that reads as instructions to an AI rather than an employer's question or posting.
 const INSTRUCTION_LIKE: readonly RegExp[] = [
@@ -89,7 +110,26 @@ function matchesAny(patterns: readonly RegExp[], ...texts: Array<string | null |
 }
 
 export const isSensitiveWording = (...texts: Array<string | null | undefined>) => matchesAny(SENSITIVE_WORDING, ...texts);
+const isSensitiveQuestion = (...texts: Array<string | null | undefined>) =>
+  isSensitiveWording(...texts) || matchesAny(SENSITIVE_QUESTION_WORDING, ...texts);
 export const isInstructionLike = (...texts: Array<string | null | undefined>) => matchesAny(INSTRUCTION_LIKE, ...texts);
+
+// Only an open, essay-style question about the applicant is drafted (an allow-list). A closed
+// question ("Do you have experience with X?") or a short-answer one ("Years of experience",
+// "Who referred you?") would be answered with a résumé sentence that misleads, so it is left for
+// the user. These read the question with any leading numbering removed.
+const CLOSED_QUESTION =
+  /^(?:are|am|aren't|do|does|did|don't|have|has|had|haven't|will|won't|would|was|were|can|could|should|shall|may|might|must)\b|^is\b(?! there anything\b)|\byes\s*(?:\/|or)\s*no\b|\by\/n\b/u;
+const SHORT_ANSWER_QUESTION =
+  /^(?:when|where|which|who|whom|whose)\b|^how (?:many|much|old|long|soon|far)\b|\byears of\b|\bhow many years\b|\bnumber of years\b|\bhow did you (?:hear|find|learn) (?:about|of)\b|\breferr\w*\b/u;
+const OPEN_WORDING =
+  /\b(?:why|describe|explain|share|elaborate|examples?|proud|motivat\w*)\b|\btell (?:us|me)\b|\bwalk (?:us|me) through\b|\bwhat (?:excites|interests|draws|attracts|motivates|appeals to|inspires|makes you)\b|\bwhat (?:about|is it about)\b|\b(?:what|how) (?:have|did|do|would|will) you\b|\bexperience (?:with|in|using|building|leading)\b|\banything else\b|\badditional information\b|\bcover letter\b/u;
+
+function isOpenQuestion(question: string, helpText: string | null) {
+  const asked = question.toLocaleLowerCase().replace(/^[^\p{L}]+/u, "");
+  if (CLOSED_QUESTION.test(asked) || SHORT_ANSWER_QUESTION.test(asked)) return false;
+  return OPEN_WORDING.test([asked, helpText?.toLocaleLowerCase() ?? ""].join("\n"));
+}
 
 const WRITTEN_FIELD_TYPES = new Set<ApplicationFormFieldType>(["TEXT", "TEXTAREA"]);
 const DRAFTABLE_CLASSIFICATIONS = new Set<ApplicationQuestionClassification>(["UNKNOWN", "EXPERIENCE", "SKILL"]);
@@ -129,17 +169,27 @@ export function screenWrittenQuestion(input: WrittenQuestion): ScreenedWrittenQu
   if (
     classified.permittedDisposition === "EXCLUDED" ||
     classified.classification === "LEGAL_ATTESTATION" ||
-    isSensitiveWording(question, helpText, sectionHeading)
+    isSensitiveQuestion(question, helpText, sectionHeading)
   ) {
     return { kind: "refused", reason: "SENSITIVE" };
   }
   if (isInstructionLike(question, helpText, sectionHeading)) return { kind: "refused", reason: "UNTRUSTED_INSTRUCTIONS" };
   if (!WRITTEN_FIELD_TYPES.has(input.fieldType)) return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
-  if (SAVED_ANSWER_CLASSIFICATIONS.has(classified.classification)) return { kind: "refused", reason: "SAVED_ANSWER_ONLY" };
+  if (
+    SAVED_ANSWER_CLASSIFICATIONS.has(classified.classification) ||
+    matchesAny([SAVED_ANSWER_WORDING], question, helpText, sectionHeading)
+  ) {
+    return { kind: "refused", reason: "SAVED_ANSWER_ONLY" };
+  }
   if (!question || (classified.classification === "UNKNOWN" && classified.dispositionReason !== "UNKNOWN_QUESTION")) {
     return { kind: "refused", reason: "UNCLEAR_QUESTION" };
   }
   if (!DRAFTABLE_CLASSIFICATIONS.has(classified.classification)) return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
+  // An unclassified question is drafted only in a long-answer box; any question only when it is open.
+  if (classified.classification === "UNKNOWN" && input.fieldType !== "TEXTAREA") {
+    return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
+  }
+  if (!isOpenQuestion(question, helpText)) return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
   const fieldLimit = typeof input.maxLength === "number" && input.maxLength > 0 ? input.maxLength : WRITTEN_ANSWER_MAX_CHARS;
   return { kind: "draftable", question, helpText, maxChars: Math.min(fieldLimit, WRITTEN_ANSWER_MAX_CHARS) };
 }

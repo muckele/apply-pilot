@@ -683,6 +683,12 @@ function dispositionReasonMatches(
 // question: those come only from the user's own saved answers, or the user.
 const WRITTEN_ANSWER_DRAFT_CLASSIFICATIONS = new Set<string>(["UNKNOWN", "EXPERIENCE", "SKILL"]);
 const WRITTEN_ANSWER_DRAFT_FIELD_TYPES = new Set<ApplicationFormFieldType>(["TEXT", "TEXTAREA"]);
+// An unclassified question takes a draft only in a long-answer box: on a one-line field it is far
+// more likely to want a short fact than an essay.
+function isWrittenAnswerDraftField(classification: string, fieldType: ApplicationFormFieldType): boolean {
+  return WRITTEN_ANSWER_DRAFT_CLASSIFICATIONS.has(classification) &&
+    (classification === "UNKNOWN" ? fieldType === "TEXTAREA" : WRITTEN_ANSWER_DRAFT_FIELD_TYPES.has(fieldType));
+}
 // The inspection ceilings a draft may lift: an unknown question the classifier read clearly, or an
 // experience or skill question v1 left manual. Ambiguous fields, attestations and every excluded
 // family stay where they are.
@@ -698,8 +704,7 @@ function assertWrittenAnswerDraftShape(
 ): void {
   if (
     proposal.kind !== "SCALAR" ||
-    !WRITTEN_ANSWER_DRAFT_FIELD_TYPES.has(answer.fieldType) ||
-    !WRITTEN_ANSWER_DRAFT_CLASSIFICATIONS.has(answer.classification) ||
+    !isWrittenAnswerDraftField(answer.classification, answer.fieldType) ||
     answer.sourceIds.length !== 1
   ) {
     throw new AnswerPacketDomainError(
@@ -718,7 +723,7 @@ export function assertWrittenAnswerDraftWithinPermitted(input: Readonly<{
   const ceiling = WRITTEN_ANSWER_DRAFT_CEILINGS[input.classification];
   if (
     !ceiling ||
-    !WRITTEN_ANSWER_DRAFT_FIELD_TYPES.has(input.fieldType) ||
+    !isWrittenAnswerDraftField(input.classification, input.fieldType) ||
     input.permittedDisposition !== ceiling[0] ||
     input.permittedDispositionReason !== ceiling[1]
   ) {

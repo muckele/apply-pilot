@@ -12,6 +12,8 @@ import {
 import {
   WRITTEN_BY_APPLY_PILOT,
   isDraftableWrittenQuestion,
+  isInstructionLike,
+  isSensitiveWording,
   writtenQuestionsFromSnapshot
 } from "@/lib/application-runs/written-question-screen";
 
@@ -26,10 +28,12 @@ import {
 // here as plain data.
 //
 // A question takes a draft only if all of these hold, each checked here again rather than trusted
-// from the drafter: QA-3's own screen would draft it (never a sensitive, saved-answer, unclear or
-// instruction-like question), the classifier left it for the user as an UNKNOWN, EXPERIENCE or
-// SKILL text question, the drafter returned a marked DRAFTED answer with its claims, and the text
-// is a safe proposal value. Anything else stays exactly as the packet has it today.
+// from the drafter: QA-3's own screen would draft it (an open, essay-style question; never a
+// sensitive, saved-answer, closed, short-answer, unclear or instruction-like one), the classifier
+// left it for the user as an UNKNOWN long-answer or an EXPERIENCE or SKILL text question, the
+// drafter returned a marked DRAFTED answer whose text holds every claim it cites and no sensitive
+// or instruction-like wording, and the text is a safe proposal value. Anything else stays exactly
+// as the packet has it today.
 
 export const WRITTEN_ANSWER_SOURCE_TYPE = "GENERATED_WITH_EVIDENCE" as const;
 const DRAFT_DIGEST_DOMAIN = "application-written-answer-draft:v1\0";
@@ -70,6 +74,10 @@ export function writtenAnswerDraftsFor(
       answer.marker?.source !== WRITTEN_BY_APPLY_PILOT.source ||
       typeof answer.answer !== "string" ||
       answer.claims.length === 0 ||
+      // The drafter's own output checks, run again on the finished text.
+      isSensitiveWording(answer.answer) ||
+      isInstructionLike(answer.answer) ||
+      answer.claims.some((entry) => !answer.answer!.includes(entry.claim)) ||
       !draftable.has(answer.questionId) ||
       byFieldKey.has(answer.questionId)
     ) {
