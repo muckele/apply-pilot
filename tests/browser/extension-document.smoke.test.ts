@@ -103,7 +103,7 @@ test("Greenhouse-shaped form: Apply attaches the approved résumé, last, with i
   await tab.close();
 });
 
-test("Ashby-shaped form: Apply attaches the approved résumé to an input that also lists other formats", async () => {
+test("Ashby-shaped form: Apply attaches the approved résumé to the input hidden under the drop zone, whose accept list also names other formats", async () => {
   override("ashby", ashbyShapedHtml({ resume: true }));
   const applyPage = await harness.openApplyPage();
   const tab = await harness.pressApply(applyPage, "apply-ashby");
@@ -174,5 +174,20 @@ test("an input swapped for another after reading attaches nothing", async () => 
   assert.equal(finalize.outcome, "STOPPED_EARLY");
   assert.equal(finalize.steps.some((step) => step.result === "FILLED"), false);
   assert.deepEqual(await attached(tab, "resume"), { count: 0 });
+  await tab.close();
+});
+
+test("Greenhouse-style drop zone (Attach / Dropbox / Google Drive over a clipped input): Apply attaches the résumé there and presses nothing", async () => {
+  override("greenhouse", greenhouseShapedHtml({
+    dropZone: true,
+    script: `window.__anyClicks = 0; document.addEventListener("click", () => { window.__anyClicks += 1; }, true);`
+  }));
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+  const finalize = await finalizedRun(RUN_IDS.greenhouse);
+  assert.equal(finalize.outcome, "COMPLETED");
+  assert.deepEqual(await attached(tab, "resume"), approvedResume());
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  assert.equal(await tab.evaluate(() => (window as unknown as { __anyClicks: number }).__anyClicks), 0, "no button in the drop zone was pressed");
   await tab.close();
 });

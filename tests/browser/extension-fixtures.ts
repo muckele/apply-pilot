@@ -22,7 +22,11 @@ export const EMPLOYER_URLS = {
 
 export type EmployerSite = keyof typeof EMPLOYER_URLS;
 
-export function greenhouseShapedHtml(options: { linkedinValue?: string; script?: string } = {}): string {
+export function greenhouseShapedHtml(options: { linkedinValue?: string; script?: string; dropZone?: boolean } = {}): string {
+  // A drop zone: Attach / Dropbox / Google Drive buttons over a clipped native input (QA-2c).
+  const resume = options.dropZone
+    ? `<div><label for="resume">Resume/CV</label><div class="file-upload" style="position:relative"><button type="button">Attach</button><button type="button">Dropbox</button><button type="button">Google Drive</button><input id="resume" name="resume" type="file" style="position:absolute;clip:rect(0 0 0 0);width:1px;height:1px;overflow:hidden;margin:-1px;padding:0;border:0" required></div></div>`
+    : `<div><label for="resume">Resume/CV</label><input id="resume" name="resume" type="file" required></div>`;
   return `<!doctype html><html><head><title>Synthetic Role at Synthetic Co</title>${INSTRUMENTATION}</head><body>
     <h1>Synthetic Role</h1>
     <form id="application-form" action="/synthetic-co/jobs/4000001/submit" method="post">
@@ -31,7 +35,7 @@ export function greenhouseShapedHtml(options: { linkedinValue?: string; script?:
       <div><label for="last_name">Last Name</label><input id="last_name" name="last_name" type="text" required></div>
       <div><label for="email">Email</label><input id="email" name="email" type="email" required></div>
       <div><label for="phone">Phone</label><input id="phone" name="phone" type="tel"></div>
-      <div><label for="resume">Resume/CV</label><input id="resume" name="resume" type="file" required></div>
+      ${resume}
       <div><label for="linkedin">LinkedIn Profile</label><input id="linkedin" name="linkedin" type="url"${options.linkedinValue ? ` value="${options.linkedinValue}"` : ""}></div>
       <div><label for="work_auth">Are you legally authorized to work in the United States?</label>
         <select id="work_auth" name="work_auth"><option value="" disabled selected>Select...</option><option value="1">Yes</option><option value="0">No</option></select></div>
@@ -71,7 +75,7 @@ export function ashbyShapedHtml(options: { resume?: boolean; script?: string } =
     <div tabindex="0" role="tabpanel" aria-labelledby="job-application-form" id="form">
       <div><label for="_systemfield_name">Name</label><input id="_systemfield_name" name="_systemfield_name" type="text" required></div>
       <div><label for="_systemfield_email">Email</label><input id="_systemfield_email" name="_systemfield_email" type="email" required></div>
-      ${options.resume ? `<div><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file" accept=".pdf,.doc,.docx,.odt,.rtf,.txt" required><button type="button">Upload File</button></div>` : ""}
+      ${options.resume ? `<div><label for="_systemfield_resume">Resume</label><div class="drop-zone" style="position:relative;min-height:60px"><button type="button">Upload File</button> or drag and drop here<input id="_systemfield_resume" type="file" accept=".pdf,.doc,.docx,.odt,.rtf,.txt" style="position:absolute;left:-10000px" required></div></div>` : ""}
       <div><label for="q-why">Why this team?</label><textarea id="q-why" name="q-why" required></textarea></div>
       <div><label for="q-linkedin">LinkedIn</label><input id="q-linkedin" name="q-linkedin" type="text"></div>
       <button type="submit" id="submit-application" data-submit>Submit Application</button>
