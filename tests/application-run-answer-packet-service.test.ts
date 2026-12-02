@@ -257,15 +257,15 @@ class FakeAnswerPacketDatabase {
         }
         if (sql.includes("clock_timestamp")) return [{ now: new Date(NOW) }] as T;
         if (sql.includes('FROM "ApplicationAnswer"')) {
-          const [userId, includeLinks, includeAvailability, includeContact] = values;
+          const [userId, ...flags] = values;
+          const categories = ["LINKS", "AVAILABILITY", "CONTACT", "WORK_AUTHORIZATION", "EEO", "COMPENSATION"];
+          assert.equal(flags.length, categories.length);
           return state.vault
             .filter((answer) =>
               answer.userId === userId &&
               answer.isActive === true &&
               answer.sensitive === false &&
-              ((includeLinks === true && answer.category === "LINKS") ||
-                (includeAvailability === true && answer.category === "AVAILABILITY") ||
-                (includeContact === true && answer.category === "CONTACT"))
+              categories.some((category, index) => flags[index] === true && answer.category === category)
             )
             .sort((left, right) => left.id.localeCompare(right.id))
             .slice(0, 257) as T;
@@ -882,8 +882,9 @@ test("owner-safe choice projection preserves the pinned packet hash and exact re
     inspectionReport: choiceInspection
   }));
 
-  // Pinned for classifier v2 (D034); the v1 pin was d8a1d062…, the only input change is the version.
-  assert.equal(first.packetHash, "39c13d144b0d51d7c50654ec586ea72701493a6ca6ce1aff543997370dd591ff");
+  // Pinned for classifier v3 (QA-1). The v2 pin was 39c13d14… and the v1 pin d8a1d062…; the radio
+  // field stays excluded, so the only input change is the version.
+  assert.equal(first.packetHash, "949d8f7a0d5fb06ad91fce323d523d233d0f5ae1d2392a7a475f7957135cb738");
   assert.deepEqual(first.packet.answers[0].choices, [
     {
       key: "a9c9e34d4cb7ae5e7596dd4f6f096bd7f0ca2f8bec27df13977ef599a51badc7",
@@ -1346,7 +1347,8 @@ test("source resolution is classification-bounded and returns deterministic zero
   const vaultQueryValues = ignored.queryValues.find((_, index) =>
     ignored.queryLog[index].includes('FROM "ApplicationAnswer"')
   );
-  assert.deepEqual(vaultQueryValues, [USER_ID, true, false, false]);
+  // userId, links, availability, contact, work authorization, EEO, compensation
+  assert.deepEqual(vaultQueryValues, [USER_ID, true, false, false, false, false, false]);
 
   const incompatible = new FakeAnswerPacketDatabase();
   incompatible.state.vault[0].answer = "x".repeat(2_049);
@@ -1582,4 +1584,355 @@ test("a confirm-your-email field reuses the confirmed email", async () => {
   const confirmation = answerFor(database, "confirm email address");
   assert.equal(confirmation.disposition, "PROPOSABLE");
   assert.deepEqual(confirmation.proposal, { kind: "SCALAR", value: "alex@example.test" });
+});
+
+// --- QA-1 (D039): more of the applicant's own answers -------------------------------------
+// Every row and form below is synthetic.
+
+function vaultRow(id: string, category: string, question: string, answer: string, overrides: Record<string, unknown> = {}) {
+  return contactRow(id, question, answer, { category, ...overrides });
+}
+
+function choiceField(question: string, labels: readonly string[], overrides: Record<string, unknown> = {}) {
+  return field({
+    question,
+    fieldType: "SELECT_ONE",
+    autocomplete: null,
+    choices: labels.map((label) => ({ label, disabled: false })),
+    ...overrides
+  });
+}
+
+function sectionedReport(sections: Array<{ heading: string; fields: Array<Record<string, unknown>> }>) {
+  return {
+    schemaVersion: FORM_INSPECTION_SCHEMA_VERSION,
+    forms: [{ title: "Application", sections }]
+  };
+}
+
+function choiceKey(database: FakeAnswerPacketDatabase, normalizedQuestion: string, label: string): string {
+  const snapshot = database.state.inspections[0].normalizedSnapshot as NormalizedApplicationFormSnapshot;
+  const fields = snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
+  const target = fields.find((candidate) => candidate.normalizedQuestion === normalizedQuestion);
+  assert.ok(target, `no field ${normalizedQuestion}`);
+  const choice = target.choices.find((candidate) => candidate.label === label);
+  assert.ok(choice, `no choice ${label}`);
+  return choice.key;
+}
+
+const YES_NO = ["Yes", "No"] as const;
+const GENDER_CHOICES = ["Male", "Female", "Non-binary", "I don't wish to answer"] as const;
+const RACE_CHOICES = ["Hispanic or Latino", "White", "Black or African American", "Asian", "Decline to self-identify"] as const;
+const VETERAN_CHOICES = ["I am a protected veteran", "I am not a protected veteran", "I don't wish to answer"] as const;
+const DISABILITY_CHOICES = ["Yes, I have a disability", "No, I do not have a disability", "I don't wish to answer"] as const;
+
+function ashbyStyleReport() {
+  return sectionedReport([
+    {
+      heading: "Candidate",
+      fields: [
+        field({ question: "Name", fieldType: "TEXT", autocomplete: null }),
+        field({ question: "Email", fieldType: "EMAIL", autocomplete: "email" }),
+        field({ question: "Phone", fieldType: "TEL", autocomplete: null }),
+        field({ question: "LinkedIn", fieldType: "URL", autocomplete: null }),
+        field({ question: "GitHub or personal website", fieldType: "URL", autocomplete: null, required: false }),
+        field({ question: "Location", fieldType: "TEXT", autocomplete: null }),
+        choiceField("Are you legally authorized to work in the United States?", YES_NO),
+        choiceField(
+          "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
+          YES_NO
+        ),
+        field({ question: "When can you start?", fieldType: "TEXT", autocomplete: null }),
+        field({ question: "What are your salary expectations?", fieldType: "TEXT", autocomplete: null }),
+        choiceField("Are you willing to relocate?", YES_NO),
+        field({ question: "Why do you want to work here?", fieldType: "TEXTAREA", autocomplete: null })
+      ]
+    },
+    {
+      heading: "Voluntary Self-Identification",
+      fields: [
+        choiceField("Gender", GENDER_CHOICES, { required: false }),
+        choiceField("Race/Ethnicity", RACE_CHOICES, { required: false }),
+        choiceField("Veteran status", VETERAN_CHOICES, { required: false }),
+        choiceField("Disability status", DISABILITY_CHOICES, { required: false }),
+        choiceField("Have you ever been convicted of a felony?", YES_NO, { required: false })
+      ]
+    }
+  ]);
+}
+
+function savedAnswers() {
+  return [
+    vaultRow("v-name", "CONTACT", "Full name", "Alex Example"),
+    vaultRow("v-email", "CONTACT", "Email address", "alex@example.test"),
+    vaultRow("v-phone", "CONTACT", "Phone number", "+1 555 555 0100"),
+    vaultRow("v-linkedin", "LINKS", "LinkedIn profile URL", "https://www.linkedin.com/in/alex-example"),
+    vaultRow("v-github", "LINKS", "GitHub profile URL", "https://github.com/alex-example"),
+    vaultRow("v-website", "LINKS", "Personal website URL", "https://alex.example.test"),
+    vaultRow("v-location", "CONTACT", "Location", "Austin, TX"),
+    vaultRow("v-workauth", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes"),
+    vaultRow("v-sponsor", "WORK_AUTHORIZATION", "Will you now or in the future require visa sponsorship?", "No"),
+    vaultRow("v-start", "AVAILABILITY", "When can you start?", "Two weeks after an offer"),
+    vaultRow("v-salary", "COMPENSATION", "Desired salary", "$120,000 to $135,000"),
+    vaultRow("v-relocate", "AVAILABILITY", "Are you willing to relocate?", "Yes"),
+    vaultRow("v-gender", "EEO", "Gender", "I don't wish to answer"),
+    vaultRow("v-race", "EEO", "Race/Ethnicity", "Decline to self-identify"),
+    vaultRow("v-veteran", "EEO", "Veteran status", "I am not a protected veteran"),
+    vaultRow("v-disability", "EEO", "Disability status", "No, I do not have a disability")
+  ];
+}
+
+test("an Ashby-style form proposes every field that has the applicant's own saved answer, exactly as saved", async () => {
+  const database = new FakeAnswerPacketDatabase({ vault: savedAnswers() });
+
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: ashbyStyleReport() }));
+
+  const scalar = (question: string, value: string, sourceId: string) => {
+    const answer = answerFor(database, question);
+    assert.equal(answer.disposition, "PROPOSABLE", question);
+    assert.deepEqual(answer.proposal, { kind: "SCALAR", value }, question);
+    assert.deepEqual(answer.sourceIds, [sourceId], question);
+    assert.equal(answer.sensitive, false, question);
+  };
+  const option = (question: string, label: string, sourceId: string) => {
+    const answer = answerFor(database, question);
+    assert.equal(answer.disposition, "PROPOSABLE", question);
+    assert.deepEqual(answer.proposal, { kind: "OPTIONS", optionKeys: [choiceKey(database, question, label)] }, question);
+    assert.deepEqual(answer.sourceIds, [sourceId], question);
+  };
+
+  scalar("name", "Alex Example", "v-name");
+  scalar("email", "alex@example.test", "v-email");
+  scalar("phone", "+1 555 555 0100", "v-phone");
+  scalar("linkedin", "https://www.linkedin.com/in/alex-example", "v-linkedin");
+  scalar("github or personal website", "https://github.com/alex-example", "v-github");
+  scalar("location", "Austin, TX", "v-location");
+  option("are you legally authorized to work in the united states?", "Yes", "v-workauth");
+  option(
+    "will you now or in the future require sponsorship for employment visa status (e.g., h-1b visa status)?",
+    "No",
+    "v-sponsor"
+  );
+  scalar("when can you start?", "Two weeks after an offer", "v-start");
+  scalar("what are your salary expectations?", "$120,000 to $135,000", "v-salary");
+  option("are you willing to relocate?", "Yes", "v-relocate");
+  option("gender", "I don't wish to answer", "v-gender");
+  option("race/ethnicity", "Decline to self-identify", "v-race");
+  option("veteran status", "I am not a protected veteran", "v-veteran");
+  option("disability status", "No, I do not have a disability", "v-disability");
+
+  const written = answerFor(database, "why do you want to work here?");
+  assert.notEqual(written.disposition, "PROPOSABLE");
+  const felony = answerFor(database, "have you ever been convicted of a felony?");
+  assert.equal(felony.disposition, "EXCLUDED");
+  assert.equal(felony.dispositionReason, "POLICY_EXCLUDED");
+  assert.equal(felony.proposal, null);
+  assert.equal(felony.valueRedacted, true);
+});
+
+test("a combined GitHub-or-website field takes the confirmed GitHub, else the confirmed website, else stays manual", async () => {
+  const linkReport = report([field({ question: "GitHub or personal website", fieldType: "URL", autocomplete: null })]);
+  const github = vaultRow("v-github", "LINKS", "GitHub profile URL", "https://github.com/alex-example");
+  const website = vaultRow("v-website", "LINKS", "Personal website URL", "https://alex.example.test");
+
+  const both = new FakeAnswerPacketDatabase({ vault: [website, github] });
+  await service(both).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: linkReport }));
+  assert.deepEqual(answerFor(both, "github or personal website").proposal, { kind: "SCALAR", value: github.answer });
+
+  const websiteOnly = new FakeAnswerPacketDatabase({ vault: [website] });
+  await service(websiteOnly).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: linkReport }));
+  assert.deepEqual(answerFor(websiteOnly, "github or personal website").proposal, { kind: "SCALAR", value: website.answer });
+  assert.deepEqual(answerFor(websiteOnly, "github or personal website").sourceIds, ["v-website"]);
+
+  const neither = new FakeAnswerPacketDatabase();
+  await service(neither).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: linkReport }));
+  const manual = answerFor(neither, "github or personal website");
+  assert.equal(manual.disposition, "MANUAL_ONLY");
+  assert.equal(manual.dispositionReason, "NO_ELIGIBLE_SOURCE");
+  assert.equal(manual.proposal, null);
+
+  const twoGithubs = new FakeAnswerPacketDatabase({
+    vault: [github, vaultRow("v-github-2", "LINKS", "GitHub URL", "https://github.com/someone-else"), website]
+  });
+  await service(twoGithubs).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: linkReport }));
+  assert.equal(answerFor(twoGithubs, "github or personal website").dispositionReason, "AMBIGUOUS_SOURCE");
+});
+
+test("a sensitive question with nothing saved stays manual and says there is no saved answer", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: ashbyStyleReport() }));
+
+  for (const question of [
+    "are you legally authorized to work in the united states?",
+    "gender",
+    "race/ethnicity",
+    "veteran status",
+    "disability status",
+    "what are your salary expectations?",
+    "are you willing to relocate?",
+    "location"
+  ]) {
+    const answer = answerFor(database, question);
+    assert.equal(answer.disposition, "MANUAL_ONLY", question);
+    assert.equal(answer.proposal, null, question);
+    assert.deepEqual(answer.sourceIds, [], question);
+  }
+  assert.equal(answerFor(database, "gender").dispositionReason, "NO_ELIGIBLE_SOURCE");
+  assert.equal(answerFor(database, "are you legally authorized to work in the united states?").dispositionReason, "NO_ELIGIBLE_SOURCE");
+  // Location is a contact detail: it says the applicant has not confirmed it (D034).
+  assert.equal(answerFor(database, "location").dispositionReason, "UNCONFIRMED_APPLICANT_CONTACT");
+});
+
+test("masked, inactive or wrongly filed saved answers are never used for sensitive questions", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-gender", "EEO", "Gender", "Female", { sensitive: true }),
+      vaultRow("v-veteran", "EEO", "Veteran status", "I am not a protected veteran", { isActive: false }),
+      vaultRow("v-race", "GENERAL", "Race/Ethnicity", "Asian"),
+      vaultRow("v-workauth", "EEO", "Are you legally authorized to work in the United States?", "Yes"),
+      vaultRow("v-salary", "OTHER", "Desired salary", "$1")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: ashbyStyleReport() }));
+
+  for (const question of [
+    "gender",
+    "veteran status",
+    "race/ethnicity",
+    "are you legally authorized to work in the united states?",
+    "what are your salary expectations?"
+  ]) {
+    const answer = answerFor(database, question);
+    assert.equal(answer.disposition, "MANUAL_ONLY", question);
+    assert.equal(answer.dispositionReason, "NO_ELIGIBLE_SOURCE", question);
+  }
+});
+
+test("a dropdown is proposed only when exactly one enabled option matches the saved answer", async () => {
+  const gender = vaultRow("v-gender", "EEO", "Gender", "  non-BINARY ");
+  const formWith = (choices: Array<{ label: string; disabled: boolean }>) =>
+    report([field({ question: "Gender", fieldType: "SELECT_ONE", autocomplete: null, choices })]);
+
+  const exact = new FakeAnswerPacketDatabase({ vault: [gender] });
+  await service(exact).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: formWith([{ label: "Male", disabled: false }, { label: "Non-binary", disabled: false }])
+  }));
+  assert.deepEqual(answerFor(exact, "gender").proposal, {
+    kind: "OPTIONS",
+    optionKeys: [choiceKey(exact, "gender", "Non-binary")]
+  });
+
+  const noMatch = new FakeAnswerPacketDatabase({ vault: [gender] });
+  await service(noMatch).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: formWith([{ label: "Male", disabled: false }, { label: "Non-binary / third gender", disabled: false }])
+  }));
+  assert.equal(answerFor(noMatch, "gender").disposition, "MANUAL_ONLY");
+  assert.equal(answerFor(noMatch, "gender").dispositionReason, "INVALID_SOURCE_VALUE");
+  assert.equal(answerFor(noMatch, "gender").proposal, null);
+
+  const disabled = new FakeAnswerPacketDatabase({ vault: [gender] });
+  await service(disabled).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: formWith([{ label: "Male", disabled: false }, { label: "Non-binary", disabled: true }])
+  }));
+  assert.equal(answerFor(disabled, "gender").dispositionReason, "INVALID_SOURCE_VALUE");
+});
+
+test("location dropdowns use the confirmed country and state", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-city", "CONTACT", "City", "Austin"),
+      vaultRow("v-region", "CONTACT", "State or region", "Texas"),
+      vaultRow("v-country", "CONTACT", "Country", "United States")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      field({ question: "City", fieldType: "TEXT", autocomplete: null }),
+      choiceField("State", ["California", "Texas", "Washington"]),
+      choiceField("Country", ["Canada", "United States", "United Kingdom"])
+    ])
+  }));
+  assert.deepEqual(answerFor(database, "city").proposal, { kind: "SCALAR", value: "Austin" });
+  assert.deepEqual(answerFor(database, "state").proposal, {
+    kind: "OPTIONS",
+    optionKeys: [choiceKey(database, "state", "Texas")]
+  });
+  assert.deepEqual(answerFor(database, "country").proposal, {
+    kind: "OPTIONS",
+    optionKeys: [choiceKey(database, "country", "United States")]
+  });
+});
+
+test("a saved work-authorization answer is used only for the same country", async () => {
+  const us = vaultRow("v-us", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes");
+  const uk = vaultRow("v-uk", "WORK_AUTHORIZATION", "Do you have the right to work in the UK?", "No");
+  const ask = (question: string) => report([field({ question, fieldType: "TEXT", autocomplete: null })]);
+
+  const otherCountry = new FakeAnswerPacketDatabase({ vault: [us] });
+  await service(otherCountry).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: ask("Are you legally authorized to work in the United Kingdom?")
+  }));
+  const manual = answerFor(otherCountry, "are you legally authorized to work in the united kingdom?");
+  assert.equal(manual.disposition, "MANUAL_ONLY");
+  assert.equal(manual.dispositionReason, "NO_ELIGIBLE_SOURCE");
+
+  const sameCountry = new FakeAnswerPacketDatabase({ vault: [uk, us] });
+  await service(sameCountry).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: ask("Are you authorized to work in the US?")
+  }));
+  assert.deepEqual(answerFor(sameCountry, "are you authorized to work in the us?").proposal, { kind: "SCALAR", value: "Yes" });
+
+  const unnamed = new FakeAnswerPacketDatabase({ vault: [uk, us] });
+  await service(unnamed).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: ask("Are you legally authorized to work?")
+  }));
+  assert.equal(answerFor(unnamed, "are you legally authorized to work?").dispositionReason, "AMBIGUOUS_SOURCE");
+});
+
+test("the Vault is read only for the saved-answer families the form needs", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([choiceField("Gender", GENDER_CHOICES)])
+  }));
+  const vaultQueryValues = database.queryValues.find((_, index) =>
+    database.queryLog[index].includes('FROM "ApplicationAnswer"')
+  );
+  // userId, links, availability, contact, work authorization, EEO, compensation
+  assert.deepEqual(vaultQueryValues, [USER_ID, false, false, false, false, true, false]);
+});
+
+test("criminal history and date of birth stay excluded and redacted even with a saved answer", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-felony", "WORK_AUTHORIZATION", "Have you ever been convicted of a felony?", "No"),
+      vaultRow("v-dob", "EEO", "Date of birth", "1990-01-01")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      choiceField("Have you ever been convicted of a felony?", YES_NO),
+      field({ question: "Date of birth", fieldType: "TEXT", autocomplete: null })
+    ])
+  }));
+  for (const question of ["have you ever been convicted of a felony?", "date of birth"]) {
+    const answer = answerFor(database, question);
+    assert.equal(answer.disposition, "EXCLUDED", question);
+    assert.equal(answer.valueRedacted, true, question);
+    assert.equal(answer.proposal, null, question);
+  }
+  assert.equal(database.queryLog.some((query) => query.includes('FROM "ApplicationAnswer"')), false);
+});
+
+test("a saved contact row about something else never becomes an email or phone source", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      contactRow("vault-contact-email", "Email address", "alex@example.test"),
+      contactRow("vault-contact-phone", "Phone number", "+1 555 555 0100"),
+      contactRow("vault-contact-other", "Apartment or suite", "Suite 4")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: contactReport() }));
+
+  assert.deepEqual(answerFor(database, "email").sourceIds, ["vault-contact-email"]);
+  assert.deepEqual(answerFor(database, "phone").sourceIds, ["vault-contact-phone"]);
 });

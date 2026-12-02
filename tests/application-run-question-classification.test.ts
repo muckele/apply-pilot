@@ -31,7 +31,8 @@ function classify(
 
 test("classifier exports the complete closed V1 value sets and version", () => {
   // Version 2: contact fields are proposable from confirmed applicant details (D034).
-  assert.equal(CLASSIFIER_VERSION, 2);
+  // Version 3: QA-1 (D039) adds more labels and the applicant's own saved answers.
+  assert.equal(CLASSIFIER_VERSION, 3);
   assert.deepEqual(APPLICATION_QUESTION_CLASSIFICATIONS, [
     "CONTACT",
     "PROFESSIONAL_LINK",
@@ -184,7 +185,9 @@ test("every classification has a deterministic high-signal rule and semantic key
 });
 
 test("specific eligibility and applicant-status rules take restrictive precedence", () => {
-  assert.deepEqual(classify("Are you legally authorized to work?"), {
+  // On a text or dropdown field this is now proposable from the applicant's own saved answer
+  // only (QA-1, D039); radio buttons keep the exclusion until Fill can set them.
+  assert.deepEqual(classify("Are you legally authorized to work?", { fieldType: "RADIO_GROUP" }), {
     classification: "WORK_AUTHORIZATION",
     semanticFieldKey: "eligibility.work_authorization",
     permittedDisposition: "EXCLUDED",

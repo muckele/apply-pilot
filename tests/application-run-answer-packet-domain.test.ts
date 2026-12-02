@@ -435,15 +435,14 @@ test("source fingerprints bind all provenance components without returning plain
   });
   assert.notEqual(vaultHashValue.sourceFingerprint, documentHashValue.sourceFingerprint);
 
-  for (const sourceCategory of [
-    "GENERAL",
-    "OTHER",
-    "EEO",
-    "WORK_AUTHORIZATION",
-    "COMPENSATION",
-    "EXPERIENCE"
-  ]) {
+  for (const sourceCategory of ["GENERAL", "OTHER", "EXPERIENCE"]) {
     assert.throws(() => computeApplicationAnswerSourceFingerprint({ ...input, sourceCategory }));
+  }
+  // D039 decision 1 (QA-1): the applicant's own saved work-authorization, self-identification and
+  // salary answers are Answer Vault sources, each fingerprinted under its own category.
+  for (const sourceCategory of ["WORK_AUTHORIZATION", "EEO", "COMPENSATION"]) {
+    const saved = computeApplicationAnswerSourceFingerprint({ ...input, sourceCategory });
+    assert.notEqual(saved.sourceFingerprint, baseline.sourceFingerprint);
   }
 
   assert.doesNotThrow(() =>

@@ -51,7 +51,10 @@ export type ApplicationAnswerDispositionReason =
   (typeof APPLICATION_ANSWER_DISPOSITION_REASONS)[number];
 
 // 2: CONTACT is proposable from the applicant's own confirmed details (D034).
-export const CLASSIFIER_VERSION = 2 as const;
+// 3: QA-1 (D039): "Name", city/region/country/location and combined GitHub-or-website labels;
+//    work authorization, sponsorship, voluntary self-identification, salary expectation and
+//    relocation are proposable only from the applicant's own saved answer.
+export const CLASSIFIER_VERSION = 3 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -90,6 +93,8 @@ type Evidence = Readonly<{
   section: Tokens;
   help: Tokens;
   autocomplete: string | null;
+  // True only when `question` is the field's own label, not section or help text read as one.
+  primaryLabel?: boolean;
 }>;
 type SemanticMatch = Readonly<{
   classification: ApplicationQuestionClassification;
@@ -984,6 +989,50 @@ function sponsorshipMatch(evidence: Evidence): SemanticMatch | null {
   return semanticMatch("SPONSORSHIP", "eligibility.sponsorship");
 }
 
+function withoutPhrase(tokens: Tokens, phrase: Tokens): Tokens {
+  const result: string[] = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    if (phrase.every((token, offset) => tokens[index + offset] === token)) {
+      // A separator keeps the words on either side from joining into a new phrase.
+      result.push("\0");
+      index += phrase.length - 1;
+    } else {
+      result.push(tokens[index]);
+    }
+  }
+  return result;
+}
+
+// QA-1: "Will you require sponsorship for employment visa status (e.g., H-1B visa status)?"
+// names the visa being sponsored; it does not also ask for the applicant's immigration status.
+// That holds only when "visa status" is the sole immigration wording and is never the
+// applicant's own ("your visa status", "current visa status").
+function isSponsoredVisaStatusWording(evidence: Evidence): boolean {
+  const lanes = [evidence.question, ...(isGenericQuestion(evidence.question) ? [evidence.section, evidence.help] : [])];
+  if (
+    lanes.some((tokens) =>
+      containsAnyPhrase(tokens, [
+        ["your", "visa", "status"],
+        ["current", "visa", "status"],
+        ["present", "visa", "status"],
+        ["what", "visa", "status"],
+        ["which", "visa", "status"]
+      ])
+    )
+  ) {
+    return false;
+  }
+  const visaStatus = ["visa", "status"];
+  return (
+    citizenshipMatch({
+      question: withoutPhrase(evidence.question, visaStatus),
+      section: withoutPhrase(evidence.section, visaStatus),
+      help: withoutPhrase(evidence.help, visaStatus),
+      autocomplete: evidence.autocomplete
+    }) === null
+  );
+}
+
 function workAuthorizationMatch(evidence: Evidence): SemanticMatch | null {
   const phrases = [
     ["authorized", "to", "work"],
@@ -1389,12 +1438,128 @@ function contactMatch(evidence: Evidence, fieldType: ClassifierFieldType): Seman
   for (const rule of rules) {
     if (questionOrGenericContext(evidence, rule.phrases)) semanticFieldKeys.push(rule.key);
   }
+  // QA-1: a label that is only "Name" ("Your name", "What is your name?") asks for the
+  // applicant's full name, and bare location labels ask where the applicant lives. These are
+  // exact labels, so "Reference name", "Company name" or "Office location" never match. They count
+  // only as the field's own label: "Name: D'Arcy" in help text is not a second field.
+  if (evidence.primaryLabel === true) {
+    for (const rule of EXACT_CONTACT_LABEL_RULES) {
+      if (matchesExactFieldRequest(evidence.question, rule.labels)) semanticFieldKeys.push(rule.key);
+    }
+  }
   return uniqueSemanticMatch("CONTACT", semanticFieldKeys);
+}
+
+const EXACT_CONTACT_LABEL_RULES: readonly Readonly<{ labels: readonly Tokens[]; key: string }>[] = [
+  { labels: [["name"]], key: "contact.name.full" },
+  {
+    labels: [["city"], ["current", "city"], ["city", "of", "residence"], ["town", "or", "city"]],
+    key: "contact.address.city"
+  },
+  {
+    labels: [
+      ["state"],
+      ["province"],
+      ["region"],
+      ["state", "province"],
+      ["state", "or", "province"],
+      ["province", "or", "state"],
+      ["state", "region"],
+      ["state", "or", "region"]
+    ],
+    key: "contact.address.region"
+  },
+  {
+    labels: [
+      ["country"],
+      ["country", "of", "residence"],
+      ["current", "country"],
+      ["country", "region"],
+      ["country", "or", "region"]
+    ],
+    key: "contact.address.country"
+  },
+  {
+    labels: [
+      ["location"],
+      ["current", "location"],
+      ["where", "are", "you", "located"],
+      ["where", "are", "you", "currently", "located"],
+      ["where", "are", "you", "based"],
+      ["where", "do", "you", "live"]
+    ],
+    key: "contact.location"
+  }
+];
+
+const LOCATION_CONTACT_KEYS = new Set([
+  "contact.address.city",
+  "contact.address.region",
+  "contact.address.country",
+  "contact.location"
+]);
+
+const COMBINED_CODE_PROFILE_PARTS: readonly Tokens[] = [
+  ["github"],
+  ["github", "profile"],
+  ["github", "url"],
+  ["github", "link"]
+];
+const COMBINED_WEBSITE_PARTS: readonly Tokens[] = [
+  ["website"],
+  ["website", "url"],
+  ["personal", "website"],
+  ["personal", "website", "url"],
+  ["personal", "site"]
+];
+const COMBINED_LINK_CONNECTORS: readonly Tokens[] = [[], ["or"], ["and", "or"]];
+const COMBINED_LINK_SUFFIXES: readonly Tokens[] = [[], ["url"], ["link"]];
+
+function withoutLinkRequestPrefix(tokens: Tokens): Tokens {
+  let cursor = 0;
+  if (tokens[cursor] === "please") cursor += 1;
+  if (tokens[cursor] === "what" && tokens[cursor + 1] === "is" && tokens[cursor + 2] === "your") {
+    cursor += 3;
+  } else if (
+    PROFESSIONAL_LINK_REQUEST_ACTIONS.includes(
+      tokens[cursor] as (typeof PROFESSIONAL_LINK_REQUEST_ACTIONS)[number]
+    )
+  ) {
+    cursor += 1;
+    if (["a", "an", "the", "your"].includes(tokens[cursor] ?? "")) cursor += 1;
+  } else if (tokens[cursor] === "your") {
+    cursor += 1;
+  }
+  return tokens.slice(cursor);
+}
+
+// QA-1: "GitHub or personal website" (either order, "/" or "or") is one field. Fill proposes the
+// confirmed GitHub, otherwise the confirmed website. Any other pairing stays ambiguous.
+function isCombinedCodeProfileOrWebsiteLabel(tokens: Tokens): boolean {
+  const label = withoutLinkRequestPrefix(tokens);
+  for (const [first, second] of [
+    [COMBINED_CODE_PROFILE_PARTS, COMBINED_WEBSITE_PARTS],
+    [COMBINED_WEBSITE_PARTS, COMBINED_CODE_PROFILE_PARTS]
+  ] as const) {
+    for (const left of first) {
+      for (const connector of COMBINED_LINK_CONNECTORS) {
+        for (const right of second) {
+          for (const suffix of COMBINED_LINK_SUFFIXES) {
+            if (sameTokens(label, [...left, ...connector, ...right, ...suffix])) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function professionalLinkMatch(evidence: Evidence, fieldType: ClassifierFieldType): SemanticMatch | null {
   if (fieldType !== "URL" && fieldType !== "TEXT" && fieldType !== "UNSUPPORTED") {
     return null;
+  }
+  if (isCombinedCodeProfileOrWebsiteLabel(evidence.question)) {
+    return semanticMatch("PROFESSIONAL_LINK", "professional.code_profile_or_website");
   }
   const linkedInLabels = [
     ["linkedin"],
@@ -1846,8 +2011,11 @@ function classifyEvidence(evidence: Evidence, fieldType: ClassifierFieldType): C
   // incidental visa/work-authorization wording and a certification wrapper. An
   // independent second meaning is still ambiguous and cannot gain authority.
   if (sponsorship) {
+    const visaStatusIsSponsored = isSponsoredVisaStatusWording(evidence);
     const independentExcluded = distinctExcluded.filter(
-      (match) => match.classification !== "WORK_AUTHORIZATION"
+      (match) =>
+        match.classification !== "WORK_AUTHORIZATION" &&
+        !(visaStatusIsSponsored && match.semanticFieldKey === "eligibility.immigration_status")
     );
     const independentLower = distinctTextualLower.filter(
       (match) => !isIncidentalLegalWrapper(match)
@@ -1911,7 +2079,7 @@ function observeSource(
   // for unrelated section/help text while retaining source provenance. The
   // primary question may use the actual control type for direct-label grammar.
   const result = classifyEvidence(
-    { question: semanticTokens, section: [], help: [], autocomplete: null },
+    { question: semanticTokens, section: [], help: [], autocomplete: null, primaryLabel: source === "question" },
     fieldType
   );
   return result.classification === "UNKNOWN" ||
@@ -1938,11 +2106,18 @@ function isCompatibleContextObservation(
     return true;
   }
   return (
-    observation.source !== "question" &&
-    base.classification === "AVAILABILITY" &&
-    base.semanticFieldKey?.startsWith("availability.") === true &&
-    observation.result.classification === "AVAILABILITY" &&
-    observation.result.semanticFieldKey === "availability.general"
+    (observation.source !== "question" &&
+      base.classification === "AVAILABILITY" &&
+      base.semanticFieldKey?.startsWith("availability.") === true &&
+      observation.result.classification === "AVAILABILITY" &&
+      observation.result.semanticFieldKey === "availability.general") ||
+    // QA-1: a "Location" heading over City / State / Country groups those fields.
+    (observation.source !== "question" &&
+      base.classification === "CONTACT" &&
+      base.semanticFieldKey !== null &&
+      LOCATION_CONTACT_KEYS.has(base.semanticFieldKey) &&
+      observation.result.classification === "CONTACT" &&
+      observation.result.semanticFieldKey === "contact.location")
   );
 }
 
@@ -2928,7 +3103,8 @@ function hasCrossSourceCodePlatformConflict(sourceTokens: readonly Tokens[]): bo
 
 function hasProposerConcept(
   classification: ApplicationQuestionClassification,
-  tokens: Tokens
+  tokens: Tokens,
+  semanticFieldKey: string | null
 ): boolean {
   switch (classification) {
     case "CONTACT":
@@ -2942,7 +3118,12 @@ function hasProposerConcept(
         "surname",
         "tel",
         "telephone"
-      ]);
+      ]) ||
+        // A location field's context that names a place without naming the applicant ("Country
+        // where the role is based") may be about something else.
+        (semanticFieldKey !== null &&
+          LOCATION_CONTACT_KEYS.has(semanticFieldKey) &&
+          containsAnyToken(tokens, ["city", "country", "location", "province", "region", "state", "town"]));
     case "PROFESSIONAL_LINK":
       return containsAnyToken(tokens, [
         "github",
@@ -3949,7 +4130,7 @@ function assessProposerContextTokens(
     !compatibleResult &&
     semanticMatches.length === 0 &&
     presentationClassifications.length === 0 &&
-    hasProposerConcept(base.classification, semanticTokens) &&
+    hasProposerConcept(base.classification, semanticTokens, base.semanticFieldKey) &&
     !(containsApplicantOrientation(semanticTokens) || containsAnyToken(semanticTokens, FIELD_REQUEST_ACTIONS))
   ) {
     return { unsafe: true, recognized: semanticMatches.length > 0 };
@@ -4075,12 +4256,256 @@ function hasTargetedSourceRisk(
   }
 }
 
+// QA-1 (D039 decision 1): these questions may be answered only with the applicant's own saved
+// answer for the same key, typed exactly as saved, never written by or sent to AI. Every other
+// sensitive meaning (citizenship, criminal history, date of birth, sexual orientation, other
+// protected characteristics) stays excluded, and legal attestations stay manual.
+const SAVED_ANSWER_KEYS: ReadonlyMap<ApplicationQuestionClassification, readonly string[]> = new Map([
+  ["WORK_AUTHORIZATION", ["eligibility.work_authorization"]],
+  ["SPONSORSHIP", ["eligibility.sponsorship"]],
+  ["DEMOGRAPHIC", ["demographic.gender", "demographic.race_ethnicity", "demographic.pronouns"]],
+  ["DISABILITY", ["eligibility.disability_status"]],
+  ["VETERAN", ["eligibility.veteran_status"]],
+  ["COMPENSATION", ["compensation.expectation"]],
+  ["RELOCATION", ["relocation.willingness"]]
+]);
+
+// Controls Fill can set today. Radio buttons and boxes keep their exclusion until the writer
+// supports them (QA-2).
+const SAVED_ANSWER_FIELD_TYPES = new Set<ClassifierFieldType>(["TEXT", "TEXTAREA", "SELECT_ONE"]);
+
+// A saved answer is the applicant's own. Any sign the question is about another person keeps it
+// excluded. Help text is long EEO prose, so it is read only when the question itself is generic.
+const SAVED_ANSWER_NON_APPLICANT_OWNERS = [
+  "brother",
+  "child",
+  "dependant",
+  "dependent",
+  "emergency",
+  "family",
+  "father",
+  "friend",
+  "guardian",
+  "household",
+  "husband",
+  "kin",
+  "mother",
+  "parent",
+  "partner",
+  "reference",
+  "referee",
+  "referral",
+  "referrer",
+  "relative",
+  "sibling",
+  "sister",
+  "spouse",
+  "wife"
+] as const;
+
+function savedAnswerMeaningLanes(evidence: Evidence): readonly Tokens[] {
+  return isGenericQuestion(evidence.question)
+    ? [evidence.section, evidence.help].filter((tokens) => tokens.length > 0)
+    : [evidence.question];
+}
+
+function laneMatches(tokens: Tokens): readonly SemanticMatch[] {
+  // Bare labels count here too, so a second field label always conflicts.
+  const evidence: Evidence = { question: tokens, section: [], help: [], autocomplete: null, primaryLabel: true };
+  return [
+    sponsorshipMatch(evidence),
+    workAuthorizationMatch(evidence),
+    citizenshipMatch(evidence),
+    compensationMatch(evidence),
+    demographicMatch(evidence),
+    disabilityMatch(evidence),
+    veteranMatch(evidence),
+    criminalHistoryMatch(evidence),
+    legalAttestationMatch(evidence),
+    relocationMatch(evidence),
+    contactMatch(evidence, "TEXT"),
+    documentMatch(evidence, "TEXT"),
+    experienceMatch(evidence),
+    educationMatch(evidence),
+    skillMatch(evidence),
+    professionalLinkMatch(evidence, "TEXT"),
+    availabilityMatch(evidence)
+  ].filter((match): match is SemanticMatch => match !== null);
+}
+
+// Words for each protected topic. A saved answer covers one topic, so a label that also names
+// another ("Gender and race/ethnicity", "Are you a citizen or authorized to work?") stays excluded
+// even where the keyword rules above see only one meaning.
+const PROTECTED_TOPIC_TOKENS: Readonly<Record<string, readonly string[]>> = {
+  gender: ["gender", "genders", "sex"],
+  race: ["ethnic", "ethnicity", "ethnicities", "hispanic", "latina", "latino", "latinx", "race", "races", "racial"],
+  pronouns: ["pronoun", "pronouns"],
+  disability: ["disabilities", "disability", "disabled"],
+  veteran: ["armed", "military", "veteran", "veterans"],
+  other: [
+    "age",
+    "ancestry",
+    "birth",
+    "birthdate",
+    "citizen",
+    "citizens",
+    "citizenship",
+    "conviction",
+    "convictions",
+    "criminal",
+    "felony",
+    "lgbtq",
+    "marital",
+    "nationality",
+    "orientation",
+    "pregnancy",
+    "religion",
+    "religious",
+    "transgender"
+  ]
+};
+
+const SAVED_ANSWER_TOPIC: Readonly<Record<string, string | null>> = {
+  "eligibility.work_authorization": null,
+  "eligibility.sponsorship": null,
+  "demographic.gender": "gender",
+  "demographic.race_ethnicity": "race",
+  "demographic.pronouns": "pronouns",
+  "eligibility.disability_status": "disability",
+  "eligibility.veteran_status": "veteran",
+  "compensation.expectation": null,
+  "relocation.willingness": null
+};
+
+function namesAnotherProtectedTopic(semanticFieldKey: string, tokens: Tokens): boolean {
+  const ownTopic = SAVED_ANSWER_TOPIC[semanticFieldKey] ?? null;
+  return Object.entries(PROTECTED_TOPIC_TOKENS).some(
+    ([topic, words]) => topic !== ownTopic && containsAnyToken(tokens, words)
+  );
+}
+
+// Returns whether this reading's meaning lanes ask only the saved-answer question, and whether
+// they ask it at all.
+function savedAnswerMeaning(
+  result: ClassificationResult,
+  evidence: Evidence
+): Readonly<{ conflicting: boolean; found: boolean }> {
+  const lanes = savedAnswerMeaningLanes(evidence);
+  let found = false;
+  const conflicting = { conflicting: true, found: false } as const;
+  for (const tokens of lanes) {
+    if (namesAnotherProtectedTopic(result.semanticFieldKey ?? "", tokens)) return conflicting;
+    const sponsoredVisaStatus =
+      result.classification === "SPONSORSHIP" &&
+      isSponsoredVisaStatusWording({ question: tokens, section: [], help: [], autocomplete: null });
+    for (const match of laneMatches(tokens)) {
+      if (match.classification === result.classification && match.semanticFieldKey === result.semanticFieldKey) {
+        found = true;
+      } else if (!(sponsoredVisaStatus && match.semanticFieldKey === "eligibility.immigration_status")) {
+        return conflicting;
+      }
+    }
+    switch (result.classification) {
+      case "WORK_AUTHORIZATION":
+        // "Authorized to work ... without sponsorship" depends on more than the saved answer.
+        if (containsAnyToken(tokens, ["sponsor", "sponsored", "sponsoring", "sponsorship", "visa", "visas"])) {
+          return conflicting;
+        }
+        break;
+      case "COMPENSATION":
+        if (containsAnyToken(tokens, ["current", "historical", "history", "last", "past", "previous", "prior"])) {
+          return conflicting;
+        }
+        break;
+      case "RELOCATION":
+        // A saved willingness to relocate says nothing about one named place.
+        if (
+          tokens.some(
+            (token, index) =>
+              ["relocate", "relocating", "relocation"].includes(token) &&
+              ["in", "near", "to", "within"].includes(tokens[index + 1] ?? "")
+          )
+        ) {
+          return conflicting;
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return { conflicting: false, found };
+}
+
+function hasSavedAnswerOwnerRisk(evidence: Evidence): boolean {
+  const lanes = isGenericQuestion(evidence.question)
+    ? [evidence.section, evidence.help]
+    : [evidence.question, evidence.section];
+  return lanes.some(
+    (tokens) =>
+      tokens.some((token) => isNonApplicantOwnerToken(token, SAVED_ANSWER_NON_APPLICANT_OWNERS)) ||
+      containsAnyPhrase(tokens, [
+        ["someone", "else"],
+        ["another", "person"],
+        ["other", "person"],
+        ["third", "party"],
+        ["next", "of", "kin"]
+      ]) ||
+      hasExplicitOtherApplicantScope(tokens)
+  );
+}
+
+// The classifier first settles every reading of the label exactly as before (an excluded meaning
+// wins; anything ambiguous fails closed). Only then may a saved-answer meaning be lifted, and only
+// if every reading (each way punctuation can join or split words) asks that one question, about
+// the applicant, with no identifier, no contradicting autocomplete and no second protected topic.
+function liftToSavedAnswer(
+  result: ClassificationResult,
+  readings: readonly ClassificationInput[]
+): ClassificationResult {
+  const keys = SAVED_ANSWER_KEYS.get(result.classification);
+  if (keys === undefined || result.semanticFieldKey === null || !keys.includes(result.semanticFieldKey)) {
+    return result;
+  }
+  if (
+    readings.length === 0 ||
+    result.permittedDisposition !== permittedDispositionForClassification(result.classification) ||
+    result.dispositionReason !== dispositionReasonForClassification(result.classification) ||
+    !SAVED_ANSWER_FIELD_TYPES.has(readings[0].fieldType)
+  ) {
+    return result;
+  }
+  let found = false;
+  for (const reading of readings) {
+    const evidence: Evidence = {
+      question: tokenize(reading.question),
+      section: tokenize(reading.sectionHeading),
+      help: tokenize(reading.helpText),
+      autocomplete: comparisonValue(reading.autocomplete)
+    };
+    // Autocomplete naming any other value (email, name, bday, ...) contradicts the label.
+    if (evidence.autocomplete !== null && !["", "off", "on"].includes(evidence.autocomplete)) return result;
+    if (hasSavedAnswerOwnerRisk(evidence)) return result;
+    if (
+      [reading.question, reading.sectionHeading, reading.helpText].some(
+        (source) => containsSensitiveIdentifier(tokenize(source)) && !isClearSensitiveProhibition(source)
+      )
+    ) {
+      return result;
+    }
+    const meaning = savedAnswerMeaning(result, evidence);
+    if (meaning.conflicting) return result;
+    found ||= meaning.found;
+  }
+  return found ? { ...result, permittedDisposition: "PROPOSABLE", dispositionReason: null } : result;
+}
+
 function classifyProjectedApplicationQuestion(input: ClassificationInput): ClassificationResult {
   const evidence: Evidence = {
     question: tokenize(input.question),
     section: tokenize(input.sectionHeading),
     help: tokenize(input.helpText),
-    autocomplete: comparisonValue(input.autocomplete)
+    autocomplete: comparisonValue(input.autocomplete),
+    primaryLabel: true
   };
   const base = classifyEvidence(evidence, input.fieldType);
   const observations = (
@@ -4154,7 +4579,13 @@ function classifyProjectedApplicationQuestion(input: ClassificationInput): Class
       return ambiguousMatch();
     }
     const refined = classifyEvidence(
-      { question: orientedRefinement.tokens, section: [], help: [], autocomplete: null },
+      {
+        question: orientedRefinement.tokens,
+        section: [],
+        help: [],
+        autocomplete: null,
+        primaryLabel: orientedRefinement.source === "question"
+      },
       input.fieldType
     );
     if (
@@ -4214,7 +4645,13 @@ function classifyProjectedApplicationQuestion(input: ClassificationInput): Class
       return base;
     }
     const reconciled = classifyEvidence(
-      { question: observation.tokens, section: [], help: [], autocomplete: null },
+      {
+        question: observation.tokens,
+        section: [],
+        help: [],
+        autocomplete: null,
+        primaryLabel: observation.source === "question"
+      },
       input.fieldType
     );
     if (
@@ -4296,6 +4733,7 @@ function classifyWithAsciiPolicySkeleton(input: ClassificationInput): Classifica
   if (totalSlotCount > MAX_ASCII_POLICY_AMBIGUITY_RUNS) return ambiguousMatch();
 
   const interpretationCount = 1 << totalSlotCount;
+  const readings: ClassificationInput[] = [input];
   for (let mask = 0; mask < interpretationCount; mask += 1) {
     const renderedSources = templates.map(({ value, template, offset }) =>
       value === null ? null : renderAsciiPolicySkeleton(template, mask, offset)
@@ -4307,6 +4745,7 @@ function classifyWithAsciiPolicySkeleton(input: ClassificationInput): Classifica
       autocomplete: renderedSources[3],
       fieldType: input.fieldType
     };
+    readings.push(projected);
     const projectedResult = classifyProjectedApplicationQuestion(projected);
     // Separating a genuine accent can merely destroy an already-bound safe
     // semantic label (for example résumé -> re sume). That is not hostile
@@ -4320,9 +4759,22 @@ function classifyWithAsciiPolicySkeleton(input: ClassificationInput): Classifica
     ) {
       continue;
     }
+    // Likewise, joining a separator can merge a bound label into one meaningless word
+    // ("Race/Ethnicity" -> "raceethnicity", "State/Province" -> "stateprovince"). A projection
+    // with no meaning at all exposes nothing restrictive; projections that expose any meaning,
+    // ambiguity, exclusion or other-person scope still reconcile restrictively.
+    if (
+      exact.permittedDisposition === "PROPOSABLE" &&
+      exact.semanticFieldKey !== null &&
+      projectedResult.classification === "UNKNOWN" &&
+      projectedResult.semanticFieldKey === null &&
+      projectedResult.dispositionReason === "UNKNOWN_QUESTION"
+    ) {
+      continue;
+    }
     reconciled = reconcileClassifierSecurityProjections(reconciled, projectedResult);
   }
-  return reconciled;
+  return liftToSavedAnswer(reconciled, readings);
 }
 
 export function classifyApplicationQuestion(input: ClassificationInput): ClassificationResult {

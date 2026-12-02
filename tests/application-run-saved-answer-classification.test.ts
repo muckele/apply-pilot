@@ -1,0 +1,278 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+
+import {
+  CLASSIFIER_VERSION,
+  classifyApplicationQuestion,
+  permittedDispositionForClassification,
+  type ClassificationInput
+} from "@/lib/application-runs/question-classification";
+
+// QA-1 (D039): Fill proposes more of the applicant's own answers. All labels below are synthetic.
+
+function classify(question: string | null, overrides: Partial<ClassificationInput> = {}) {
+  return classifyApplicationQuestion({
+    question,
+    sectionHeading: null,
+    helpText: null,
+    autocomplete: null,
+    fieldType: "TEXT",
+    ...overrides
+  });
+}
+
+function proposable(classification: string, semanticFieldKey: string) {
+  return { classification, semanticFieldKey, permittedDisposition: "PROPOSABLE", dispositionReason: null };
+}
+
+test("QA-1 bumps the classifier version so older inspections go stale", () => {
+  assert.equal(CLASSIFIER_VERSION, 3);
+});
+
+test("a plain Name label asks for the applicant's full name", () => {
+  for (const question of ["Name", "Name *", "Your name", "What is your name?", "Please enter your name"]) {
+    assert.deepEqual(classify(question), proposable("CONTACT", "contact.name.full"), question);
+  }
+  assert.deepEqual(classify("Full name"), proposable("CONTACT", "contact.name.full"));
+  assert.deepEqual(classify("First name"), proposable("CONTACT", "contact.name.given"));
+  assert.deepEqual(classify("Last name"), proposable("CONTACT", "contact.name.family"));
+  assert.deepEqual(classify("Preferred name"), proposable("CONTACT", "contact.name.preferred"));
+});
+
+test("someone else's name, or a name that is not a person's, is never the applicant's full name", () => {
+  const cases: ReadonlyArray<readonly [string, Partial<ClassificationInput>]> = [
+    ["Reference name", {}],
+    ["Company name", {}],
+    ["Referrer name", {}],
+    ["Manager name", {}],
+    ["School name", {}],
+    ["Name of your current employer", {}],
+    ["Project name", {}],
+    ["Name", { sectionHeading: "Reference 1" }],
+    ["Name", { sectionHeading: "Emergency contact" }],
+    ["Name", { helpText: "Who referred you to this role?" }]
+  ];
+  for (const [question, overrides] of cases) {
+    assert.notEqual(classify(question, overrides).permittedDisposition, "PROPOSABLE", `${question} ${JSON.stringify(overrides)}`);
+  }
+});
+
+test("a combined GitHub-or-website label is one link field", () => {
+  for (const question of [
+    "GitHub or personal website",
+    "Github or personal website",
+    "GitHub / Personal website",
+    "GitHub or website",
+    "GitHub or personal website URL",
+    "Personal website or GitHub",
+    "Website or GitHub",
+    "Your GitHub or personal website"
+  ]) {
+    for (const fieldType of ["URL", "TEXT"] as const) {
+      assert.deepEqual(
+        classify(question, { fieldType }),
+        proposable("PROFESSIONAL_LINK", "professional.code_profile_or_website"),
+        `${question} (${fieldType})`
+      );
+    }
+  }
+  assert.deepEqual(classify("GitHub profile", { fieldType: "URL" }), proposable("PROFESSIONAL_LINK", "professional.code_profile"));
+  assert.deepEqual(classify("Personal website", { fieldType: "URL" }), proposable("PROFESSIONAL_LINK", "professional.website"));
+});
+
+test("other link combinations and other people's websites stay unproposable", () => {
+  for (const question of [
+    "LinkedIn or GitHub",
+    "GitHub or GitLab",
+    "GitHub or portfolio",
+    "Company website",
+    "Company website or GitHub",
+    "Project website or GitHub",
+    "Your manager's GitHub or personal website"
+  ]) {
+    assert.notEqual(classify(question, { fieldType: "URL" }).permittedDisposition, "PROPOSABLE", question);
+  }
+});
+
+test("city, state or region, country and location are the applicant's own location details", () => {
+  const cases: ReadonlyArray<readonly [string, ClassificationInput["fieldType"], string]> = [
+    ["City", "TEXT", "contact.address.city"],
+    ["Current city", "TEXT", "contact.address.city"],
+    ["State", "TEXT", "contact.address.region"],
+    ["State/Province", "TEXT", "contact.address.region"],
+    ["State or province", "SELECT_ONE", "contact.address.region"],
+    ["Province", "TEXT", "contact.address.region"],
+    ["Region", "TEXT", "contact.address.region"],
+    ["Country", "TEXT", "contact.address.country"],
+    ["Country", "SELECT_ONE", "contact.address.country"],
+    ["Country of residence", "SELECT_ONE", "contact.address.country"],
+    ["Location", "TEXT", "contact.location"],
+    ["Current location", "TEXT", "contact.location"],
+    ["Where are you located?", "TEXT", "contact.location"],
+    ["What is your location?", "TEXT", "contact.location"]
+  ];
+  for (const [question, fieldType, semanticFieldKey] of cases) {
+    assert.deepEqual(classify(question, { fieldType }), proposable("CONTACT", semanticFieldKey), question);
+  }
+});
+
+test("location fields about someone or something else stay unproposable", () => {
+  const cases: ReadonlyArray<readonly [string, Partial<ClassificationInput>]> = [
+    ["Country of citizenship", { fieldType: "SELECT_ONE" }],
+    ["Country code", { fieldType: "SELECT_ONE" }],
+    ["Office location", {}],
+    ["Preferred location", {}],
+    ["Preferred work location", {}],
+    ["Which office location are you applying for?", { fieldType: "SELECT_ONE" }],
+    ["Company city", {}],
+    ["School city", {}],
+    ["City", { sectionHeading: "Emergency contact" }],
+    ["Country", { sectionHeading: "Reference 1" }],
+    ["State", { sectionHeading: "Education" }]
+  ];
+  for (const [question, overrides] of cases) {
+    assert.notEqual(classify(question, overrides).permittedDisposition, "PROPOSABLE", `${question} ${JSON.stringify(overrides)}`);
+  }
+  assert.equal(classify("Country of citizenship", { fieldType: "SELECT_ONE" }).permittedDisposition, "EXCLUDED");
+});
+
+const EEO_SECTION = "Voluntary Self-Identification";
+const EEO_HELP =
+  "We are an equal opportunity employer. All qualified applicants will receive consideration for employment " +
+  "without regard to race, color, religion, sex, national origin, disability or protected veteran status.";
+
+test("work authorization, sponsorship and voluntary self-identification are proposable only as the applicant's saved answer", () => {
+  const cases: ReadonlyArray<readonly [string, Partial<ClassificationInput>, string, string]> = [
+    ["Are you legally authorized to work in the United States?", {}, "WORK_AUTHORIZATION", "eligibility.work_authorization"],
+    ["Are you legally authorized to work?", { fieldType: "SELECT_ONE" }, "WORK_AUTHORIZATION", "eligibility.work_authorization"],
+    ["Will you now or in the future require visa sponsorship?", {}, "SPONSORSHIP", "eligibility.sponsorship"],
+    [
+      "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
+      { fieldType: "SELECT_ONE" },
+      "SPONSORSHIP",
+      "eligibility.sponsorship"
+    ],
+    ["Gender", { fieldType: "SELECT_ONE", sectionHeading: EEO_SECTION, helpText: EEO_HELP }, "DEMOGRAPHIC", "demographic.gender"],
+    ["Gender identity", { fieldType: "SELECT_ONE" }, "DEMOGRAPHIC", "demographic.gender"],
+    ["Race/Ethnicity", { fieldType: "SELECT_ONE", sectionHeading: EEO_SECTION }, "DEMOGRAPHIC", "demographic.race_ethnicity"],
+    ["Pronouns", {}, "DEMOGRAPHIC", "demographic.pronouns"],
+    ["Disability status", { fieldType: "SELECT_ONE", sectionHeading: EEO_SECTION }, "DISABILITY", "eligibility.disability_status"],
+    ["Veteran status", { fieldType: "SELECT_ONE", sectionHeading: EEO_SECTION }, "VETERAN", "eligibility.veteran_status"],
+    ["Protected veteran status", { fieldType: "TEXTAREA" }, "VETERAN", "eligibility.veteran_status"]
+  ];
+  for (const [question, overrides, classification, semanticFieldKey] of cases) {
+    assert.deepEqual(classify(question, overrides), proposable(classification, semanticFieldKey), question);
+  }
+});
+
+test("start date, notice period, relocation and salary expectation are proposable from saved answers", () => {
+  assert.deepEqual(classify("When can you start?"), proposable("AVAILABILITY", "availability.start_date"));
+  assert.deepEqual(classify("Notice period"), proposable("AVAILABILITY", "availability.notice_period"));
+  assert.deepEqual(classify("Are you willing to relocate?"), proposable("RELOCATION", "relocation.willingness"));
+  assert.deepEqual(
+    classify("Are you willing to relocate?", { fieldType: "SELECT_ONE" }),
+    proposable("RELOCATION", "relocation.willingness")
+  );
+  assert.deepEqual(classify("Desired salary"), proposable("COMPENSATION", "compensation.expectation"));
+  assert.deepEqual(classify("What are your salary expectations?"), proposable("COMPENSATION", "compensation.expectation"));
+});
+
+test("saved-answer questions stay unproposable on controls Fill cannot set yet", () => {
+  for (const fieldType of ["RADIO_GROUP", "CHECKBOX_BOOLEAN", "CHECKBOX_GROUP", "SELECT_MANY", "NUMBER", "DATE", "UNSUPPORTED"] as const) {
+    assert.deepEqual(
+      classify("Are you legally authorized to work in the United States?", { fieldType }),
+      {
+        classification: "WORK_AUTHORIZATION",
+        semanticFieldKey: "eligibility.work_authorization",
+        permittedDisposition: "EXCLUDED",
+        dispositionReason: "POLICY_EXCLUDED"
+      },
+      fieldType
+    );
+    assert.equal(classify("Veteran status", { fieldType }).permittedDisposition, "EXCLUDED", fieldType);
+    assert.notEqual(classify("Are you willing to relocate?", { fieldType }).permittedDisposition, "PROPOSABLE", fieldType);
+  }
+});
+
+test("citizenship, criminal history, date of birth and other protected questions stay excluded", () => {
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ["What is your citizenship?", "CITIZENSHIP_IMMIGRATION"],
+    ["Are you a permanent resident?", "CITIZENSHIP_IMMIGRATION"],
+    ["Immigration status", "CITIZENSHIP_IMMIGRATION"],
+    ["Have you ever been convicted of a felony?", "CRIMINAL_HISTORY"],
+    ["Date of birth", "DEMOGRAPHIC"],
+    ["Sexual orientation", "DEMOGRAPHIC"],
+    ["Marital status", "DEMOGRAPHIC"],
+    ["Age", "DEMOGRAPHIC"],
+    ["Religion", "DEMOGRAPHIC"]
+  ];
+  for (const [question, classification] of cases) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      const result = classify(question, { fieldType });
+      assert.equal(result.classification, classification, question);
+      assert.equal(result.permittedDisposition, "EXCLUDED", `${question} (${fieldType})`);
+      assert.equal(result.dispositionReason, "POLICY_EXCLUDED", question);
+    }
+  }
+  assert.deepEqual(classify("I certify the above is accurate", { fieldType: "CHECKBOX_BOOLEAN" }), {
+    classification: "LEGAL_ATTESTATION",
+    semanticFieldKey: "attestation.certification",
+    permittedDisposition: "MANUAL_ONLY",
+    dispositionReason: "LEGAL_ATTESTATION"
+  });
+});
+
+test("a saved answer is never offered for a compound, attested or someone else's sensitive question", () => {
+  const cases: ReadonlyArray<readonly [string, Partial<ClassificationInput>]> = [
+    ["I certify that I am legally authorized to work in the United States", {}],
+    ["Are you authorized to work in the US without sponsorship?", {}],
+    ["Are you authorized to work in the US without visa sponsorship?", {}],
+    ["Will you require sponsorship to obtain work authorization?", {}],
+    ["What is your visa status, and will you require sponsorship?", {}],
+    ["Do you require sponsorship? Please describe your current visa status.", {}],
+    ["Are you a citizen or legally authorized to work?", {}],
+    ["State your veteran status and disability status", {}],
+    ["Gender and race/ethnicity", { fieldType: "SELECT_ONE" }],
+    ["Spouse's veteran status", { fieldType: "SELECT_ONE" }],
+    ["Gender", { fieldType: "SELECT_ONE", sectionHeading: "Emergency contact" }],
+    ["Veteran status", { fieldType: "SELECT_ONE", sectionHeading: "Dependent information" }],
+    ["What is your current and expected salary?", {}],
+    ["Current salary", {}],
+    ["Are you willing to relocate to Austin, Texas?", {}],
+    ["Are you legally authorized to work? Enter your social security number", {}]
+  ];
+  for (const [question, overrides] of cases) {
+    assert.notEqual(classify(question, overrides).permittedDisposition, "PROPOSABLE", `${question} ${JSON.stringify(overrides)}`);
+  }
+});
+
+test("class ceilings used for the Apply Kit's sensitive labels are unchanged", () => {
+  for (const classification of [
+    "CITIZENSHIP_IMMIGRATION",
+    "WORK_AUTHORIZATION",
+    "SPONSORSHIP",
+    "COMPENSATION",
+    "DEMOGRAPHIC",
+    "DISABILITY",
+    "VETERAN",
+    "CRIMINAL_HISTORY"
+  ] as const) {
+    assert.equal(permittedDispositionForClassification(classification), "EXCLUDED", classification);
+  }
+  assert.equal(permittedDispositionForClassification("RELOCATION"), "MANUAL_ONLY");
+});
+
+test("the classifier, packet builder and saved-answer matching never import AI code", () => {
+  for (const path of [
+    "lib/application-runs/question-classification.ts",
+    "lib/application-runs/answer-packet-service.ts",
+    "lib/application-runs/saved-answer-jurisdiction.ts"
+  ]) {
+    const source = readFileSync(path, "utf8");
+    const imports = [...source.matchAll(/from\s+["']([^"']+)["']/g)].map((match) => match[1]);
+    for (const specifier of imports) {
+      assert.equal(/(^|\/)ai(\/|$)|gemini|openai|anthropic/i.test(specifier), false, `${path} imports ${specifier}`);
+    }
+  }
+});

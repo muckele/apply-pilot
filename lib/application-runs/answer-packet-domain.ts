@@ -402,7 +402,7 @@ const applicationAnswerSourceFingerprintInputSchema = z.discriminatedUnion("sour
       sourceType: z.literal("ANSWER_VAULT"),
       sourceId: safeIdentifierSchema,
       sourceRevision: sourceRevisionSchema,
-      sourceCategory: z.enum(["LINKS", "AVAILABILITY", "CONTACT"]),
+      sourceCategory: z.enum(["LINKS", "AVAILABILITY", "CONTACT", "WORK_AUTHORIZATION", "EEO", "COMPENSATION"]),
       exactValue: scalarProposalValueSchema
     })
     .strict(),
