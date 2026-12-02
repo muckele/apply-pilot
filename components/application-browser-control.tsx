@@ -1031,6 +1031,14 @@ export function ApplicationBrowserControl({
         await markMutationUncertainAndReconcile();
         return;
       }
+      if (statusRef.current.fillCommand?.outcome === "REJECTED") {
+        // REJECTED means Fill was refused before any attempt existed (the server refuses inside the
+        // acquisition transaction, or the request was never sent), so nothing was dispatched. Read
+        // Fill status afresh, as a reload would: the pre-Fill snapshot can't re-verify itself.
+        fillMayHaveDispatchedRef.current = false;
+        setFillMayHaveDispatched(false);
+        updateFillStatusLoad((current) => ({ ...current, status: null, verified: false }));
+      }
 
       const [fillStatusRefresh] = await Promise.all([
         fetchFillStatus(expectedGeneration),
@@ -1083,6 +1091,7 @@ export function ApplicationBrowserControl({
     lastAcceptedInspection,
     readFillMode,
     setControlConnection,
+    updateFillStatusLoad,
     updateReviewLoad
   ]);
 
