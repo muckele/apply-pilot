@@ -4,6 +4,20 @@
   // lib/browser-extension/messages.ts
   var PANEL_CHANNEL = "apply-pilot-panel/v1";
 
+  // lib/application-runs/saved-answer-fill.ts
+  var SAVED_ANSWER_FILL_CLASSIFICATIONS = /* @__PURE__ */ new Set([
+    "CONTACT",
+    "PROFESSIONAL_LINK",
+    "AVAILABILITY",
+    "RELOCATION",
+    "WORK_AUTHORIZATION",
+    "SPONSORSHIP",
+    "COMPENSATION",
+    "DEMOGRAPHIC",
+    "DISABILITY",
+    "VETERAN"
+  ]);
+
   // lib/browser-extension/panel-model.ts
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
@@ -48,13 +62,18 @@
     if (proposal.kind === "DOCUMENT_REFERENCE") return "Your approved document";
     return null;
   }
+  function readyToFill(answer) {
+    if (!hasProposal(answer) || answer.proposal.kind === "DOCUMENT_REFERENCE") return false;
+    if (answer.status === "APPROVED") return true;
+    return answer.status === "PENDING" && SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification));
+  }
   function rowsFor(packet, results) {
     return packet.answers.map((answer) => {
       let state;
       if (results) {
         const result = results[answer.normalizedFieldKey];
         state = result === "FILLED" ? "FILLED" : result === "PRESERVED_EXISTING" ? "KEPT_YOURS" : "LEFT_FOR_YOU";
-      } else if (hasProposal(answer) && answer.status !== "REJECTED") {
+      } else if (readyToFill(answer)) {
         state = "READY";
       } else {
         state = "LEFT_FOR_YOU";
@@ -72,9 +91,9 @@
   }
   var GATE_COPY = {
     FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
-    FILL_REVIEW_REQUIRED: "Nothing was typed yet. First check this job's documents on its Apply page, then press Apply again.",
+    FILL_REVIEW_REQUIRED: "Apply Pilot hasn't read this form's questions yet, so nothing was typed. Press Apply again on the job's Apply page.",
     FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
-    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Wait a few seconds, then press Apply again.",
+    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab, or press Apply again in a few minutes.",
     FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
   };
   var FAILURE_COPY = {

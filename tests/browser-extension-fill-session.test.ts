@@ -144,6 +144,38 @@ test("with nothing it may fill, every question is outlined for the user and noth
   assert.ok(!h.log.some((entry) => entry.startsWith("write") || entry === "finalize"));
 });
 
+const STRANDED_ATTEMPT = "6f1c1a52-0000-4000-8000-0000000000bb";
+
+function withFillStatus(h: ReturnType<typeof harness>, status: Record<string, unknown>) {
+  return {
+    ...(h.api as Record<string, unknown>),
+    async fillStatus(runId: string) {
+      h.log.push(`status:${runId}`);
+      return status;
+    },
+    async recoverFill(_runId: string, body: { fillAttemptId: string; expectedStateVersion: number }) {
+      h.log.push(`recover:${body.fillAttemptId}:${body.expectedStateVersion}`);
+      return { state: "READY_FOR_USER_SUBMISSION", stateVersion: body.expectedStateVersion + 1 };
+    }
+  } as never;
+}
+
+test("a Fill left running by a closed tab is recovered once its lease ran out, then the form is filled (QA-5)", async () => {
+  const h = harness();
+  const api = withFillStatus(h, { state: "FILLING", stateVersion: 9, fillAttemptId: STRANDED_ATTEMPT, leaseLive: false, expiredRecoveryRequired: true });
+  const outcome = await runExtensionFill({ api, tab: h.tab, run: { ...RUN, state: "FILLING" } });
+  assert.equal(outcome.phase, "FILLED");
+  assert.deepEqual(h.log.slice(0, 4), ["read", `status:${RUN.id}`, `recover:${STRANDED_ATTEMPT}:9`, `publish:${RUN.id}:10`]);
+});
+
+test("a Fill still running in another tab is left alone, and nothing is typed here", async () => {
+  const h = harness();
+  const api = withFillStatus(h, { state: "FILLING", stateVersion: 9, fillAttemptId: STRANDED_ATTEMPT, leaseLive: true, expiredRecoveryRequired: false });
+  const outcome = await runExtensionFill({ api, tab: h.tab, run: { ...RUN, state: "FILLING" } });
+  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null });
+  assert.ok(!h.log.some((entry) => entry.startsWith("recover") || entry.startsWith("publish") || entry.startsWith("write")));
+});
+
 test("stops without writing when the form changed after reading", async () => {
   const h = harness({ verified: false });
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });

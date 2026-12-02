@@ -1,3 +1,4 @@
+import { SAVED_ANSWER_FILL_CLASSIFICATIONS } from "@/lib/application-runs/saved-answer-fill";
 import type { ArmedRun, PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
 import type { FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
 
@@ -83,14 +84,21 @@ function valueOf(answer: PublicPacketAnswer): string | null {
   return null;
 }
 
+// Before a Fill, the rows an extension Fill would type (QA-5): an answer the user approved, or a
+// pending one from their own saved answers. Documents and anything else are left for the user.
+function readyToFill(answer: PublicPacketAnswer): boolean {
+  if (!hasProposal(answer) || (answer.proposal as { kind?: unknown }).kind === "DOCUMENT_REFERENCE") return false;
+  if (answer.status === "APPROVED") return true;
+  return answer.status === "PENDING" && SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification));
+}
+
 function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldResult>> | null): PanelRow[] {
   return packet.answers.map((answer) => {
     let state: PanelRowState;
     if (results) {
       const result = results[answer.normalizedFieldKey];
       state = result === "FILLED" ? "FILLED" : result === "PRESERVED_EXISTING" ? "KEPT_YOURS" : "LEFT_FOR_YOU";
-    } else if (hasProposal(answer) && answer.status !== "REJECTED") {
-      // QA-5: the user's own saved answers are filled without a per-answer OK.
+    } else if (readyToFill(answer)) {
       state = "READY";
     } else {
       state = "LEFT_FOR_YOU";
@@ -110,9 +118,9 @@ function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldRes
 // The gates an extension Fill still has after QA-5. Nothing was typed in any of them.
 const GATE_COPY: Record<string, string> = {
   FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
-  FILL_REVIEW_REQUIRED: "Nothing was typed yet. First check this job's documents on its Apply page, then press Apply again.",
+  FILL_REVIEW_REQUIRED: "Apply Pilot hasn't read this form's questions yet, so nothing was typed. Press Apply again on the job's Apply page.",
   FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
-  FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Wait a few seconds, then press Apply again.",
+  FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab, or press Apply again in a few minutes.",
   FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
 };
 

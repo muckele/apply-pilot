@@ -32,6 +32,7 @@ import {
 import { MAX_FIELDS_TOTAL } from "@/lib/application-runs/form-inspection";
 import { isHostAllowedForExecution, parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { isApplicationAutomationEnabled, type AutomationEnv } from "@/lib/application-runs/policy";
+import { SAVED_ANSWER_FILL_CLASSIFICATIONS } from "@/lib/application-runs/saved-answer-fill";
 import {
   assertRunTransition,
   buildAcquireRunFillData,
@@ -158,8 +159,6 @@ type FillRun = LockedAnswerPacketRun & {
   fillAttemptId: string | null;
   fillLeaseExpiresAt: Date | null;
   errorCategory: string | null;
-  reviewReasons: string[];
-  reviewAcknowledgedAt: Date | null;
 };
 
 type StoredFillStep = {
@@ -339,10 +338,13 @@ function assertAcquisitionRunFence(run: FillRun, expectedStateVersion: number): 
   }
 }
 
-// QA-5 fence for an extension run. One Fill at a time (a live FILLING attempt still refuses), but
-// not once per run: pressing Apply again after a Fill starts a new attempt, and the writer fills
-// only what is still empty. A packet straight from the extension's read (REVIEW_REQUIRED) may be
-// filled, but never past planner review of the tailored documents that the user hasn't seen.
+// QA-5 fence for an extension run. One Fill at a time (a live or expired FILLING attempt refuses;
+// the extension recovers an expired one first), but not once per run: pressing Apply again after
+// a Fill starts a new attempt, and the writer fills only what is still empty. A packet straight
+// from the extension's read (REVIEW_REQUIRED) may be filled. On the session path the user confirms
+// that review in D035 D-H's single "Approve these N and continue" click, and decision 2 amends D-H
+// for extension runs. Nothing records a confirmation the user didn't give, and Fill types only the
+// user's own saved answers, never the preparation plan's content.
 const EXTENSION_ACQUIRABLE_STATES = new Set<ApplicationRunState>(["READY", "REVIEW_REQUIRED", "READY_FOR_USER_SUBMISSION"]);
 
 function assertExtensionAcquisitionRunFence(run: FillRun, expectedStateVersion: number): void {
@@ -351,9 +353,7 @@ function assertExtensionAcquisitionRunFence(run: FillRun, expectedStateVersion: 
   if (run.fillLeaseExpiresAt !== null) throw fillInternal();
   if (run.state === "READY" && run.fillAttemptId !== null) throw fillInternal();
   if (run.state === "READY_FOR_USER_SUBMISSION" && run.fillAttemptId === null) throw fillInternal();
-  if (!Array.isArray(run.reviewReasons)) throw fillInternal();
   if (run.stateVersion !== expectedStateVersion) throw fillStale();
-  if (run.reviewReasons.length > 0 && run.reviewAcknowledgedAt === null) throw reviewRequired();
   if (run.currentFormInspectionVersion <= 0 || run.currentAnswerPacketVersion <= 0) {
     throw reviewRequired();
   }
@@ -374,11 +374,18 @@ function classifyVerifiedPacketFailure(error: unknown): never {
 // second, local refusal for the one path that fills without a per-answer review.
 const NEVER_UNREVIEWED_CLASSIFICATIONS = new Set<string>(["LEGAL_ATTESTATION", "CRIMINAL_HISTORY", "CITIZENSHIP_IMMIGRATION"]);
 
+type EligibleFill = Readonly<{
+  fields: ReturnType<typeof projectVerifiedFillCandidates>;
+  // Fields filled from the user's saved answers without a per-answer review (extension runs).
+  unreviewedKeys: ReadonlySet<string>;
+}>;
+
 function eligibleCandidates(
   run: FillRun,
   verified: VerifiedCurrentAnswerPacket,
-  actorKind: FillActorKind
-): ReturnType<typeof projectVerifiedFillCandidates> {
+  actorKind: FillActorKind,
+  rejectedInRun: ReadonlySet<string>
+): EligibleFill {
   if (
     verified.inspection.runId !== run.id ||
     verified.inspection.userId !== run.userId ||
@@ -402,6 +409,7 @@ function eligibleCandidates(
 
   const rowsByKey = new Map(verified.answerRows.map((row) => [row.normalizedFieldKey, row]));
   if (rowsByKey.size !== verified.answerRows.length) throw fillInternal();
+  const unreviewedKeys = new Set<string>();
 
   const candidates: VerifiedFillCandidate[] = verified.packet.answers.map((answer) => {
     const row = rowsByKey.get(answer.normalizedFieldKey);
@@ -421,8 +429,9 @@ function eligibleCandidates(
       if (actorKind === "SESSION") throw reviewRequired();
       // QA-5: an extension run fills the user's own saved answers (their confirmed application
       // details and sign-up answers, all from the Answer Vault) without asking for their OK again.
-      // A proposal from any other source waits for the user's own OK and is left for them here.
-      // The row stays PENDING: nothing records a review the user didn't give.
+      // A proposal from any other source or family, or one the user rejected anywhere in this run,
+      // waits for the user's own OK and is left for them here. The row stays PENDING: nothing
+      // records a review the user didn't give.
       if (
         row.status !== "PENDING" ||
         row.reviewedByUser ||
@@ -433,8 +442,15 @@ function eligibleCandidates(
       ) {
         throw fillInternal();
       }
-      if (answer.sourceType !== "ANSWER_VAULT") return leftForUser;
       if (NEVER_UNREVIEWED_CLASSIFICATIONS.has(String(answer.classification))) throw fillInternal();
+      if (
+        answer.sourceType !== "ANSWER_VAULT" ||
+        !SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification)) ||
+        rejectedInRun.has(answer.normalizedFieldKey)
+      ) {
+        return leftForUser;
+      }
+      unreviewedKeys.add(answer.normalizedFieldKey);
     }
     if (
       row.runId !== run.id ||
@@ -497,7 +513,20 @@ function eligibleCandidates(
       proposal
     };
   });
-  return projectVerifiedFillCandidates(candidates);
+  return { fields: projectVerifiedFillCandidates(candidates), unreviewedKeys };
+}
+
+// Every field the user rejected in any packet of this run: an extension Fill never fills a saved
+// answer the user once said no to, even after the packet is rebuilt.
+async function rejectedFieldKeysInRun(
+  tx: ApplicationRunAnswerPacketTransaction,
+  run: FillRun
+): Promise<ReadonlySet<string>> {
+  const rows = await tx.applicationRunAnswer.findMany({
+    where: { runId: run.id, userId: run.userId, status: "REJECTED" },
+    select: { normalizedFieldKey: true }
+  });
+  return new Set(rows.map((row) => row.normalizedFieldKey));
 }
 
 function validTerminalSteps(fillAttemptId: string, steps: readonly StoredFillStep[]): boolean {
@@ -739,7 +768,11 @@ export function createApplicationRunFillAttemptService(
           classifyVerifiedPacketFailure(error);
         }
         if (!verified) throw reviewRequired();
-        const eligibleFields = eligibleCandidates(run, verified, parsed.actorKind);
+        const rejectedInRun = parsed.actorKind === "EXTENSION"
+          ? await rejectedFieldKeysInRun(tx, run)
+          : new Set<string>();
+        const eligible = eligibleCandidates(run, verified, parsed.actorKind, rejectedInRun);
+        const eligibleFields = eligible.fields;
         if (eligibleFields.length === 0) throw noEligibleFields();
 
         try {
@@ -814,6 +847,7 @@ export function createApplicationRunFillAttemptService(
               runId: run.id,
               fillAttemptId: attemptId,
               actorKind: parsed.actorKind,
+              unreviewedSavedAnswerCount: eligibleFields.filter((field) => eligible.unreviewedKeys.has(field.normalizedFieldKey)).length,
               previousStateVersion: run.stateVersion,
               nextStateVersion: run.stateVersion + 1,
               formInspectionVersion: run.currentFormInspectionVersion,

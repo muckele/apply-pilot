@@ -41,7 +41,7 @@ export type FieldResult = "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" 
 
 export type FillOutcome =
   | Readonly<{ phase: "FILLED"; packet: PublicPacket; fieldResults: Readonly<Record<string, FieldResult>>; stoppedCode: string | null }>
-  | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket }>
+  | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket | null }>
   | Readonly<{ phase: "WRONG_PAGE" }>
   | Readonly<{ phase: "FAILED"; code: string; packet: PublicPacket | null }>;
 
@@ -67,7 +67,7 @@ export function questionsLeftForYou(packet: PublicPacket, results: Readonly<Reco
     .filter((question): question is string => typeof question === "string" && question.length > 0);
 }
 
-type Api = Pick<ExtensionApiClient, "publishInspection" | "writerBindings" | "acquireFill" | "finalizeFill">;
+type Api = Pick<ExtensionApiClient, "publishInspection" | "writerBindings" | "acquireFill" | "finalizeFill" | "fillStatus" | "recoverFill">;
 
 export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {
   const { api, tab, run } = input;
@@ -77,8 +77,22 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null };
     if (!isExactRunTarget(read.url, run.applyUrl)) return { phase: "WRONG_PAGE" };
 
+    // Pressing Apply again is how a user retries, so a Fill a closed tab left running is
+    // recovered once its lease has run out. One that is still live is left alone.
+    let stateVersion = run.stateVersion;
+    if (run.state === "FILLING") {
+      const status = await api.fillStatus(run.id);
+      if (!status.expiredRecoveryRequired || typeof status.fillAttemptId !== "string") {
+        return { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null };
+      }
+      stateVersion = (await api.recoverFill(run.id, {
+        fillAttemptId: status.fillAttemptId,
+        expectedStateVersion: status.stateVersion
+      })).stateVersion;
+    }
+
     const published = await api.publishInspection(run.id, {
-      expectedStateVersion: run.stateVersion,
+      expectedStateVersion: stateVersion,
       expectedFormInspectionVersion: run.formInspectionVersion,
       expectedAnswerPacketVersion: run.answerPacketVersion,
       observedUrl: read.url,
