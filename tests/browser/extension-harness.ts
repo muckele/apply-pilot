@@ -160,6 +160,8 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
   let tokenCounter = 0;
 
   const runs = new Map<string, StubRun>();
+  // Switches a test can flip: refuse the extension's own sign-in while the site's still works.
+  const flags = { refuseExtensionSignIn: false };
   for (const site of ["greenhouse", "lever", "ashby"] as const) {
     runs.set(RUN_IDS[site], {
       id: RUN_IDS[site], userId: OWNER, site, applyUrl: EMPLOYER_URLS[site], state: "READY", stateVersion: 4,
@@ -372,6 +374,9 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
         now
       }).GET(request, { params: Promise.resolve({ runId: match[1] }) });
     }
+    if (pathname === "/api/browser-extension/session" && method === "POST" && flags.refuseExtensionSignIn) {
+      return json(401, { error: "Sign in to Apply Pilot." });
+    }
     if (pathname === "/api/browser-extension/session") {
       const handlers = createBrowserExtensionSessionHandlers({
         prismaClient: prismaClient as never,
@@ -531,6 +536,32 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     return opened;
   }
 
+  // The text of Apply Pilot's note on a page. Its shadow root is closed, so page scripts (and
+  // Playwright's selectors) can't see inside; DevTools' DOM view can.
+  async function noteText(page: Page): Promise<string | null> {
+    type CdpNode = { nodeName: string; nodeType: number; nodeValue?: string; attributes?: string[]; children?: CdpNode[]; shadowRoots?: CdpNode[] };
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpNode };
+      const text = (node: CdpNode): string => node.nodeName === "STYLE"
+        ? ""
+        : (node.nodeType === 3 ? `${node.nodeValue ?? ""} ` : "") +
+          [...(node.shadowRoots ?? []), ...(node.children ?? [])].map(text).join("");
+      const find = (node: CdpNode): CdpNode | null => {
+        if (node.attributes?.includes("data-apply-pilot-note")) return node;
+        for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const host = find(root);
+      return host ? text(host).replace(/\s+/g, " ").trim() : null;
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  }
+
   async function waitForPhase(predicate: (phase: string) => boolean, label: string) {
     return waitFor(async () => Object.values(await tabStates()).find((state) => predicate(state.phase)) ?? null, label);
   }
@@ -539,6 +570,7 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     origin,
     context,
     worker,
+    flags,
     runs,
     records,
     tokens,
@@ -547,6 +579,7 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     tabStates,
     waitFor,
     waitForPhase,
+    noteText,
     openApplyPage,
     pressApply,
     async close() {

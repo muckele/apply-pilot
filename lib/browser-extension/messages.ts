@@ -4,6 +4,7 @@
 
 export const FILL_CHANNEL = "apply-pilot-fill/v1";
 export const PANEL_CHANNEL = "apply-pilot-panel/v1";
+export const NOTE_CHANNEL = "apply-pilot-note/v1";
 
 export type FillCommand =
   | Readonly<{ channel: typeof FILL_CHANNEL; command: "READ" }>
@@ -95,4 +96,37 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
     default:
       return null;
   }
+}
+
+// The note shown on the employer's page (dist/page-note.js): a tone, one message, and at most eight
+// question labels for what is left and for what Apply Pilot wrote. Text only; nothing in it can
+// act on the page.
+export type PageNoteTone = "ok" | "wait" | "error";
+
+export type PageNote = Readonly<{
+  tone: PageNoteTone;
+  message: string;
+  leftForYou: readonly string[];
+  writtenByApplyPilot: readonly string[];
+}>;
+
+export const PAGE_NOTE_MAX_MESSAGE = 600;
+export const PAGE_NOTE_MAX_LABELS = 8;
+export const PAGE_NOTE_MAX_LABEL = 200;
+
+export type NoteCommand = Readonly<{ channel: typeof NOTE_CHANNEL; command: "NOTE"; note: PageNote }>;
+
+const NOTE_TONES = new Set(["ok", "wait", "error"]);
+
+export function parseNoteCommand(value: unknown): NoteCommand | null {
+  if (!isRecord(value) || value.channel !== NOTE_CHANNEL || value.command !== "NOTE") return null;
+  if (!exactKeys(value, ["channel", "command", "note"]) || !isRecord(value.note)) return null;
+  const note = value.note;
+  const labelList = (value: unknown) => Array.isArray(value) && value.length <= PAGE_NOTE_MAX_LABELS &&
+    value.every((label) => typeof label === "string" && label.length <= PAGE_NOTE_MAX_LABEL);
+  const valid = exactKeys(note, ["tone", "message", "leftForYou", "writtenByApplyPilot"]) &&
+    typeof note.tone === "string" && NOTE_TONES.has(note.tone) &&
+    typeof note.message === "string" && note.message.length > 0 && note.message.length <= PAGE_NOTE_MAX_MESSAGE &&
+    labelList(note.leftForYou) && labelList(note.writtenByApplyPilot);
+  return valid ? value as NoteCommand : null;
 }

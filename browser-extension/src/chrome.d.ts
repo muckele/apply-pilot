@@ -25,7 +25,7 @@ declare namespace chrome {
   namespace scripting {
     type InjectionResult = { documentId?: string; frameId: number; result?: unknown };
     function executeScript(injection: {
-      target: { tabId: number; frameIds?: number[] };
+      target: { tabId: number; frameIds?: number[]; documentIds?: string[] };
       files?: string[];
       func?: (...args: never[]) => unknown;
     }): Promise<InjectionResult[]>;

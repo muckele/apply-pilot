@@ -106,14 +106,14 @@ async function withPage(overrides: PageOverrides, run: (harness: ReturnType<type
   }
 }
 
-test("apply page shows Step 1 of 10 · Your match for an unscored job", async () => {
+test("apply page shows Step 1 of 6 · Your match for an unscored job", async () => {
   const progress = deriveApplyProgress({ ...PROGRESS_INPUT, hasCurrentMatch: false });
   await withPage({ progress, detail: { estimate: null } }, async (harness) => {
     const now = harness.container.querySelector("[data-now-card]")!;
-    assert.match(now.querySelector("h2")?.textContent ?? "", /^Step 1 of 10 · Your match$/u);
+    assert.match(now.querySelector("h2")?.textContent ?? "", /^Step 1 of 6 · Your match$/u);
     assert.match(now.textContent ?? "", /Next: Your experience/u);
     const states = [...now.querySelectorAll("ol > li")].map((item) => item.getAttribute("data-state"));
-    assert.equal(states.length, 10);
+    assert.equal(states.length, 6);
     assert.equal(states[0], "now");
     assert.equal(states[1], "later");
     const step1 = harness.container.querySelector("#step-1")!;
@@ -219,7 +219,7 @@ test("progress facts map the way the plan says", () => {
   for (const resume of ["out_of_date", "needs_review"] as const) {
     assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: attached, documents: { resume, cover: "none" }, coverRequired: false }).current, 3, resume);
   }
-  assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: { ...attached, status: "APPLIED" } }).current, 10);
+  assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: { ...attached, status: "APPLIED" } }).current, 6);
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: { ...attached, status: "REJECTED" } }).steps.every((step) => step.state === "done"), true);
 });
 

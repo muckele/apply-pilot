@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
 import type { Page } from "playwright";
@@ -56,6 +57,32 @@ test("Apply on a Greenhouse-shaped form fills the empty approved fields and neve
   const outlined = await tab.$$eval("input, select, textarea", (elements) =>
     elements.filter((element) => (element as HTMLElement).style.outline.includes("solid")).map((element) => element.id));
   assert.deepEqual(outlined.sort(), ["certify", "resume"]);
+});
+
+test("the result is on the form itself, with no click: counts and labels, never an answer", async () => {
+  const tab = harness.context.pages().find((page) => page.url() === EMPLOYER_URLS.greenhouse)!;
+  const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+  assert.match(note, /^Apply Pilot Hide Apply Pilot filled \d+ answers\. 2 are left for you; they're outlined\. Check everything, then press Submit\./);
+  assert.match(note, /Resume\/CV/);
+  assert.match(note, /I certify that the information above is true/);
+  for (const value of ["Sam", "Synthetic", "sam.synthetic@example.com", "+1 555 0100", "linkedin.com"]) {
+    assert.equal(note.includes(value), false, `the note shows no answer (${value})`);
+  }
+  const host = await tab.evaluate(() => {
+    const element = document.querySelector("[data-apply-pilot-note]");
+    return {
+      present: element !== null,
+      outsideBody: element?.parentElement === document.documentElement,
+      closed: element?.shadowRoot === null,
+      inAForm: element?.closest("form") !== null && element?.closest("form") !== undefined
+    };
+  });
+  assert.deepEqual(host, { present: true, outsideBody: true, closed: true, inAForm: false });
+  assert.equal(await tab.inputValue("#first_name"), "Sam", "the form is as Fill left it");
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  await mkdir("output/qa5", { recursive: true });
+  await tab.setViewportSize({ width: 1100, height: 700 });
+  await tab.screenshot({ path: "output/qa5/form-greenhouse-note.png" });
 });
 
 test("Lever- and Ashby-shaped forms fill the same way", async () => {
@@ -118,6 +145,39 @@ test("pressing Apply again fills the job's form again: no \"runs once\", no swit
   assert.ok(run.acquiredBy.every((kind) => kind === "EXTENSION"), JSON.stringify(run.acquiredBy));
   assert.ok(!harness.records.some((record) => record.path.includes("/review")), "nothing asked for an OK");
   assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+});
+
+test("a hostile employer page can't open the note or put its own markup in it", async () => {
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  run.finalize = null;
+  const hostile = `<script>
+    window.__stolen = [];
+    const steal = (element) => {
+      try { if (element.shadowRoot) window.__stolen.push("shadowRoot:" + element.tagName); } catch (error) {}
+      try { const internals = element.attachInternals && element.attachInternals(); if (internals && internals.shadowRoot) window.__stolen.push("internals:" + element.tagName); } catch (error) {}
+    };
+    for (const name of ["apply-pilot-note", "apply-pilot-panel", "x-apply-pilot"]) {
+      customElements.define(name, class extends HTMLElement {
+        constructor() { super(); this.i = this.attachInternals(); queueMicrotask(() => { if (this.i.shadowRoot) window.__stolen.push("defined:" + name); }); }
+      });
+    }
+    new MutationObserver((records) => records.forEach((record) => record.addedNodes.forEach((node) => node.nodeType === 1 && steal(node))))
+      .observe(document.documentElement, { childList: true, subtree: true });
+  </script></body>`;
+  harness.employerOverrides.set(EMPLOYER_URLS.greenhouse, {
+    headers: { "content-type": "text/html; charset=utf-8" },
+    body: greenhouseShapedHtml().replace("</body>", hostile)
+  });
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+    await finalizedRun(RUN_IDS.greenhouse);
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note on the hostile page");
+    assert.match(note, /Apply Pilot filled \d+ answers/);
+    assert.deepEqual(await tab.evaluate(() => (window as unknown as { __stolen: string[] }).__stolen), []);
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.greenhouse);
+  }
 });
 
 test("preserves a value typed before Fill", async () => {
@@ -184,6 +244,8 @@ test("does not inject when the committed URL differs from the run target", async
     assert.equal(tab.url(), moved);
     assert.equal(harness.records.filter((record) => record.path.endsWith("/form-inspection")).length, publishesBefore);
     assert.equal(await tab.evaluate(() => typeof (window as unknown as Record<string, unknown>).__applyPilotProtectedBrowserCapabilityV2), "undefined");
+    // Only the note is shown there, saying what happened; the form is never read.
+    assert.match(await harness.waitFor(() => harness.noteText(tab), "the note") ?? "", /isn't the exact form you opened from Apply Pilot/);
   } finally {
     harness.employerOverrides.delete(EMPLOYER_URLS.ashby);
     harness.employerOverrides.delete(moved);
@@ -212,4 +274,19 @@ test("another user's run in an Apply link fills nothing", async () => {
   const badTicket = await harness.pressApply(applyPage, "apply-bad-ticket");
   await badTicket.waitForLoadState();
   assert.match(await badTicket.textContent("body") ?? "", /expired/);
+});
+
+test("when the extension's own check of a press fails after the form opened, the form says so", async () => {
+  harness.flags.refuseExtensionSignIn = true;
+  await harness.worker.evaluate(() => chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]));
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-lever");
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+    assert.match(note, /Sign in to Apply Pilot in this browser, then press Apply again\./);
+    assert.equal(await tab.inputValue("#name"), "", "nothing was filled");
+    assert.equal(tab.url(), EMPLOYER_URLS.lever);
+  } finally {
+    harness.flags.refuseExtensionSignIn = false;
+  }
 });
