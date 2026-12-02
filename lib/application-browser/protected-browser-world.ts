@@ -105,6 +105,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeDisconnect = NativeMutationObserver.prototype.disconnect;
     const nativeAddEventListener = EventTarget.prototype.addEventListener;
     const nativeRemoveEventListener = EventTarget.prototype.removeEventListener;
+    const nativeComposedPath = Event.prototype.composedPath;
     const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
     const nativeMatches = Element.prototype.matches;
     const inputValueDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "value");
@@ -2291,17 +2292,19 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     observeRoot(operationContext(), document);
     // QA-2c (review S1): once the applicant puts a file into this page themselves, by choosing
-    // one (a trusted change on a file input) or dropping one (a trusted drop), Fill attaches no
-    // document here. Many upload widgets take the file and empty the native input, so the
-    // writer could not otherwise tell the applicant's own upload from an empty field.
+    // one (a trusted input or change on a file input, including one in an open shadow root) or
+    // dropping one (a trusted drop), Fill attaches no document here and leaves the field to them.
+    // Many upload widgets take the file and empty the native input, so the writer could not
+    // otherwise tell the applicant's own upload from an empty field.
     let applicantChoseFile = false;
+    const isApplicantFileEvent = [(event: Event): boolean => {
+      if (!event.isTrusted || (event.type !== "input" && event.type !== "change")) return false;
+      const path = nativeApply(nativeComposedPath, event, []) as EventTarget[];
+      const origin = path.length > 0 ? path[0] : event.target;
+      return origin instanceof NativeHTMLInputElement && origin.type === "file";
+    }][0];
     const onApplicantState = [(event: Event) => {
-      if (
-        event.isTrusted &&
-        event.type === "change" &&
-        event.target instanceof NativeHTMLInputElement &&
-        event.target.type === "file"
-      ) applicantChoseFile = true;
+      if (isApplicantFileEvent(event)) applicantChoseFile = true;
       const owned = ownedWriterEventWindow;
       if (owned) {
         if (
@@ -2992,9 +2995,11 @@ function installProtectedBrowserWorld(input: Readonly<{
             ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
             const currentFiles = nativeApply(nativeInputFilesGet, fileInput, []) as FileList | null;
             if (currentFiles === null) return failed("TARGET_INVALID");
-            if (applicantChoseFile || nativeApply(nativeFileListLengthGet, currentFiles, []) !== 0) {
+            if (nativeApply(nativeFileListLengthGet, currentFiles, []) !== 0) {
               return plain([["status", "PRESERVED_EXISTING"]]);
             }
+            // The applicant put a file into this page themselves: this field is theirs to check.
+            if (applicantChoseFile) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
 
             // Decode and hash before touching the page: a wrong size or hash attaches nothing.
             const attachment = request.proposal as Readonly<{
@@ -3313,6 +3318,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         rootObservers.clear();
         nativeApply(nativeRemoveEventListener, protectedWindow, ["input", onApplicantState, true]);
         nativeApply(nativeRemoveEventListener, protectedWindow, ["change", onApplicantState, true]);
+        nativeApply(nativeRemoveEventListener, protectedWindow, ["drop", onApplicantDrop, true]);
         nativeApply(nativeRemoveEventListener, document, ["load", onStyleRisk, true]);
         for (const eventName of styleRiskEvents) {
           nativeApply(nativeRemoveEventListener, protectedWindow, [eventName, onStyleRisk, true]);

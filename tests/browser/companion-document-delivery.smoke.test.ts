@@ -457,7 +457,7 @@ test("an input swapped for another after reading attaches nothing", async () => 
   });
 });
 
-test("a file the applicant chose themselves is never replaced, even after the widget empties its input", async () => {
+test("a file the applicant chose themselves is never replaced, even after the widget empties its input: the field is left to them", async () => {
   // Many upload widgets read the chosen file, show it as a chip and empty the native input.
   const widget = `document.getElementById("_systemfield_resume").addEventListener("change", (event) => {
     if (event.isTrusted) setTimeout(() => { event.target.value = ""; }, 0);
@@ -478,7 +478,7 @@ test("a file the applicant chose themselves is never replaced, even after the wi
       reinspectFirst: true
     });
     assert.equal(finalization.outcome, "COMPLETED");
-    assert.deepEqual(finalization.steps.map((step) => step.result), ["FILLED", "PRESERVED_EXISTING"]);
+    assert.deepEqual(finalization.steps.map((step) => step.result), ["FILLED", "MANUAL"]);
     assert.deepEqual(await attached(page, "_systemfield_resume"), { count: 0 });
   });
 });
@@ -501,7 +501,7 @@ test("a résumé input that names only formats other than DOCX stays the applica
   });
 });
 
-test("a file the applicant dropped onto the page is never replaced", async () => {
+test("a file the applicant dropped onto the page is never replaced: the field is left to them", async () => {
   // A drop zone that takes the file itself and never touches the native input.
   const dropZone = `document.getElementById("form").addEventListener("dragover", (event) => event.preventDefault());
     document.getElementById("form").addEventListener("drop", (event) => { event.preventDefault(); window.__dropped = event.isTrusted; });`;
@@ -520,7 +520,39 @@ test("a file the applicant dropped onto the page is never replaced", async () =>
       documents: [{ question: "Resume", artifactType: "RESUME" }],
       reinspectFirst: true
     });
-    assert.deepEqual(finalization.steps.map((step) => step.result), ["PRESERVED_EXISTING"]);
+    assert.deepEqual(finalization.steps.map((step) => step.result), ["MANUAL"]);
+    assert.deepEqual(await attached(page, "_systemfield_resume"), { count: 0 });
+  });
+});
+
+test("a file the applicant chose in a shadow-root widget is never replaced either", async () => {
+  // A custom upload widget, outside the form, whose own file input lives in an open shadow root:
+  // its change event never reaches the window, but its input event does. (Inside the form, the
+  // reader refuses a shadow root outright, so nothing is filled there at all.)
+  const widget = `const host = document.createElement("div");
+    host.id = "widget-host";
+    document.body.append(host);
+    host.attachShadow({ mode: "open" }).innerHTML = '<input id="inner" type="file">';`;
+  await withCompanion(ASHBY_URL, ashbyHtml({ extraScript: widget }), async ({ page, fill }) => {
+    const cdp = await page.context().newCDPSession(page);
+    const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true });
+    const find = (node: { nodeId: number; localName?: string; attributes?: string[]; children?: unknown[]; shadowRoots?: unknown[] }): number | null => {
+      if (node.localName === "input" && node.attributes?.includes("inner")) return node.nodeId;
+      for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])] as typeof node[]) {
+        const found = find(child);
+        if (found !== null) return found;
+      }
+      return null;
+    };
+    const nodeId = find(root as never);
+    assert.ok(nodeId);
+    await cdp.send("DOM.setFileInputFiles", { nodeId, files: [ownFilePath] });
+    await cdp.detach();
+    const finalization = await fill({
+      documents: [{ question: "Resume", artifactType: "RESUME" }],
+      reinspectFirst: true
+    });
+    assert.deepEqual(finalization.steps.map((step) => step.result), ["MANUAL"]);
     assert.deepEqual(await attached(page, "_systemfield_resume"), { count: 0 });
   });
 });

@@ -37,7 +37,7 @@ const BASELINE_MISMATCH_MESSAGE =
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
   [SESSION_PATH]: "2578e9eda260f391488e78a8539f2c5ca5677184b4c0b6a90da83cf64e6b4bcf",
-  [WORLD_PATH]: "58f09b1bc15a1e076fdbcda200b9da5bff20b0fa58f0961bbfac494f0523d288"
+  [WORLD_PATH]: "f748ef27298349edcbf49929da4f0badb16a8baa6d1df19fe8a543a97f18dcb5"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [

@@ -482,11 +482,13 @@ test("companion prints plain next steps: start, sign-in when needed, then connec
 
 test("the companion refuses to start with Playwright protocol logging on (QA-2c, review N3)", () => {
   // Protocol logs would record every write's arguments, including the attached résumé.
-  for (const debug of ["pw:protocol", "pw:*", "*", "pw:api,pw:protocol", "foo, pw:*"]) {
+  // Any wildcard, and any Playwright namespace at all: the debug module's own matching is wider
+  // than exact names ("pw:p*", "pw*" and "*protocol" all switch the protocol log on).
+  for (const debug of ["pw:protocol", "pw:*", "*", "pw:api,pw:protocol", "foo, pw:*", "pw:p*", "pw*", "*protocol", "pw:api", "PW:PROTOCOL"]) {
     assert.throws(() => assertCompanionLoggingIsSafe({ DEBUG: debug }), (error: unknown) =>
       error instanceof Error && "code" in error && error.code === "COMPANION_PROTOCOL_LOGGING", debug);
   }
-  for (const env of [{}, { DEBUG: "" }, { DEBUG: "pw:api" }, { DEBUG: "pw:browser" }]) {
+  for (const env of [{}, { DEBUG: "" }, { DEBUG: "express:router" }, { DEBUG: "prisma:client,next:server" }]) {
     assert.doesNotThrow(() => assertCompanionLoggingIsSafe(env), JSON.stringify(env));
   }
 });
