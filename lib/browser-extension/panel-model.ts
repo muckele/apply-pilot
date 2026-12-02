@@ -19,6 +19,9 @@ export type ExtensionTabState = {
   outcome: FillOutcome | null;
   error: string | null;
   fillStarted: boolean;
+  // When Apply was pressed (ms), and whether a failed press has been explained on its form.
+  armedAt?: number;
+  failureNoted?: boolean;
 };
 
 export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "READY";

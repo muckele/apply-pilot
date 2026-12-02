@@ -19,7 +19,7 @@ import {
 } from "@/lib/browser-extension/messages";
 import { buildPageNote } from "@/lib/browser-extension/page-note";
 import type { ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
-import { applyTabSurface, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
+import { applyTabSurface, failedPressNoteDue, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
 import { isExactRunTarget, parseApplyGoUrl } from "@/lib/browser-extension/targets";
 
 const FILES = ["dist/protected-world.js", "dist/form-filler.js"];
@@ -92,7 +92,7 @@ async function showNote(tabId: number, state: TabState, documentId?: string): Pr
 // A press on the Apply link: the tab committed <appOrigin>/apply-go/<runId>?t=<ticket>.
 async function arm(tabId: number, press: { runId: string; ticket: string }): Promise<void> {
   fillsInFlight.delete(tabId);
-  const state: TabState = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
+  const state: TabState = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false, armedAt: Date.now() };
   // Saving also points this tab's toolbar icon at its side panel instead of the popup.
   await saveState(tabId, state);
   try {
@@ -169,11 +169,19 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     }
     if (changeInfo.status !== "complete" || !tab.url) return;
     await arming.get(tabId);
+    const state = await loadState(tabId);
+    // The extension couldn't confirm this press (its own sign-in, say) after the form opened:
+    // say so on the form, once, with the icon on the side panel.
+    if (state && failedPressNoteDue(state, tab.url, origin, Date.now())) {
+      state.failureNoted = true;
+      await saveState(tabId, state);
+      await showNote(tabId, state);
+      return;
+    }
     // Chrome clears this tab's icon settings on every new page: put them back once it loads, but
     // only on Apply Pilot or the run's own site.
     await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState, appOrigin: async () => origin }, tabId, changeInfo, tab.url);
     if (tab.url.startsWith(`${origin}/`)) return;
-    const state = await loadState(tabId);
     if (!state || state.fillStarted || state.phase !== "ARMED") return;
     await fill(tabId, state, tab.url);
   })();

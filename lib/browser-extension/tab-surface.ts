@@ -54,6 +54,22 @@ export async function applyTabSurface(chromeApi: TabSurfaceChrome, tabId: number
   await quietly(chromeApi.action.setTitle({ tabId, title: TITLES[state.phase] }));
 }
 
+// /apply-go checks the site's sign-in and the Apply link, then opens the form; the extension's own
+// check of the press (its sign-in, a supported site) can still fail after that. Such a press is
+// explained on the first employer page that loads soon after it, once. Apply Pilot's own pages
+// explain their failures themselves, and a page loaded much later is never told.
+export const FAILED_PRESS_NOTE_WINDOW_MS = 60_000;
+
+export function failedPressNoteDue(state: ExtensionTabState, url: string, appOrigin: string, now: number): boolean {
+  return state.phase === "FAILED" &&
+    !state.fillStarted &&
+    state.failureNoted !== true &&
+    typeof state.armedAt === "number" &&
+    now - state.armedAt >= 0 &&
+    now - state.armedAt <= FAILED_PRESS_NOTE_WINDOW_MS &&
+    !url.startsWith(`${appOrigin}/`);
+}
+
 function onRunSite(url: string, state: ExtensionTabState, appOrigin: string): boolean {
   if (url.startsWith(`${appOrigin}/`)) return true;
   try {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ExtensionTabState } from "@/lib/browser-extension/panel-model";
-import { applyTabSurface, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
+import { applyTabSurface, failedPressNoteDue, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
 
 // A stand-in for chrome.action and chrome.sidePanel that behaves like Chrome: per-tab action
 // values (popup, badge, title) are cleared whenever the tab commits a new document.
@@ -113,4 +113,17 @@ test("once the tab leaves Apply Pilot and the run's own site, the icon is the Sa
   chrome.commitNewDocument(7);
   await restoreTabSurfaceOnLoad(failed, 7, { status: "complete" }, FORM);
   assert.equal(chrome.iconOpens(7), "popup.html");
+});
+
+test("a press the extension couldn't confirm is explained on the employer page that opens right after it", () => {
+  const now = 1_000_000;
+  // /apply-go checked the site's sign-in and redirected, but the extension's own check failed.
+  const failed: ExtensionTabState = { ...state("FAILED", null), error: "SIGNED_OUT", fillStarted: false, armedAt: now - 5_000 };
+  assert.equal(failedPressNoteDue(failed, FORM, APP, now), true);
+  assert.equal(failedPressNoteDue(failed, `${APP}/apply-go/x?t=y`, APP, now), false, "Apply Pilot's own pages say it themselves");
+  assert.equal(failedPressNoteDue({ ...failed, armedAt: now - 61_000 }, FORM, APP, now), false, "never much later, on some other page");
+  assert.equal(failedPressNoteDue({ ...failed, failureNoted: true }, FORM, APP, now), false, "once");
+  assert.equal(failedPressNoteDue({ ...failed, armedAt: undefined }, FORM, APP, now), false);
+  assert.equal(failedPressNoteDue({ ...failed, fillStarted: true }, FORM, APP, now), false, "a Fill's own outcome has its note");
+  assert.equal(failedPressNoteDue({ ...state("WAITING"), armedAt: now }, FORM, APP, now), false);
 });

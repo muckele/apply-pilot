@@ -727,6 +727,10 @@
     }));
     await quietly(chromeApi.action.setTitle({ tabId, title: TITLES[state.phase] }));
   }
+  var FAILED_PRESS_NOTE_WINDOW_MS = 6e4;
+  function failedPressNoteDue(state, url, appOrigin2, now) {
+    return state.phase === "FAILED" && !state.fillStarted && state.failureNoted !== true && typeof state.armedAt === "number" && now - state.armedAt >= 0 && now - state.armedAt <= FAILED_PRESS_NOTE_WINDOW_MS && !url.startsWith(`${appOrigin2}/`);
+  }
   function onRunSite(url, state, appOrigin2) {
     if (url.startsWith(`${appOrigin2}/`)) return true;
     try {
@@ -802,7 +806,7 @@
   }
   async function arm(tabId, press) {
     fillsInFlight.delete(tabId);
-    const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
+    const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false, armedAt: Date.now() };
     await saveState(tabId, state);
     try {
       const confirmed = await (await api()).applies(press.runId, press.ticket);
@@ -870,9 +874,15 @@
       }
       if (changeInfo.status !== "complete" || !tab.url) return;
       await arming.get(tabId);
+      const state = await loadState(tabId);
+      if (state && failedPressNoteDue(state, tab.url, origin, Date.now())) {
+        state.failureNoted = true;
+        await saveState(tabId, state);
+        await showNote(tabId, state);
+        return;
+      }
       await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState, appOrigin: async () => origin }, tabId, changeInfo, tab.url);
       if (tab.url.startsWith(`${origin}/`)) return;
-      const state = await loadState(tabId);
       if (!state || state.fillStarted || state.phase !== "ARMED") return;
       await fill(tabId, state, tab.url);
     })();

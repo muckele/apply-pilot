@@ -160,6 +160,8 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
   let tokenCounter = 0;
 
   const runs = new Map<string, StubRun>();
+  // Switches a test can flip: refuse the extension's own sign-in while the site's still works.
+  const flags = { refuseExtensionSignIn: false };
   for (const site of ["greenhouse", "lever", "ashby"] as const) {
     runs.set(RUN_IDS[site], {
       id: RUN_IDS[site], userId: OWNER, site, applyUrl: EMPLOYER_URLS[site], state: "READY", stateVersion: 4,
@@ -372,6 +374,9 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
         now
       }).GET(request, { params: Promise.resolve({ runId: match[1] }) });
     }
+    if (pathname === "/api/browser-extension/session" && method === "POST" && flags.refuseExtensionSignIn) {
+      return json(401, { error: "Sign in to Apply Pilot." });
+    }
     if (pathname === "/api/browser-extension/session") {
       const handlers = createBrowserExtensionSessionHandlers({
         prismaClient: prismaClient as never,
@@ -565,6 +570,7 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     origin,
     context,
     worker,
+    flags,
     runs,
     records,
     tokens,

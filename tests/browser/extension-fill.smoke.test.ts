@@ -275,3 +275,18 @@ test("another user's run in an Apply link fills nothing", async () => {
   await badTicket.waitForLoadState();
   assert.match(await badTicket.textContent("body") ?? "", /expired/);
 });
+
+test("when the extension's own check of a press fails after the form opened, the form says so", async () => {
+  harness.flags.refuseExtensionSignIn = true;
+  await harness.worker.evaluate(() => chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]));
+  try {
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-lever");
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+    assert.match(note, /Sign in to Apply Pilot in this browser, then press Apply again\./);
+    assert.equal(await tab.inputValue("#name"), "", "nothing was filled");
+    assert.equal(tab.url(), EMPLOYER_URLS.lever);
+  } finally {
+    harness.flags.refuseExtensionSignIn = false;
+  }
+});
