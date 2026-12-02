@@ -53,7 +53,7 @@ test("GET authenticates, validates, rate limits and returns the issued document 
   assert.deepEqual(calls, [
     "auth",
     ["rate", `application-runs:fill-attempt:document:${USER_ID}`, 20, 60_000],
-    ["issue", { userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }]
+    ["issue", { userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY, actorKind: "SESSION", tokenId: null }]
   ]);
 });
 

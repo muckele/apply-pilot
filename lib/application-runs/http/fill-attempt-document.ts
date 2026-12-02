@@ -50,7 +50,9 @@ export function createFillAttemptDocumentRouteHandlers(dependencies: FillAttempt
           userId,
           runId,
           fillAttemptId: attempt,
-          normalizedFieldKey: fieldKey
+          normalizedFieldKey: fieldKey,
+          actorKind: actor.kind,
+          tokenId: actor.tokenId
         });
         return NextResponse.json(document, { headers: NO_STORE });
       } catch (error) {
