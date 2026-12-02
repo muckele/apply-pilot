@@ -92,8 +92,9 @@ function harness(overrides: { url?: string; acquire?: () => Promise<unknown>; ve
     }
   };
   const api = {
-    async publishInspection(runId: string, body: { expectedStateVersion: number; observedUrl: string }) {
+    async publishInspection(runId: string, body: { expectedStateVersion: number; observedUrl: string }, applyTicket?: string) {
       log.push(`publish:${runId}:${body.expectedStateVersion}`);
+      if (applyTicket) log.push(`ticket:${applyTicket}`);
       return { run: { id: runId, state: "READY", stateVersion: 5 }, current: PACKET };
     },
     async writerBindings() {
@@ -349,4 +350,10 @@ test("a text-only Fill whose write can't be confirmed still finalizes as before"
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
   assert.equal(outcome.phase, "FILLED");
   assert.equal(h.finalized().outcome, "STOPPED_EARLY");
+});
+
+test("the form read carries the Apply press's ticket, so the server may draft the written answers (QA-3)", async () => {
+  const h = harness();
+  await runExtensionFill({ api: h.api, tab: h.tab, run: { ...RUN, applyTicket: "1767225600.pressed" } });
+  assert.deepEqual(h.log.slice(0, 3), ["read", `publish:${RUN.id}:4`, "ticket:1767225600.pressed"]);
 });

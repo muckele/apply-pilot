@@ -42,7 +42,9 @@ export const APPLICATION_ANSWER_PROPOSAL_KINDS = [
 
 export const APPLICATION_DOCUMENT_ARTIFACT_TYPES = ["RESUME", "COVER_LETTER"] as const;
 export const APPLICATION_ANSWER_REVIEW_HASH_VERSIONS = ["CANONICAL_PROPOSAL_V1"] as const;
-export const APPLICATION_ANSWER_SOURCE_TYPES = ["ANSWER_VAULT", "TAILORED_RESUME", "COVER_LETTER"] as const;
+// GENERATED_WITH_EVIDENCE: a written answer Apply Pilot drafted from the applicant's own facts
+// under QA-3's truth checks (D039). It is an existing Prisma enum value, so no migration.
+export const APPLICATION_ANSWER_SOURCE_TYPES = ["ANSWER_VAULT", "TAILORED_RESUME", "COVER_LETTER", "GENERATED_WITH_EVIDENCE"] as const;
 export const APPLICATION_ANSWER_SOURCE_CATEGORIES = [
   "LINKS",
   "AVAILABILITY",
@@ -423,6 +425,17 @@ const applicationAnswerSourceFingerprintInputSchema = z.discriminatedUnion("sour
       sourceCategory: z.literal("COVER_LETTER"),
       exactValue: sha256HexSchema
     })
+    .strict(),
+  // A written-answer draft: the master résumé and its revision, and a digest of the exact answer
+  // with every claim and citation it was checked against (written-answer-packet.ts).
+  z
+    .object({
+      sourceType: z.literal("GENERATED_WITH_EVIDENCE"),
+      sourceId: safeIdentifierSchema,
+      sourceRevision: sourceRevisionSchema,
+      sourceCategory: z.literal("WRITTEN_ANSWER"),
+      exactValue: sha256HexSchema
+    })
     .strict()
 ]);
 
@@ -665,6 +678,57 @@ function dispositionReasonMatches(
   );
 }
 
+// Written-answer drafts (QA-3 wired into Fill, D039): a plain-text answer to a written question
+// the classifier left for the user. Never a choice, a document, contact details or a sensitive
+// question: those come only from the user's own saved answers, or the user.
+const WRITTEN_ANSWER_DRAFT_CLASSIFICATIONS = new Set<string>(["UNKNOWN", "EXPERIENCE", "SKILL"]);
+const WRITTEN_ANSWER_DRAFT_FIELD_TYPES = new Set<ApplicationFormFieldType>(["TEXT", "TEXTAREA"]);
+// The inspection ceilings a draft may lift: an unknown question the classifier read clearly, or an
+// experience or skill question v1 left manual. Ambiguous fields, attestations and every excluded
+// family stay where they are.
+const WRITTEN_ANSWER_DRAFT_CEILINGS: Readonly<Record<string, readonly [ApplicationAnswerDisposition, ApplicationAnswerDispositionReason]>> = {
+  UNKNOWN: ["UNSUPPORTED", "UNKNOWN_QUESTION"],
+  EXPERIENCE: ["MANUAL_ONLY", "V1_MANUAL_POLICY"],
+  SKILL: ["MANUAL_ONLY", "V1_MANUAL_POLICY"]
+};
+
+function assertWrittenAnswerDraftShape(
+  answer: ApplicationAnswerPacketAnswerProjection,
+  proposal: ApplicationAnswerProposal
+): void {
+  if (
+    proposal.kind !== "SCALAR" ||
+    !WRITTEN_ANSWER_DRAFT_FIELD_TYPES.has(answer.fieldType) ||
+    !WRITTEN_ANSWER_DRAFT_CLASSIFICATIONS.has(answer.classification) ||
+    answer.sourceIds.length !== 1
+  ) {
+    throw new AnswerPacketDomainError(
+      "PACKET_INVARIANT_VIOLATION",
+      "A written-answer draft must be one text answer to a written question, from one master résumé."
+    );
+  }
+}
+
+export function assertWrittenAnswerDraftWithinPermitted(input: Readonly<{
+  classification: string;
+  fieldType: ApplicationFormFieldType;
+  permittedDisposition: ApplicationAnswerDisposition;
+  permittedDispositionReason: ApplicationAnswerDispositionReason | null;
+}>): void {
+  const ceiling = WRITTEN_ANSWER_DRAFT_CEILINGS[input.classification];
+  if (
+    !ceiling ||
+    !WRITTEN_ANSWER_DRAFT_FIELD_TYPES.has(input.fieldType) ||
+    input.permittedDisposition !== ceiling[0] ||
+    input.permittedDispositionReason !== ceiling[1]
+  ) {
+    throw new AnswerPacketDomainError(
+      "DISPOSITION_ESCALATION",
+      "A written-answer draft may answer only a written question the classifier left for the user."
+    );
+  }
+}
+
 function assertPacketAnswerProjection(
   answer: ApplicationAnswerPacketAnswerProjection,
   validationField: z.infer<typeof applicationAnswerPacketValidationFieldSchema> | undefined
@@ -726,6 +790,8 @@ function assertPacketAnswerProjection(
           "Document proposal provenance must bind the selected document identity and source family."
         );
       }
+    } else if (answer.sourceType === "GENERATED_WITH_EVIDENCE") {
+      assertWrittenAnswerDraftShape(answer, proposal);
     } else if (answer.sourceType !== "ANSWER_VAULT" || answer.sourceIds.length !== 1) {
       throw new AnswerPacketDomainError(
         "PACKET_INVARIANT_VIOLATION",

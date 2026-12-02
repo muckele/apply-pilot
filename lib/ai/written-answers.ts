@@ -231,6 +231,12 @@ function screenQuestion(input: WrittenQuestion): Screened {
   return { kind: "draftable", question, helpText, maxChars: Math.min(fieldLimit, WRITTEN_ANSWER_MAX_CHARS) };
 }
 
+// The same screen the request runs, for the answer packet to check again before it takes a draft:
+// a sensitive, saved-answer, unclear or instruction-like question never takes one.
+export function isDraftableWrittenQuestion(question: WrittenQuestion): boolean {
+  return screenQuestion(question).kind === "draftable";
+}
+
 function record(value: unknown) {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 }

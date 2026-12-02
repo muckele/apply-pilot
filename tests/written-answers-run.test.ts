@@ -48,7 +48,9 @@ function snapshot() {
   };
 }
 
-function harness(run: Record<string, unknown> | null) {
+const MASTER_RESUME = { id: "resume-master-1", updatedAt: new Date("2026-11-20T09:00:00.000Z") };
+
+function harness(run: Record<string, unknown> | null, resume: Record<string, unknown> | null = MASTER_RESUME) {
   const calls: Call[] = [];
   const prismaClient = {
     applicationRun: {
@@ -67,7 +69,7 @@ function harness(run: Record<string, unknown> | null) {
   const evidencePayload = { job: { title: "Platform Engineer", company: "Example Co" }, resume: { summary: "Synthetic." } };
   const readApplicationDocumentEvidence = async (_client: unknown, userId: string, jobPostingId: string) => {
     calls.push({ method: "readApplicationDocumentEvidence", args: { userId, jobPostingId } });
-    return { payload: evidencePayload };
+    return { payload: evidencePayload, resume };
   };
   const draftWrittenAnswers = async (input: unknown, userId: string, options: unknown) => {
     calls.push({ method: "draftWrittenAnswers", args: { input, userId, options } });
@@ -161,4 +163,29 @@ test("another user's run, a finished run, or a run without a read form drafts no
     );
     assert.equal(h.calls.some((call) => call.method === "draftWrittenAnswers"), false, code);
   }
+});
+
+test("a form read being published now is drafted from that read, and the draft names its master résumé", async () => {
+  const { createRunWrittenAnswersDrafter } = await import("@/lib/application-runs/written-answers");
+  const h = harness(preparedRun);
+  const fresh = snapshot();
+  fresh.forms[0].sections[0].fields = [fresh.forms[0].sections[0].fields[0]];
+
+  const result = await createRunWrittenAnswersDrafter(h as never)("user-1", "run-1", {}, { snapshot: fresh as never });
+
+  assert.equal(h.calls.some((call) => call.method === "applicationRunFormInspection.findFirst"), false);
+  const drafted = h.calls.find((call) => call.method === "draftWrittenAnswers")?.args as { input: { questions: unknown[] } };
+  assert.equal(drafted.input.questions.length, 1);
+  assert.deepEqual(result.source, { sourceId: "resume-master-1", sourceRevision: "2026-11-20T09:00:00.000Z" });
+});
+
+test("without a master résumé there are no facts to draft from, so nothing is sent", async () => {
+  const { createRunWrittenAnswersDrafter } = await import("@/lib/application-runs/written-answers");
+  const h = harness(preparedRun, null);
+  await assert.rejects(
+    createRunWrittenAnswersDrafter(h as never)("user-1", "run-1", {}),
+    (error: unknown) => error instanceof PublicApiError && error.status === 409 &&
+      error.details?.code === "WRITTEN_ANSWERS_RESUME_REQUIRED"
+  );
+  assert.equal(h.calls.some((call) => call.method === "draftWrittenAnswers"), false);
 });

@@ -4,6 +4,7 @@ import { test } from "node:test";
 
 import { Prisma, type ApplicationRunState } from "@prisma/client";
 
+import { WRITTEN_BY_APPLY_PILOT } from "@/lib/ai/written-answers";
 import { PublicApiError } from "@/lib/api-errors";
 import {
   computeApplicationAnswerPacketHash,
@@ -1959,4 +1960,270 @@ test("a saved contact row about something else never becomes an email or phone s
 
   assert.deepEqual(answerFor(database, "email").sourceIds, ["vault-contact-email"]);
   assert.deepEqual(answerFor(database, "phone").sourceIds, ["vault-contact-phone"]);
+});
+
+// ---------------------------------------------------------------------------------------------
+// QA-3's written answers in the packet (D039). An extension publish that carries the Apply
+// press's consent drafts the form's written questions before the transaction opens; drafts become
+// marked GENERATED_WITH_EVIDENCE proposals. The drafter is stubbed; no Gemini call runs.
+
+const WRITTEN_WHY = "Why do you want to work at Synthetic Co?";
+const WRITTEN_PROJECT = "Describe a project you're proud of.";
+const WRITTEN_TYPESCRIPT = "What is your experience with TypeScript?";
+const WRITTEN_BOOK = "What's your favorite book?";
+const WRITTEN_GENDER = "What is your gender?";
+const WRITTEN_AUTHORIZED = "Are you legally authorized to work in the United States?";
+const DRAFTED_TEXT: Record<string, string> = {
+  [WRITTEN_WHY]: "I built an incident dashboard.",
+  [WRITTEN_PROJECT]: "I reduced deploy time by 30% across 4 teams.",
+  [WRITTEN_TYPESCRIPT]: "I built reliable TypeScript services for payment teams.",
+  // A misbehaving drafter: the packet must still refuse this one.
+  [WRITTEN_GENDER]: "I built an incident dashboard."
+};
+const WRITTEN_SOURCE = { sourceId: "clz8w7m9a0003qwer1234tyui", sourceRevision: "2026-08-20T10:00:00.000Z" };
+const CONSENT = { highCostConfirmed: true, dataSharingConfirmed: true } as const;
+
+function writtenReport() {
+  const text = (question: string, fieldType = "TEXTAREA") => field({ question, fieldType, autocomplete: null });
+  return report([
+    field(),
+    text(WRITTEN_WHY),
+    text(WRITTEN_PROJECT),
+    text(WRITTEN_TYPESCRIPT, "TEXT"),
+    text(WRITTEN_BOOK),
+    text(WRITTEN_GENDER, "TEXT"),
+    text(WRITTEN_AUTHORIZED, "TEXT")
+  ]);
+}
+
+type DrafterCall = { userId: string; runId: string; options: unknown; questions: string[]; transactionsBefore: number };
+
+function stubDrafter(database: FakeAnswerPacketDatabase, behavior: "draft" | Error = "draft") {
+  const calls: DrafterCall[] = [];
+  const draftWrittenAnswers = async (
+    userId: string,
+    runId: string,
+    options: unknown,
+    input: { snapshot: NormalizedApplicationFormSnapshot }
+  ) => {
+    const fields = input.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
+    calls.push({
+      userId, runId, options,
+      questions: fields.map((entry) => entry.question ?? ""),
+      transactionsBefore: database.transactionIsolationLevels.length
+    });
+    if (behavior instanceof Error) throw behavior;
+    return {
+      source: WRITTEN_SOURCE,
+      answers: fields.map((entry) => {
+        const text = DRAFTED_TEXT[entry.question ?? ""];
+        return text
+          ? {
+              questionId: entry.normalizedFieldKey, status: "DRAFTED" as const, answer: text, reason: null,
+              claims: [{ claim: text, citations: [{ ref: "resume.achievements[0]", excerpt: text.replace(/^I /u, "") }] }],
+              removed: [], marker: WRITTEN_BY_APPLY_PILOT
+            }
+          : {
+              questionId: entry.normalizedFieldKey, status: "NO_ANSWER" as const, answer: null,
+              reason: "NO_SUPPORTING_EVIDENCE" as const, claims: [], removed: [], marker: null
+            };
+      })
+    };
+  };
+  return { calls, draftWrittenAnswers };
+}
+
+function writtenService(database: FakeAnswerPacketDatabase, behavior: "draft" | Error = "draft") {
+  const drafter = stubDrafter(database, behavior);
+  return { drafter, packetService: service(database, undefined, undefined, { draftWrittenAnswers: drafter.draftWrittenAnswers }) };
+}
+
+test("an extension publish with the Apply press's consent drafts the written questions into marked proposals", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  const { drafter, packetService } = writtenService(database);
+
+  const result = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(),
+    writtenAnswers: CONSENT
+  }));
+
+  // One drafting call, made before the transaction opened, with the press's consent passed through.
+  assert.equal(drafter.calls.length, 1);
+  assert.equal(drafter.calls[0].transactionsBefore, 0);
+  assert.equal(drafter.calls[0].userId, USER_ID);
+  assert.equal(drafter.calls[0].runId, RUN_ID);
+  assert.deepEqual(drafter.calls[0].options, CONSENT);
+  assert.ok(drafter.calls[0].questions.includes(WRITTEN_WHY));
+
+  for (const question of [WRITTEN_WHY, WRITTEN_PROJECT, WRITTEN_TYPESCRIPT]) {
+    const answer = answerFor(database, canonicalizeFormComparisonText(question).toLocaleLowerCase());
+    assert.equal(answer.disposition, "PROPOSABLE", question);
+    assert.equal(answer.dispositionReason, null, question);
+    assert.equal(answer.sourceType, "GENERATED_WITH_EVIDENCE", question);
+    assert.deepEqual(answer.sourceIds, [WRITTEN_SOURCE.sourceId], question);
+    assert.deepEqual(answer.proposal, { kind: "SCALAR", value: DRAFTED_TEXT[question] }, question);
+    assert.equal(answer.requiresReview, true, question);
+    assert.equal(answer.status, "PENDING", question);
+  }
+  // Nothing the facts couldn't answer, nothing sensitive, nothing excluded takes a value.
+  for (const question of [WRITTEN_BOOK, WRITTEN_GENDER, WRITTEN_AUTHORIZED]) {
+    const answer = answerFor(database, canonicalizeFormComparisonText(question).toLocaleLowerCase());
+    assert.notEqual(answer.disposition, "PROPOSABLE", question);
+    assert.equal(answer.proposal, null, question);
+    assert.equal(answer.sourceType, null, question);
+  }
+  assert.equal(answerFor(database, "linkedin profile url").sourceType, "ANSWER_VAULT");
+
+  const marked = result.packet.answers.filter((answer) => answer.writtenByApplyPilot).map((answer) => answer.originalQuestion).sort();
+  assert.deepEqual(marked, [WRITTEN_PROJECT, WRITTEN_TYPESCRIPT, WRITTEN_WHY].sort());
+  assert.equal("sourceType" in result.packet.answers[0], false);
+  assert.deepEqual(result.writtenAnswers, { draftedCount: 3, unavailableCode: null });
+  const audit = database.state.audits.find((row) => row.action === "application-run-answer-packet.publish");
+  assert.deepEqual((audit?.metadata as Record<string, unknown>).writtenAnswers, { draftedCount: 3, unavailableCode: null });
+
+  // The stored packet verifies on read and still marks the drafts.
+  const read = await packetService.getCurrentAnswerPacket({ userId: USER_ID, runId: RUN_ID });
+  assert.equal(read.current?.answers.filter((answer) => answer.writtenByApplyPilot).length, 3);
+});
+
+test("the same consented publish again replays the packet: no new version", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  const { packetService } = writtenService(database);
+  const first = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(), writtenAnswers: CONSENT
+  }));
+  const second = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(), writtenAnswers: CONSENT,
+    expectedStateVersion: first.stateVersion, expectedFormInspectionVersion: 1, expectedAnswerPacketVersion: 1
+  }));
+  assert.equal(second.replayed, true);
+  assert.equal(second.packetVersion, 1);
+  assert.equal(database.state.packets.length, 1);
+});
+
+test("without the Apply press's consent nothing is drafted and the packet is today's", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  const { drafter, packetService } = writtenService(database);
+
+  const result = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: writtenReport() }));
+
+  assert.equal(drafter.calls.length, 0);
+  assert.equal(result.writtenAnswers, null);
+  for (const question of [WRITTEN_WHY, WRITTEN_PROJECT, WRITTEN_TYPESCRIPT]) {
+    const answer = answerFor(database, canonicalizeFormComparisonText(question).toLocaleLowerCase());
+    assert.notEqual(answer.disposition, "PROPOSABLE", question);
+    assert.equal(answer.proposal, null, question);
+  }
+  assert.equal(result.packet.answers.some((answer) => answer.writtenByApplyPilot), false);
+  await assert.rejects(
+    packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+      inspectionReport: writtenReport(), writtenAnswers: { highCostConfirmed: true, dataSharingConfirmed: false }
+    }))
+  );
+  assert.equal(drafter.calls.length, 0);
+});
+
+test("when drafting can't run, the form is still read and every written question is left for the user", async () => {
+  for (const [failure, code] of [
+    [new PublicApiError("Monthly AI budget reached.", 402, { code: "AI_BUDGET_EXCEEDED" }), "AI_BUDGET_EXCEEDED"],
+    [new PublicApiError("Make the documents first.", 409, { code: "WRITTEN_ANSWERS_JOB_CREDIT_REQUIRED" }), "WRITTEN_ANSWERS_JOB_CREDIT_REQUIRED"],
+    [new Error("synthetic drafter bug"), "WRITTEN_ANSWERS_UNAVAILABLE"]
+  ] as const) {
+    const database = new FakeAnswerPacketDatabase();
+    const { packetService } = writtenService(database, failure);
+    const result = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+      inspectionReport: writtenReport(), writtenAnswers: CONSENT
+    }));
+    assert.equal(result.packetVersion, 1, code);
+    assert.deepEqual(result.writtenAnswers, { draftedCount: 0, unavailableCode: code });
+    assert.equal(database.state.packetAnswers.some((row) => row.sourceType === "GENERATED_WITH_EVIDENCE"), false, code);
+    assert.equal(answerFor(database, "linkedin profile url").sourceType, "ANSWER_VAULT", code);
+  }
+});
+
+test("a session Fill still needs the user's OK on every drafted answer, then fills the exact draft", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  const { packetService } = writtenService(database);
+  await packetService.publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: writtenReport(), writtenAnswers: CONSENT }));
+  const approve = (row: FakeRow) => {
+    row.status = "APPROVED";
+    row.reviewedByUser = true;
+    row.reviewedAt = new Date(NOW);
+    row.finalValueHash = computeApplicationAnswerProposalHash(row.proposal as never);
+    row.reviewHashVersion = "CANONICAL_PROPOSAL_V1";
+  };
+  approve(answerFor(database, "linkedin profile url"));
+  database.state.packets[0].reviewedAt = new Date(NOW);
+  database.state.run.state = "READY";
+  const fill = () => createApplicationRunFillAttemptService({
+    prismaClient: database.client as never,
+    env: { APPLICATION_AUTOMATION_ENABLED: "true" },
+    attemptIdGenerator: () => "550e8400-e29b-41d4-a716-446655440000",
+    assertTransition: () => undefined,
+    assertCurrentApplicationRunEvidenceInTransaction: async () => "LEGACY_UNVERSIONED"
+  });
+  const expectedStateVersion = database.state.run.stateVersion;
+  await assert.rejects(
+    fill().acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion }),
+    (error: unknown) => assertPublicErrorCode(error, "FILL_REVIEW_REQUIRED")
+  );
+
+  const drafted = database.state.packetAnswers.filter((row) => row.sourceType === "GENERATED_WITH_EVIDENCE");
+  assert.equal(drafted.length, 3);
+  drafted.forEach(approve);
+  const result = await fill().acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion });
+  const filled = new Map(result.eligibleFields.map((entry) => [entry.normalizedFieldKey, entry.proposal]));
+  for (const row of drafted) {
+    assert.deepEqual(filled.get(row.normalizedFieldKey as string), row.proposal);
+  }
+  assert.equal(result.eligibleFields.length, 4);
+});
+
+test("an extension Fill types the drafts with the saved answers, no per-answer OK, and never one the user rejected", async () => {
+  const database = new FakeAnswerPacketDatabase();
+  const { packetService } = writtenService(database);
+  const published = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(), writtenAnswers: CONSENT
+  }));
+  const fill = () => createApplicationRunFillAttemptService({
+    prismaClient: database.client as never,
+    env: { APPLICATION_AUTOMATION_ENABLED: "true" },
+    attemptIdGenerator: () => "550e8400-e29b-41d4-a716-446655440000",
+    assertTransition: () => undefined,
+    assertCurrentApplicationRunEvidenceInTransaction: async () => "LEGACY_UNVERSIONED"
+  });
+
+  const result = await fill().acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: published.stateVersion, actorKind: "EXTENSION"
+  });
+
+  const drafted = database.state.packetAnswers.filter((row) => row.sourceType === "GENERATED_WITH_EVIDENCE");
+  const filled = new Map(result.eligibleFields.map((entry) => [entry.normalizedFieldKey, entry.proposal]));
+  for (const row of drafted) assert.deepEqual(filled.get(row.normalizedFieldKey as string), row.proposal);
+  assert.ok(filled.has(answerFor(database, "linkedin profile url").normalizedFieldKey as string));
+  assert.equal(result.eligibleFields.length, 4);
+  // Nothing records a review the user didn't give.
+  assert.equal(database.state.packetAnswers.every((row) => row.status === "PENDING" && row.reviewedByUser === false), true);
+  const audit = database.state.audits.find((row) => row.action === "application-run-fill-attempt.acquire");
+  assert.equal((audit?.metadata as Record<string, unknown>).unreviewedWrittenAnswerCount, 3);
+
+  // A draft the user rejected in this run stays theirs on the next Fill.
+  const second = new FakeAnswerPacketDatabase();
+  const again = writtenService(second);
+  const secondPublish = await again.packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: writtenReport(), writtenAnswers: CONSENT
+  }));
+  const why = answerFor(second, canonicalizeFormComparisonText(WRITTEN_WHY).toLocaleLowerCase());
+  why.status = "REJECTED";
+  why.reviewedByUser = true;
+  why.reviewedAt = new Date(NOW);
+  const secondFill = await createApplicationRunFillAttemptService({
+    prismaClient: second.client as never,
+    env: { APPLICATION_AUTOMATION_ENABLED: "true" },
+    attemptIdGenerator: () => "550e8400-e29b-41d4-a716-446655440001",
+    assertTransition: () => undefined,
+    assertCurrentApplicationRunEvidenceInTransaction: async () => "LEGACY_UNVERSIONED"
+  }).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: secondPublish.stateVersion, actorKind: "EXTENSION" });
+  assert.equal(secondFill.eligibleFields.some((entry) => entry.normalizedFieldKey === why.normalizedFieldKey), false);
+  assert.equal(secondFill.eligibleFields.length, 3);
 });

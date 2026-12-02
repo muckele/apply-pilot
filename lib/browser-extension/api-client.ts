@@ -31,6 +31,8 @@ export type ArmedRun = Readonly<{
   answerPacketVersion: number;
   jobTitle: string;
   company: string;
+  // The Apply press's ticket, echoed by `applies` once verified (QA-3).
+  applyTicket?: string;
 }>;
 
 const PRODUCTION_APP_ORIGIN = "https://apply-pilot-sepia.vercel.app";
@@ -87,13 +89,14 @@ export function createExtensionApiClient(input: Readonly<{
     return body.token;
   }
 
-  async function send(token: string, method: string, path: string, body?: unknown): Promise<Response> {
+  async function send(token: string, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<Response> {
     return input.fetch(`${origin}${path}`, {
       method,
       credentials: "omit",
       cache: "no-store",
       redirect: "error",
       headers: {
+        ...extraHeaders,
         authorization: `Bearer ${token}`,
         ...(body === undefined ? {} : { "content-type": "application/json" })
       },
@@ -103,13 +106,13 @@ export function createExtensionApiClient(input: Readonly<{
 
   // A 401 means the token ran out or was revoked: mint one more from the browser session and
   // retry once. A second 401 is final.
-  async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async function request<T>(method: string, path: string, body?: unknown, extraHeaders?: Record<string, string>): Promise<T> {
     let token = await input.tokenStore.get() ?? await mintToken();
-    let response = await send(token, method, path, body);
+    let response = await send(token, method, path, body, extraHeaders);
     if (response.status === 401) {
       await input.tokenStore.clear();
       token = await mintToken();
-      response = await send(token, method, path, body);
+      response = await send(token, method, path, body, extraHeaders);
     }
     if (!response.ok) throw await errorFrom(response);
     return await response.json() as T;
@@ -136,8 +139,10 @@ export function createExtensionApiClient(input: Readonly<{
       expectedAnswerPacketVersion: number;
       observedUrl: string;
       inspectionReport: unknown;
-    }) => request<{ run: { id: string; state: string; stateVersion: number }; current: PublicPacket }>(
-      "POST", `${run(runId)}/form-inspection`, body
+    }, applyTicket?: string) => request<{ run: { id: string; state: string; stateVersion: number }; current: PublicPacket }>(
+      "POST", `${run(runId)}/form-inspection`, body,
+      // The press's ticket is the consent to draft the form's written answers with Gemini (QA-3).
+      applyTicket ? { "x-apply-ticket": applyTicket } : undefined
     ),
     writerBindings: (runId: string, body: { observedUrl: string; inspectionReport: unknown }) =>
       request<{ formFingerprint: string; bindings: unknown[] }>(
@@ -199,6 +204,8 @@ export type PublicPacketAnswer = Readonly<{
   status: string;
   reviewedByUser: boolean;
   reviewedAt: string | null;
+  // "Written by Apply Pilot — check it" (QA-3); absent from older servers.
+  writtenByApplyPilot?: boolean;
 }>;
 
 export type PublicPacket = Readonly<{

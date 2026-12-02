@@ -3,7 +3,11 @@ import type { PrismaClient } from "@prisma/client";
 import { PublicApiError } from "@/lib/api-errors";
 import type { AiInvocationOptions } from "@/lib/ai/guarded-gemini";
 import type { draftWrittenAnswers, WrittenQuestion } from "@/lib/ai/written-answers";
-import { APPLICATION_FORM_FIELD_TYPES, type ApplicationFormFieldType } from "@/lib/application-runs/form-inspection";
+import {
+  APPLICATION_FORM_FIELD_TYPES,
+  type ApplicationFormFieldType,
+  type NormalizedApplicationFormSnapshot
+} from "@/lib/application-runs/form-inspection";
 import type { readApplicationDocumentEvidence } from "@/lib/jobs/application-document-evidence";
 
 // Written answers for one application run (QA-3, D039). Decision 3: they come out of the job's
@@ -14,8 +18,9 @@ import type { readApplicationDocumentEvidence } from "@/lib/jobs/application-doc
 // hard monthly ledger like every Gemini call, and the caller passes the confirmation the user gave
 // for the job (lib/ai/browser-request.ts#fetchWithApprovedAiCost).
 //
-// Nothing is saved here. Wiring the drafts into the run's answer packet follows once QA-1 and QA-2
-// land (they own question-classification.ts, answer-packet-service.ts and answer-packet-domain.ts).
+// Nothing is saved here. The answer packet (answer-packet-service.ts) drafts while it publishes a
+// fresh form read from the extension, passing that read's snapshot, and turns the drafts into
+// marked proposals (written-answer-packet.ts).
 
 type Dependencies = Readonly<{
   prismaClient: PrismaClient;
@@ -62,7 +67,13 @@ export function writtenQuestionsFromSnapshot(snapshot: unknown): WrittenQuestion
 }
 
 export function createRunWrittenAnswersDrafter(dependencies: Dependencies) {
-  return async function draftWrittenAnswersForRun(userId: string, runId: string, options: AiInvocationOptions) {
+  // `input.snapshot`: a form read that is being published now, drafted instead of the stored one.
+  return async function draftWrittenAnswersForRun(
+    userId: string,
+    runId: string,
+    options: AiInvocationOptions,
+    input: { snapshot?: NormalizedApplicationFormSnapshot } = {}
+  ) {
     const run = await dependencies.prismaClient.applicationRun.findFirst({
       where: { id: runId, userId },
       select: {
@@ -89,21 +100,45 @@ export function createRunWrittenAnswersDrafter(dependencies: Dependencies) {
         { code: "WRITTEN_ANSWERS_JOB_CREDIT_REQUIRED" }
       );
     }
-    const inspection = run.currentFormInspectionVersion > 0
-      ? await dependencies.prismaClient.applicationRunFormInspection.findFirst({
-          where: { runId: run.id, userId, version: run.currentFormInspectionVersion },
-          select: { normalizedSnapshot: true }
-        })
-      : null;
+    const inspection = input.snapshot
+      ? { normalizedSnapshot: input.snapshot }
+      : run.currentFormInspectionVersion > 0
+        ? await dependencies.prismaClient.applicationRunFormInspection.findFirst({
+            where: { runId: run.id, userId, version: run.currentFormInspectionVersion },
+            select: { normalizedSnapshot: true }
+          })
+        : null;
     if (!inspection) {
       throw new PublicApiError("Read the application form before drafting its written answers.", 409, {
         code: "FORM_INSPECTION_REQUIRED"
       });
     }
     const sources = await dependencies.readApplicationDocumentEvidence(dependencies.prismaClient, userId, run.jobPostingId);
-    return dependencies.draftWrittenAnswers({
+    // A draft's facts come from the master résumé; without one there is nothing to draft from.
+    if (!sources.resume) {
+      throw new PublicApiError("Add your résumé before Apply Pilot drafts written answers.", 409, {
+        code: "WRITTEN_ANSWERS_RESUME_REQUIRED"
+      });
+    }
+    const drafted = await dependencies.draftWrittenAnswers({
       evidence: sources.payload,
       questions: writtenQuestionsFromSnapshot(inspection.normalizedSnapshot)
     }, userId, options);
+    return {
+      ...drafted,
+      source: { sourceId: sources.resume.id, sourceRevision: sources.resume.updatedAt.toISOString() }
+    };
   };
 }
+
+async function defaultDrafter() {
+  const [{ prisma }, { readApplicationDocumentEvidence }, { draftWrittenAnswers }] = await Promise.all([
+    import("@/lib/prisma"),
+    import("@/lib/jobs/application-document-evidence"),
+    import("@/lib/ai/written-answers")
+  ]);
+  return createRunWrittenAnswersDrafter({ prismaClient: prisma, readApplicationDocumentEvidence, draftWrittenAnswers });
+}
+
+export const draftWrittenAnswersForRun: ReturnType<typeof createRunWrittenAnswersDrafter> = async (...args) =>
+  (await defaultDrafter())(...args);

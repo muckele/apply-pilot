@@ -54,6 +54,15 @@ import {
 } from "@/lib/application-runs/question-classification";
 import { selectJurisdictionMatches } from "@/lib/application-runs/saved-answer-jurisdiction";
 import { assertRunTransition } from "@/lib/application-runs/state-machine";
+import {
+  WRITTEN_ANSWER_SOURCE_TYPE,
+  draftedPacketAnswer,
+  writtenAnswerDraftsFor,
+  type WrittenAnswerDraftSource,
+  type WrittenAnswerDrafts
+} from "@/lib/application-runs/written-answer-packet";
+import type { WrittenAnswer } from "@/lib/ai/written-answers";
+import { logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
 
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
@@ -69,7 +78,13 @@ const publicationInputSchema = z
     expectedFormInspectionVersion: nonnegativeVersionSchema,
     expectedAnswerPacketVersion: nonnegativeVersionSchema,
     observedUrl: z.string().max(MAX_FUTURE_OBSERVED_URL_CODE_POINTS),
-    inspectionReport: z.unknown()
+    inspectionReport: z.unknown(),
+    // The Apply press's consent to draft this form's written questions with Gemini (D039; given
+    // only on an extension publish with a valid Apply ticket, http/form-inspection.ts).
+    writtenAnswers: z
+      .object({ highCostConfirmed: z.literal(true), dataSharingConfirmed: z.literal(true) })
+      .strict()
+      .optional()
   })
   .strict();
 
@@ -164,7 +179,7 @@ type StoredPacketAnswer = {
   proposedValue: string | null;
   proposal: unknown;
   valueRedacted: boolean;
-  sourceType: "ANSWER_VAULT" | "TAILORED_RESUME" | "COVER_LETTER" | null;
+  sourceType: "ANSWER_VAULT" | "TAILORED_RESUME" | "COVER_LETTER" | "GENERATED_WITH_EVIDENCE" | null;
   sourceIds: string[];
   evidenceIds: string[];
   sourceFingerprint: string | null;
@@ -208,13 +223,26 @@ type LockedCoverLetter = {
 
 export type ApplicationRunAnswerPacketTransaction = Prisma.TransactionClient;
 
+// Drafts a form's written questions for the user's own run (lib/application-runs/written-answers.ts).
+export type DraftWrittenAnswersForPublication = (
+  userId: string,
+  runId: string,
+  options: { highCostConfirmed: true; dataSharingConfirmed: true },
+  input: { snapshot: NormalizedApplicationFormSnapshot }
+) => Promise<{ answers: readonly WrittenAnswer[]; source: WrittenAnswerDraftSource }>;
+
 export type ApplicationRunAnswerPacketServiceDependencies = {
   prismaClient?: Pick<typeof prisma, "$transaction">;
   env?: AutomationEnv;
   clock?: () => Date;
   assertTransition?: typeof assertRunTransition;
   assertCurrentApplicationRunEvidenceInTransaction?: typeof assertCurrentApplicationRunEvidenceInTransaction;
+  draftWrittenAnswers?: DraftWrittenAnswersForPublication;
 };
+
+// What drafting did for one consented publish: how many written questions took a draft, or why
+// none could be drafted (the publish itself goes ahead either way).
+export type WrittenAnswersOutcome = Readonly<{ draftedCount: number; unavailableCode: string | null }>;
 
 type OwnerSafeAnswer = {
   id: string;
@@ -235,6 +263,8 @@ type OwnerSafeAnswer = {
   status: "PENDING" | "APPROVED" | "REJECTED";
   reviewedByUser: boolean;
   reviewedAt: Date | null;
+  // "Written by Apply Pilot — check it": a QA-3 draft. The only provenance the owner view shows.
+  writtenByApplyPilot?: boolean;
 };
 
 type OwnerSafePacket = {
@@ -268,6 +298,8 @@ type MaterialResult = {
   packetVersion: number;
   packetHash: string;
   packet: OwnerSafePacket;
+  // Null (or absent) unless the publish carried the Apply press's consent to draft written answers.
+  writtenAnswers?: WrittenAnswersOutcome | null;
 };
 
 type PointerRows = {
@@ -664,7 +696,8 @@ function ownerSafePacket(
           valueRedacted: row.valueRedacted,
           status: row.status,
           reviewedByUser: row.reviewedByUser,
-          reviewedAt: row.reviewedAt
+          reviewedAt: row.reviewedAt,
+          writtenByApplyPilot: answer.sourceType === WRITTEN_ANSWER_SOURCE_TYPE
         };
       })
       .sort((left, right) => left.normalizedFieldKey.localeCompare(right.normalizedFieldKey))
@@ -1139,6 +1172,7 @@ async function buildCandidatePacket(
     formFingerprint: string;
     snapshot: NormalizedApplicationFormSnapshot;
     candidatePacketVersion: number;
+    writtenAnswerDrafts?: WrittenAnswerDrafts | null;
   }
 ): Promise<CandidatePacket> {
   const fields = flattenFields(input.snapshot);
@@ -1171,6 +1205,15 @@ async function buildCandidatePacket(
 
   const answers = fields.map((field) => {
     if (field.permittedDisposition !== "PROPOSABLE") {
+      // A written question the truth checks could answer takes its draft (written-answer-packet.ts).
+      const drafted = draftedPacketAnswer(field, input.writtenAnswerDrafts ?? null);
+      if (drafted) {
+        sourceLookups.push({
+          normalizedFieldKey: field.normalizedFieldKey,
+          candidateSourceFingerprints: [drafted.sourceFingerprint!]
+        });
+        return drafted;
+      }
       return assertDisposition(field, baseNonproposableAnswer(field));
     }
     if (field.classification === "DOCUMENT") {
@@ -1301,6 +1344,7 @@ async function persistMaterialPacket(
     existingInspection: StoredInspection | null;
     mode: "initial" | "rebuild";
     clock: () => Date;
+    writtenAnswers?: WrittenAnswersOutcome | null;
   }
 ): Promise<MaterialResult> {
   const inspection = input.existingInspection ?? await tx.applicationRunFormInspection.create({
@@ -1388,7 +1432,8 @@ async function persistMaterialPacket(
         previousStateVersion: input.run.stateVersion,
         resultStateVersion,
         aggregateCounts: input.candidate.summary,
-        revokedTokenCount
+        revokedTokenCount,
+        ...(input.writtenAnswers ? { writtenAnswers: input.writtenAnswers } : {})
       } as Prisma.InputJsonValue
     }
   });
@@ -1430,11 +1475,16 @@ async function persistMaterialPacket(
     inspectionVersion: inspection.version,
     packetVersion,
     packetHash: packet.packetHash,
-    packet: verified.ownerSafe
+    packet: verified.ownerSafe,
+    writtenAnswers: input.writtenAnswers ?? null
   };
 }
 
-function replayResult(run: LockedAnswerPacketRun, current: VerifiedCurrentAnswerPacket): MaterialResult {
+function replayResult(
+  run: LockedAnswerPacketRun,
+  current: VerifiedCurrentAnswerPacket,
+  writtenAnswers: WrittenAnswersOutcome | null = null
+): MaterialResult {
   return {
     replayed: true,
     runId: run.id,
@@ -1443,8 +1493,13 @@ function replayResult(run: LockedAnswerPacketRun, current: VerifiedCurrentAnswer
     inspectionVersion: current.inspection.version,
     packetVersion: current.packetRecord.version,
     packetHash: current.packetRecord.packetHash,
-    packet: current.ownerSafe
+    packet: current.ownerSafe,
+    writtenAnswers
   };
+}
+
+function draftedCount(candidate: CandidatePacket): number {
+  return candidate.answers.filter((answer) => answer.sourceType === WRITTEN_ANSWER_SOURCE_TYPE).length;
 }
 
 export function createApplicationRunAnswerPacketService(
@@ -1456,6 +1511,34 @@ export function createApplicationRunAnswerPacketService(
   const assertTransition = dependencies.assertTransition ?? assertRunTransition;
   const assertCurrentEvidence = dependencies.assertCurrentApplicationRunEvidenceInTransaction ??
     assertCurrentApplicationRunEvidenceInTransaction;
+  // Loaded on first use, so the packet service doesn't pull the Gemini path into every importer.
+  const draftWrittenAnswers: DraftWrittenAnswersForPublication = dependencies.draftWrittenAnswers ??
+    (async (...args) => (await import("@/lib/application-runs/written-answers")).draftWrittenAnswersForRun(...args));
+
+  // Before the transaction opens: a Gemini call never holds the run's row locks. A drafting failure
+  // never blocks the publish; the written questions are then left for the user, and the reason is
+  // returned and audited.
+  async function draftForPublication(
+    parsed: z.infer<typeof publicationInputSchema>,
+    snapshot: NormalizedApplicationFormSnapshot
+  ): Promise<{ drafts: WrittenAnswerDrafts | null; unavailableCode: string | null } | null> {
+    if (!parsed.writtenAnswers) return null;
+    try {
+      const drafted = await draftWrittenAnswers(parsed.userId, parsed.runId, parsed.writtenAnswers, { snapshot });
+      return { drafts: writtenAnswerDraftsFor(snapshot, drafted.source, drafted.answers), unavailableCode: null };
+    } catch (error) {
+      const code = error instanceof PublicApiError && typeof error.details?.code === "string"
+        ? error.details.code
+        : "WRITTEN_ANSWERS_UNAVAILABLE";
+      if (!(error instanceof PublicApiError)) {
+        logger.error("Written answers could not be drafted; the form's written questions are left for the user.", {
+          runId: parsed.runId,
+          error: error instanceof Error ? error.name : "unknown"
+        });
+      }
+      return { drafts: null, unavailableCode: code };
+    }
+  }
 
   async function publishFormInspectionAndAnswerPacket(input: unknown): Promise<MaterialResult> {
     const parsed = publicationInputSchema.parse(input);
@@ -1464,6 +1547,7 @@ export function createApplicationRunAnswerPacketService(
       authoritativeApplyHost: observedTarget.host,
       report: parsed.inspectionReport
     });
+    const drafting = await draftForPublication(parsed, freshInspection.snapshot);
 
     return prismaClient.$transaction(async (untypedTx) => {
       const tx = untypedTx as ApplicationRunAnswerPacketTransaction;
@@ -1509,10 +1593,14 @@ export function createApplicationRunAnswerPacketService(
         inspectionVersion,
         formFingerprint: freshInspection.formFingerprint,
         snapshot: freshInspection.snapshot,
-        candidatePacketVersion: run.currentAnswerPacketVersion + 1
+        candidatePacketVersion: run.currentAnswerPacketVersion + 1,
+        writtenAnswerDrafts: drafting?.drafts ?? null
       });
+      const writtenAnswers = drafting
+        ? { draftedCount: draftedCount(candidate), unavailableCode: drafting.unavailableCode }
+        : null;
       if (isExactReplay(current, candidate, freshInspection.formFingerprint)) {
-        return replayResult(run, current);
+        return replayResult(run, current, writtenAnswers);
       }
       if (
         parsed.expectedFormInspectionVersion !== run.currentFormInspectionVersion ||
@@ -1531,7 +1619,8 @@ export function createApplicationRunAnswerPacketService(
         formFingerprint: freshInspection.formFingerprint,
         existingInspection: reusedInspection,
         mode: "initial",
-        clock
+        clock,
+        writtenAnswers
       });
     });
   }
