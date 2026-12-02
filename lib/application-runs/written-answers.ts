@@ -2,13 +2,12 @@ import type { PrismaClient } from "@prisma/client";
 
 import { PublicApiError } from "@/lib/api-errors";
 import type { AiInvocationOptions } from "@/lib/ai/guarded-gemini";
-import type { draftWrittenAnswers, WrittenQuestion } from "@/lib/ai/written-answers";
-import {
-  APPLICATION_FORM_FIELD_TYPES,
-  type ApplicationFormFieldType,
-  type NormalizedApplicationFormSnapshot
-} from "@/lib/application-runs/form-inspection";
+import type { draftWrittenAnswers } from "@/lib/ai/written-answers";
+import type { NormalizedApplicationFormSnapshot } from "@/lib/application-runs/form-inspection";
+import { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-question-screen";
 import type { readApplicationDocumentEvidence } from "@/lib/jobs/application-document-evidence";
+
+export { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-question-screen";
 
 // Written answers for one application run (QA-3, D039). Decision 3: they come out of the job's
 // existing credit, at no extra charge. Under D037 a credit is the tailored résumé and cover letter
@@ -30,42 +29,6 @@ type Dependencies = Readonly<{
 
 const PREPARED_STATES = new Set(["READY", "FILLING", "REVIEW_REQUIRED", "READY_FOR_USER_SUBMISSION"]);
 const ENDED_STATES = new Set(["COMPLETED_BY_USER", "CANCELLED", "FAILED", "BLOCKED"]);
-const FIELD_TYPES = new Set<string>(APPLICATION_FORM_FIELD_TYPES);
-
-function record(value: unknown) {
-  return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
-}
-
-function list(value: unknown) {
-  return Array.isArray(value) ? value : [];
-}
-
-function text(value: unknown) {
-  return typeof value === "string" ? value : null;
-}
-
-// Every field of the stored, already-validated form snapshot, as the drafter's input. The
-// snapshot's own classification is not passed on: the drafter classifies each question itself.
-export function writtenQuestionsFromSnapshot(snapshot: unknown): WrittenQuestion[] {
-  return list(record(snapshot)?.forms).flatMap((form) => list(record(form)?.sections).flatMap((section) => {
-    const sectionHeading = text(record(section)?.heading);
-    return list(record(section)?.fields).flatMap((value): WrittenQuestion[] => {
-      const field = record(value);
-      if (!field || typeof field.normalizedFieldKey !== "string" || !FIELD_TYPES.has(String(field.fieldType))) return [];
-      const maxLength = record(field.constraints)?.maxLength;
-      return [{
-        questionId: field.normalizedFieldKey,
-        question: text(field.question),
-        helpText: text(field.helpText),
-        sectionHeading,
-        autocomplete: text(field.autocomplete),
-        fieldType: field.fieldType as ApplicationFormFieldType,
-        maxLength: typeof maxLength === "number" ? maxLength : null
-      }];
-    });
-  }));
-}
-
 export function createRunWrittenAnswersDrafter(dependencies: Dependencies) {
   // `input.snapshot`: a form read that is being published now, drafted instead of the stored one.
   return async function draftWrittenAnswersForRun(

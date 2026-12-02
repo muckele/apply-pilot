@@ -251,7 +251,7 @@ test("no draft ever lands on a sensitive, unanswered, saved-answer or unmarked q
   const { normalized, byQuestion } = fieldsByQuestion();
   const field = (question: string) => byQuestion.get(question) as NormalizedApplicationFormField;
   // A drafter that misbehaved: it "answered" every question, including the ones only the user may.
-  const drafts = writtenAnswerDraftsFor(normalized.snapshot, SOURCE, [
+  const misbehaving: WrittenAnswer[] = [
     drafted(field("Email").normalizedFieldKey, "I built an incident dashboard."),
     drafted(field(GENDER).normalizedFieldKey, "I built an incident dashboard."),
     drafted(field(AUTHORIZED).normalizedFieldKey, "I built an incident dashboard."),
@@ -260,7 +260,8 @@ test("no draft ever lands on a sensitive, unanswered, saved-answer or unmarked q
       questionId: field(BOOK).normalizedFieldKey, status: "NO_ANSWER", answer: null, reason: "NO_SUPPORTING_EVIDENCE",
       claims: [], removed: [], marker: null
     }
-  ]);
+  ];
+  const drafts = writtenAnswerDraftsFor(normalized.snapshot, SOURCE, misbehaving);
   for (const question of ["Email", GENDER, AUTHORIZED, PROJECT, BOOK, WHY]) {
     assert.equal(draftedPacketAnswer(field(question), drafts), null, question);
   }

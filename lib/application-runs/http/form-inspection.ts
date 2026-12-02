@@ -5,13 +5,17 @@ import {
   readBoundedApplicationRunPacketJson,
   toPublicApplicationRunAnswerPacket
 } from "@/lib/application-runs/answer-packet-api";
-import { publishFormInspectionAndAnswerPacket } from "@/lib/application-runs/answer-packet-service";
+import {
+  createApplicationRunAnswerPacketService,
+  type publishFormInspectionAndAnswerPacket
+} from "@/lib/application-runs/answer-packet-service";
 import {
   applicationRunPathSchema,
   publishApplicationRunFormInspectionBodySchema
 } from "@/lib/application-runs/contracts";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { requireApplicationRunActor, type ApplicationRunActor } from "@/lib/application-runs/http/run-actor";
+import { draftWrittenAnswersForRun } from "@/lib/application-runs/written-answers";
 import { verifyApplyTicket } from "@/lib/browser-extension/apply-ticket";
 import { apiErrorResponse } from "@/lib/user-context";
 
@@ -103,10 +107,15 @@ export function createPublishApplicationRunFormInspectionRouteHandlers(
   };
 }
 
+// The packet builder with the Gemini drafter handed in (the builder itself never imports AI code).
+const { publishFormInspectionAndAnswerPacket: publishWithWrittenAnswers } = createApplicationRunAnswerPacketService({
+  draftWrittenAnswers: draftWrittenAnswersForRun
+});
+
 const handlers = createPublishApplicationRunFormInspectionRouteHandlers({
   requireActor: requireApplicationRunActor,
   checkRateLimit,
-  publishFormInspectionAndAnswerPacket,
+  publishFormInspectionAndAnswerPacket: publishWithWrittenAnswers,
   writtenAnswersConsent: createApplyPressWrittenAnswersConsent({
     secret: () => process.env.AUTH_SECRET ?? "",
     now: () => new Date()

@@ -1,9 +1,4 @@
 import {
-  isDraftableWrittenQuestion,
-  WRITTEN_BY_APPLY_PILOT,
-  type WrittenAnswer
-} from "@/lib/ai/written-answers";
-import {
   assertWrittenAnswerDraftWithinPermitted,
   computeApplicationAnswerSourceFingerprint,
   parseCompatibleApplicationAnswerProposal,
@@ -14,13 +9,21 @@ import {
   type NormalizedApplicationFormField,
   type NormalizedApplicationFormSnapshot
 } from "@/lib/application-runs/form-inspection";
-import { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-answers";
+import {
+  WRITTEN_BY_APPLY_PILOT,
+  isDraftableWrittenQuestion,
+  writtenQuestionsFromSnapshot
+} from "@/lib/application-runs/written-question-screen";
 
 // QA-3's written answers in the run's answer packet (D039, Quick Apply spec §5). A written question
 // the truth checks could answer from the applicant's own facts becomes a proposal from the existing
 // GENERATED_WITH_EVIDENCE source, so there is no schema change. The proposal is the plain text the
 // writer types; the claims and their citations are bound into the row's source fingerprint. The
 // row requires review, and the public packet marks it "Written by Apply Pilot — check it".
+//
+// This module, like the packet builder that uses it, has no AI code in it: the Gemini drafter
+// (lib/ai/written-answers.ts) is handed in by the form-inspection route, and its answers arrive
+// here as plain data.
 //
 // A question takes a draft only if all of these hold, each checked here again rather than trusted
 // from the drafter: QA-3's own screen would draft it (never a sensitive, saved-answer, unclear or
@@ -34,7 +37,18 @@ const DRAFT_DIGEST_DOMAIN = "application-written-answer-draft:v1\0";
 // The master résumé the facts came from, and its revision.
 export type WrittenAnswerDraftSource = Readonly<{ sourceId: string; sourceRevision: string }>;
 
-type Draft = Readonly<{ answer: string; claims: WrittenAnswer["claims"] }>;
+type Claim = Readonly<{ claim: string; citations: readonly Readonly<{ ref: string; excerpt: string }>[] }>;
+
+// One answer as the drafter returns it (lib/ai/written-answers.ts#WrittenAnswer has this shape).
+export type DraftedWrittenAnswer = Readonly<{
+  questionId: string;
+  status: "DRAFTED" | "NO_ANSWER";
+  answer: string | null;
+  claims: readonly Claim[];
+  marker: Readonly<{ source: string }> | null;
+}>;
+
+type Draft = Readonly<{ answer: string; claims: readonly Claim[] }>;
 
 export type WrittenAnswerDrafts = Readonly<{
   source: WrittenAnswerDraftSource;
@@ -44,7 +58,7 @@ export type WrittenAnswerDrafts = Readonly<{
 export function writtenAnswerDraftsFor(
   snapshot: NormalizedApplicationFormSnapshot,
   source: WrittenAnswerDraftSource,
-  answers: readonly WrittenAnswer[]
+  answers: readonly DraftedWrittenAnswer[]
 ): WrittenAnswerDrafts {
   const draftable = new Set(
     writtenQuestionsFromSnapshot(snapshot).filter(isDraftableWrittenQuestion).map((question) => question.questionId)

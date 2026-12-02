@@ -58,10 +58,10 @@ import {
   WRITTEN_ANSWER_SOURCE_TYPE,
   draftedPacketAnswer,
   writtenAnswerDraftsFor,
+  type DraftedWrittenAnswer,
   type WrittenAnswerDraftSource,
   type WrittenAnswerDrafts
 } from "@/lib/application-runs/written-answer-packet";
-import type { WrittenAnswer } from "@/lib/ai/written-answers";
 import { logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
 
@@ -224,12 +224,14 @@ type LockedCoverLetter = {
 export type ApplicationRunAnswerPacketTransaction = Prisma.TransactionClient;
 
 // Drafts a form's written questions for the user's own run (lib/application-runs/written-answers.ts).
+// The packet builder never imports AI code: the form-inspection route hands this in, and only the
+// form's questions go to it. The Answer Vault is read later, inside the transaction, and never here.
 export type DraftWrittenAnswersForPublication = (
   userId: string,
   runId: string,
   options: { highCostConfirmed: true; dataSharingConfirmed: true },
   input: { snapshot: NormalizedApplicationFormSnapshot }
-) => Promise<{ answers: readonly WrittenAnswer[]; source: WrittenAnswerDraftSource }>;
+) => Promise<{ answers: readonly DraftedWrittenAnswer[]; source: WrittenAnswerDraftSource }>;
 
 export type ApplicationRunAnswerPacketServiceDependencies = {
   prismaClient?: Pick<typeof prisma, "$transaction">;
@@ -1511,9 +1513,7 @@ export function createApplicationRunAnswerPacketService(
   const assertTransition = dependencies.assertTransition ?? assertRunTransition;
   const assertCurrentEvidence = dependencies.assertCurrentApplicationRunEvidenceInTransaction ??
     assertCurrentApplicationRunEvidenceInTransaction;
-  // Loaded on first use, so the packet service doesn't pull the Gemini path into every importer.
-  const draftWrittenAnswers: DraftWrittenAnswersForPublication = dependencies.draftWrittenAnswers ??
-    (async (...args) => (await import("@/lib/application-runs/written-answers")).draftWrittenAnswersForRun(...args));
+  const draftWrittenAnswers = dependencies.draftWrittenAnswers ?? null;
 
   // Before the transaction opens: a Gemini call never holds the run's row locks. A drafting failure
   // never blocks the publish; the written questions are then left for the user, and the reason is
@@ -1523,6 +1523,7 @@ export function createApplicationRunAnswerPacketService(
     snapshot: NormalizedApplicationFormSnapshot
   ): Promise<{ drafts: WrittenAnswerDrafts | null; unavailableCode: string | null } | null> {
     if (!parsed.writtenAnswers) return null;
+    if (!draftWrittenAnswers) return { drafts: null, unavailableCode: "WRITTEN_ANSWERS_UNAVAILABLE" };
     try {
       const drafted = await draftWrittenAnswers(parsed.userId, parsed.runId, parsed.writtenAnswers, { snapshot });
       return { drafts: writtenAnswerDraftsFor(snapshot, drafted.source, drafted.answers), unavailableCode: null };

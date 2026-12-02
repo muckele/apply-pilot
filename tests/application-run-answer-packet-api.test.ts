@@ -365,7 +365,8 @@ test("public packet mapper explicitly copies owner fields and omits provenance a
         valueRedacted: false,
         status: "PENDING",
         reviewedByUser: false,
-        reviewedAt: null
+        reviewedAt: null,
+        writtenByApplyPilot: false
       },
       {
         id: "answer-boolean",
@@ -383,7 +384,8 @@ test("public packet mapper explicitly copies owner fields and omits provenance a
         valueRedacted: false,
         status: "APPROVED",
         reviewedByUser: true,
-        reviewedAt: reviewedAt.toISOString()
+        reviewedAt: reviewedAt.toISOString(),
+        writtenByApplyPilot: false
       },
       {
         id: "answer-options",
@@ -401,7 +403,8 @@ test("public packet mapper explicitly copies owner fields and omits provenance a
         valueRedacted: false,
         status: "REJECTED",
         reviewedByUser: true,
-        reviewedAt: reviewedAt.toISOString()
+        reviewedAt: reviewedAt.toISOString(),
+        writtenByApplyPilot: false
       },
       {
         id: "answer-document",
@@ -423,7 +426,8 @@ test("public packet mapper explicitly copies owner fields and omits provenance a
         valueRedacted: false,
         status: "APPROVED",
         reviewedByUser: true,
-        reviewedAt: reviewedAt.toISOString()
+        reviewedAt: reviewedAt.toISOString(),
+        writtenByApplyPilot: false
       }
     ]
   });
