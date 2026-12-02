@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 
 import type { Page } from "playwright";
@@ -56,6 +57,32 @@ test("Apply on a Greenhouse-shaped form fills the empty approved fields and neve
   const outlined = await tab.$$eval("input, select, textarea", (elements) =>
     elements.filter((element) => (element as HTMLElement).style.outline.includes("solid")).map((element) => element.id));
   assert.deepEqual(outlined.sort(), ["certify", "resume"]);
+});
+
+test("the result is on the form itself, with no click: counts and labels, never an answer", async () => {
+  const tab = harness.context.pages().find((page) => page.url() === EMPLOYER_URLS.greenhouse)!;
+  const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+  assert.match(note, /^Apply Pilot Hide Apply Pilot filled \d+ answers\. 2 are left for you; they're outlined\. Check everything, then press Submit\./);
+  assert.match(note, /Resume\/CV/);
+  assert.match(note, /I certify that the information above is true/);
+  for (const value of ["Sam", "Synthetic", "sam.synthetic@example.com", "+1 555 0100", "linkedin.com"]) {
+    assert.equal(note.includes(value), false, `the note shows no answer (${value})`);
+  }
+  const host = await tab.evaluate(() => {
+    const element = document.querySelector("apply-pilot-note");
+    return {
+      present: element !== null,
+      outsideBody: element?.parentElement === document.documentElement,
+      closed: element?.shadowRoot === null,
+      inAForm: element?.closest("form") !== null && element?.closest("form") !== undefined
+    };
+  });
+  assert.deepEqual(host, { present: true, outsideBody: true, closed: true, inAForm: false });
+  assert.equal(await tab.inputValue("#first_name"), "Sam", "the form is as Fill left it");
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  await mkdir("output/qa5", { recursive: true });
+  await tab.setViewportSize({ width: 1100, height: 700 });
+  await tab.screenshot({ path: "output/qa5/form-greenhouse-note.png" });
 });
 
 test("Lever- and Ashby-shaped forms fill the same way", async () => {
@@ -184,6 +211,8 @@ test("does not inject when the committed URL differs from the run target", async
     assert.equal(tab.url(), moved);
     assert.equal(harness.records.filter((record) => record.path.endsWith("/form-inspection")).length, publishesBefore);
     assert.equal(await tab.evaluate(() => typeof (window as unknown as Record<string, unknown>).__applyPilotProtectedBrowserCapabilityV2), "undefined");
+    // Only the note is shown there, saying what happened; the form is never read.
+    assert.match(await harness.waitFor(() => harness.noteText(tab), "the note") ?? "", /isn't the exact form you opened from Apply Pilot/);
   } finally {
     harness.employerOverrides.delete(EMPLOYER_URLS.ashby);
     harness.employerOverrides.delete(moved);

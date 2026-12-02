@@ -97,6 +97,8 @@ test("a gate the server still keeps is named, with what to do", async () => {
     await panel.waitForFunction(() => document.querySelector("#message")?.textContent?.includes("can't fill forms on this site"));
     assert.doesNotMatch(await panel.textContent("body") ?? "", /Assisted Fill|Use this answer|Needs your OK/);
     assert.equal(await panel.$$eval("button.approve", (nodes) => nodes.length), 0);
+    // The orange "!" alone said nothing: the reason is on the form too.
+    assert.match(await harness.waitFor(() => harness.noteText(tab), "the note") ?? "", /can't fill forms on this site/);
     assert.equal(await tab.inputValue("#first_name"), "", "nothing was typed");
     assert.equal(tab.url(), EMPLOYER_URLS.greenhouse);
     await panel.screenshot({ path: `${SHOTS}/side-panel-fill-off.png`, fullPage: true });

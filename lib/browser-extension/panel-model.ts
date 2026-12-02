@@ -19,6 +19,8 @@ export type ExtensionTabState = {
   outcome: FillOutcome | null;
   error: string | null;
   fillStarted: boolean;
+  // A press that failed before its form loaded has shown its note on the form (once).
+  noteShown?: boolean;
 };
 
 export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "READY";

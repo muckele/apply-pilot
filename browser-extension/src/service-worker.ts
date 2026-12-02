@@ -13,14 +13,17 @@ import { runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill
 import {
   FILL_CHANNEL,
   isFromOwnExtensionPage,
+  NOTE_CHANNEL,
   parsePanelRequest,
   type PanelRequest
 } from "@/lib/browser-extension/messages";
+import { buildPageNote } from "@/lib/browser-extension/page-note";
 import type { ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
 import { applyTabSurface, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
 import { isExactRunTarget, parseApplyGoUrl } from "@/lib/browser-extension/targets";
 
 const FILES = ["dist/protected-world.js", "dist/form-filler.js"];
+const NOTE_FILES = ["dist/page-note.js"];
 const STATE_KEY = (tabId: number) => `tab:${tabId}`;
 
 const tokenStore: TokenStore = {
@@ -69,6 +72,20 @@ function errorCode(error: unknown): string {
   return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
 }
 
+// What happened, shown on the form itself: Chrome opens the side panel only on a click, so the
+// user would otherwise see just a badge. Counts and question labels only, never an answer.
+async function showNote(tabId: number, state: TabState): Promise<void> {
+  const note = buildPageNote(state);
+  if (!note) return;
+  try {
+    const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: NOTE_FILES });
+    const documentId = injected[0]?.documentId;
+    await chrome.tabs.sendMessage(tabId, { channel: NOTE_CHANNEL, command: "NOTE", note }, documentId ? { documentId } : { frameId: 0 });
+  } catch {
+    // A page the extension can't reach, or one already gone, simply has no note.
+  }
+}
+
 // A press on the Apply link: the tab committed <appOrigin>/apply-go/<runId>?t=<ticket>.
 async function arm(tabId: number, press: { runId: string; ticket: string }): Promise<void> {
   fillsInFlight.delete(tabId);
@@ -113,6 +130,7 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
   if (!isExactRunTarget(url, state.run.applyUrl)) {
     state.phase = "WRONG_PAGE";
     await saveState(tabId, state);
+    await showNote(tabId, state);
     return;
   }
   state.fillStarted = true;
@@ -129,6 +147,7 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
     state.error = errorCode(error);
   }
   await saveState(tabId, state);
+  await showNote(tabId, state);
 }
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
@@ -148,6 +167,13 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status !== "complete" || !tab.url || tab.url.startsWith(`${origin}/`)) return;
     await arming.get(tabId);
     const state = await loadState(tabId);
+    // The press failed before its form loaded (signed out, say): say so on the form, once.
+    if (state && state.phase === "FAILED" && !state.fillStarted && !state.noteShown) {
+      state.noteShown = true;
+      await saveState(tabId, state);
+      await showNote(tabId, state);
+      return;
+    }
     if (!state || state.fillStarted || state.phase !== "ARMED") return;
     await fill(tabId, state, tab.url);
   })();

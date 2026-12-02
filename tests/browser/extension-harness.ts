@@ -531,6 +531,32 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     return opened;
   }
 
+  // The text of Apply Pilot's note on a page. Its shadow root is closed, so page scripts (and
+  // Playwright's selectors) can't see inside; DevTools' DOM view can.
+  async function noteText(page: Page): Promise<string | null> {
+    type CdpNode = { nodeName: string; nodeType: number; nodeValue?: string; children?: CdpNode[]; shadowRoots?: CdpNode[] };
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpNode };
+      const text = (node: CdpNode): string => node.nodeName === "STYLE"
+        ? ""
+        : (node.nodeType === 3 ? `${node.nodeValue ?? ""} ` : "") +
+          [...(node.shadowRoots ?? []), ...(node.children ?? [])].map(text).join("");
+      const find = (node: CdpNode): CdpNode | null => {
+        if (node.nodeName === "APPLY-PILOT-NOTE") return node;
+        for (const child of [...(node.children ?? []), ...(node.shadowRoots ?? [])]) {
+          const found = find(child);
+          if (found) return found;
+        }
+        return null;
+      };
+      const host = find(root);
+      return host ? text(host).replace(/\s+/g, " ").trim() : null;
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  }
+
   async function waitForPhase(predicate: (phase: string) => boolean, label: string) {
     return waitFor(async () => Object.values(await tabStates()).find((state) => predicate(state.phase)) ?? null, label);
   }
@@ -547,6 +573,7 @@ export async function startExtensionHarness(options: { headless?: boolean } = {}
     tabStates,
     waitFor,
     waitForPhase,
+    noteText,
     openApplyPage,
     pressApply,
     async close() {

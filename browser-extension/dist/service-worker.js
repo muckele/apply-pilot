@@ -447,6 +447,7 @@
   // lib/browser-extension/messages.ts
   var FILL_CHANNEL = "apply-pilot-fill/v1";
   var PANEL_CHANNEL = "apply-pilot-panel/v1";
+  var NOTE_CHANNEL = "apply-pilot-note/v1";
   function isRecord2(value) {
     return value !== null && typeof value === "object" && !Array.isArray(value);
   }
@@ -475,6 +476,213 @@
       case "TAB_STATE":
       case "COMPLETE":
         return exactKeys2(value, ["channel", "request", "tabId"]) && validTab ? value : null;
+      default:
+        return null;
+    }
+  }
+  var PAGE_NOTE_MAX_LABELS = 8;
+  var PAGE_NOTE_MAX_LABEL = 200;
+
+  // lib/application-runs/saved-answer-fill.ts
+  var SAVED_ANSWER_FILL_CLASSIFICATIONS = /* @__PURE__ */ new Set([
+    "CONTACT",
+    "PROFESSIONAL_LINK",
+    "AVAILABILITY",
+    "RELOCATION",
+    "WORK_AUTHORIZATION",
+    "SPONSORSHIP",
+    "COMPENSATION",
+    "DEMOGRAPHIC",
+    "DISABILITY",
+    "VETERAN"
+  ]);
+
+  // lib/browser-extension/panel-model.ts
+  var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
+  var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
+    "WORK_AUTHORIZATION",
+    "SPONSORSHIP",
+    "AVAILABILITY",
+    "RELOCATION",
+    "COMPENSATION",
+    "DEMOGRAPHIC",
+    "DISABILITY",
+    "VETERAN"
+  ]);
+  var ONLY_YOU_CLASSES = /* @__PURE__ */ new Set(["LEGAL_ATTESTATION", "CRIMINAL_HISTORY", "CITIZENSHIP_IMMIGRATION"]);
+  var WRITTEN_CLASSES = /* @__PURE__ */ new Set(["EXPERIENCE", "EDUCATION", "SKILL", "UNKNOWN"]);
+  function hasProposal(answer) {
+    return answer.proposal !== null && answer.proposal !== void 0;
+  }
+  function isAiWritten(answer) {
+    return hasProposal(answer) && answer.requiresReview && WRITTEN_CLASSES.has(String(answer.classification));
+  }
+  function sourceOf(answer) {
+    const classification = String(answer.classification);
+    if (ONLY_YOU_CLASSES.has(classification)) return "Only you can answer this";
+    if (!hasProposal(answer)) return "No saved answer";
+    if (isAiWritten(answer)) return AI_WRITTEN_LABEL;
+    if (classification === "CONTACT" || classification === "PROFESSIONAL_LINK") return "Your application details";
+    if (SAVED_ANSWER_CLASSES.has(classification)) return "Your saved answer";
+    if (classification === "DOCUMENT") return "Your approved documents";
+    if (classification === "EXPERIENCE" || classification === "EDUCATION" || classification === "SKILL") return "Your master résumé";
+    return "Your saved answer";
+  }
+  function valueOf(answer) {
+    if (answer.sensitive || answer.valueRedacted) return "Hidden (your saved answer)";
+    const proposal = answer.proposal;
+    if (!proposal) return null;
+    if (proposal.kind === "SCALAR" && typeof proposal.value === "string") return proposal.value;
+    if (proposal.kind === "BOOLEAN") return proposal.value === true ? "Yes" : "No";
+    if (proposal.kind === "OPTIONS" && Array.isArray(proposal.optionKeys)) {
+      const labels2 = proposal.optionKeys.map((key) => answer.choices.find((choice) => choice.key === key)?.label).filter((label) => typeof label === "string");
+      return labels2.length ? labels2.join(", ") : null;
+    }
+    if (proposal.kind === "DOCUMENT_REFERENCE") return "Your approved document";
+    return null;
+  }
+  function readyToFill(answer) {
+    if (!hasProposal(answer) || answer.proposal.kind === "DOCUMENT_REFERENCE") return false;
+    if (answer.status === "APPROVED") return true;
+    return answer.status === "PENDING" && SAVED_ANSWER_FILL_CLASSIFICATIONS.has(String(answer.classification));
+  }
+  function rowsFor(packet, results) {
+    return packet.answers.map((answer) => {
+      let state;
+      if (results) {
+        const result = results[answer.normalizedFieldKey];
+        state = result === "FILLED" ? "FILLED" : result === "PRESERVED_EXISTING" ? "KEPT_YOURS" : "LEFT_FOR_YOU";
+      } else if (readyToFill(answer)) {
+        state = "READY";
+      } else {
+        state = "LEFT_FOR_YOU";
+      }
+      return Object.freeze({
+        answerId: answer.id,
+        question: answer.question?.trim() || "Unlabelled question",
+        value: valueOf(answer),
+        source: sourceOf(answer),
+        aiWritten: isAiWritten(answer),
+        required: answer.required,
+        state
+      });
+    });
+  }
+  var GATE_COPY = {
+    FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
+    FILL_REVIEW_REQUIRED: "Apply Pilot hasn't read this form's questions yet, so nothing was typed. Press Apply again on the job's Apply page.",
+    FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
+    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab. If you closed it, press Apply again in about 10 minutes.",
+    FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
+  };
+  var FAILURE_COPY = {
+    SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
+    APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
+    RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
+    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page."
+  };
+  function buildPanelModel(state) {
+    if (!state) {
+      return Object.freeze({
+        title: "Apply Pilot",
+        tone: "idle",
+        message: "On a job's Apply page in Apply Pilot, press Apply. The form opens here, filled, and this panel shows every answer and where it came from.",
+        rows: [],
+        leftForYou: [],
+        askDidItGoThrough: false,
+        completed: false
+      });
+    }
+    const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
+    const outcome = state.outcome;
+    const packet = outcome && "packet" in outcome ? outcome.packet : null;
+    const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
+    const rows = packet ? rowsFor(packet, results) : [];
+    const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
+    const armed = state.run !== null;
+    let tone = "wait";
+    let message;
+    switch (state.phase) {
+      case "ARMED":
+      case "FILLING":
+        message = "Filling the form…";
+        break;
+      case "FILLED":
+        if (outcome?.phase === "FILLED" && outcome.stoppedCode) {
+          message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
+        } else {
+          tone = "ok";
+          message = leftForYou.length ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.` : "Filled. Check the form, then press the employer's Submit.";
+        }
+        break;
+      case "WAITING":
+        message = GATE_COPY[outcome?.phase === "WAITING" ? outcome.gate : ""] ?? "Apply Pilot needs something from you before it can fill this form.";
+        break;
+      case "WRONG_PAGE":
+        message = "This isn't the exact form you opened from Apply Pilot, so nothing was filled. The employer may have moved it; use the copy-and-paste answers on the Apply page.";
+        break;
+      case "COMPLETED":
+        tone = "ok";
+        message = "Recorded as applied. Good luck!";
+        break;
+      case "FAILED":
+      default:
+        tone = "error";
+        message = FAILURE_COPY[state.error ?? ""] ?? `Apply Pilot couldn't fill this form (${state.error ?? "unknown"}). Nothing was submitted. Use the copy-and-paste answers on the Apply page.`;
+        break;
+    }
+    return Object.freeze({
+      title,
+      tone,
+      message,
+      rows: Object.freeze(rows),
+      leftForYou: Object.freeze(leftForYou),
+      askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
+      completed: state.phase === "COMPLETED"
+    });
+  }
+
+  // lib/browser-extension/page-note.ts
+  function count(value, one, many) {
+    return `${value} ${value === 1 ? one : many}`;
+  }
+  function labels(questions) {
+    const trimmed = questions.map((question) => {
+      const clean = question.replace(/\s+/g, " ").trim();
+      return clean.length > PAGE_NOTE_MAX_LABEL ? `${clean.slice(0, PAGE_NOTE_MAX_LABEL - 1)}…` : clean;
+    });
+    if (trimmed.length <= PAGE_NOTE_MAX_LABELS) return trimmed;
+    const shown = trimmed.slice(0, PAGE_NOTE_MAX_LABELS - 1);
+    return [...shown, `and ${trimmed.length - shown.length} more`];
+  }
+  function buildPageNote(state) {
+    if (!state) return null;
+    const outcome = state.outcome;
+    switch (state.phase) {
+      case "FILLED": {
+        if (outcome?.phase !== "FILLED") return null;
+        const left = questionsLeftForYou(outcome.packet, outcome.fieldResults);
+        if (outcome.stoppedCode) {
+          return Object.freeze({
+            tone: "wait",
+            message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",
+            leftForYou: Object.freeze(labels(left))
+          });
+        }
+        const filled = Object.values(outcome.fieldResults).filter((result) => result === "FILLED").length;
+        const opening = filled === 0 ? "Apply Pilot didn't need to fill any answers here." : `Apply Pilot filled ${count(filled, "answer", "answers")}.`;
+        const remaining = left.length === 0 ? "" : left.length === 1 ? " 1 is left for you; it's outlined." : ` ${left.length} are left for you; they're outlined.`;
+        return Object.freeze({
+          tone: "ok",
+          message: `${opening}${remaining} Check everything, then press Submit.`,
+          leftForYou: Object.freeze(labels(left))
+        });
+      }
+      case "WAITING":
+      case "WRONG_PAGE":
+        return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: Object.freeze([]) });
+      case "FAILED":
+        return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: Object.freeze([]) });
       default:
         return null;
     }
@@ -522,6 +730,7 @@
 
   // browser-extension/src/service-worker.ts
   var FILES = ["dist/protected-world.js", "dist/form-filler.js"];
+  var NOTE_FILES = ["dist/page-note.js"];
   var STATE_KEY = (tabId) => `tab:${tabId}`;
   var tokenStore = {
     async get() {
@@ -562,6 +771,16 @@
   function errorCode(error) {
     return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
   }
+  async function showNote(tabId, state) {
+    const note = buildPageNote(state);
+    if (!note) return;
+    try {
+      const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: NOTE_FILES });
+      const documentId = injected[0]?.documentId;
+      await chrome.tabs.sendMessage(tabId, { channel: NOTE_CHANNEL, command: "NOTE", note }, documentId ? { documentId } : { frameId: 0 });
+    } catch {
+    }
+  }
   async function arm(tabId, press) {
     fillsInFlight.delete(tabId);
     const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false };
@@ -597,6 +816,7 @@
     if (!isExactRunTarget(url, state.run.applyUrl)) {
       state.phase = "WRONG_PAGE";
       await saveState(tabId, state);
+      await showNote(tabId, state);
       return;
     }
     state.fillStarted = true;
@@ -613,6 +833,7 @@
       state.error = errorCode(error);
     }
     await saveState(tabId, state);
+    await showNote(tabId, state);
   }
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void (async () => {
@@ -630,6 +851,12 @@
       if (changeInfo.status !== "complete" || !tab.url || tab.url.startsWith(`${origin}/`)) return;
       await arming.get(tabId);
       const state = await loadState(tabId);
+      if (state && state.phase === "FAILED" && !state.fillStarted && !state.noteShown) {
+        state.noteShown = true;
+        await saveState(tabId, state);
+        await showNote(tabId, state);
+        return;
+      }
       if (!state || state.fillStarted || state.phase !== "ARMED") return;
       await fill(tabId, state, tab.url);
     })();

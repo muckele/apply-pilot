@@ -87,7 +87,7 @@ const PROHIBITED_IN_EXTENSION_CODE: ReadonlyArray<[string, RegExp]> = [
   ["injected functions", /executeScript\s*\(\s*\{[^}]*func\s*:/s]
 ];
 
-for (const file of ["dist/service-worker.js", "dist/form-filler.js", "dist/side-panel.js"]) {
+for (const file of ["dist/service-worker.js", "dist/form-filler.js", "dist/side-panel.js", "dist/page-note.js"]) {
   test(`${file} never submits, navigates, clicks or talks to page scripts`, async () => {
     const source = await readFile(path.join("browser-extension", file), "utf8");
     for (const [name, pattern] of PROHIBITED_IN_EXTENSION_CODE) {
@@ -96,12 +96,32 @@ for (const file of ["dist/service-worker.js", "dist/form-filler.js", "dist/side-
   });
 }
 
-test("the service worker injects only the two reviewed files, into the top frame", async () => {
+test("the service worker injects only the reviewed files, into the top frame", async () => {
   const source = await readFile("browser-extension/dist/service-worker.js", "utf8");
   const calls = source.match(/executeScript\s*\(/g) ?? [];
-  assert.equal(calls.length, 1);
+  assert.equal(calls.length, 2);
   assert.match(source, /var FILES = \["dist\/protected-world\.js", "dist\/form-filler\.js"\];/);
   assert.match(source, /executeScript\(\{ target: \{ tabId, frameIds: \[0\] \}, files: FILES \}\)/);
+  // The note on the form: its own small script, never the reader or the writer.
+  assert.match(source, /var NOTE_FILES = \["dist\/page-note\.js"\];/);
+  assert.match(source, /executeScript\(\{ target: \{ tabId, frameIds: \[0\] \}, files: NOTE_FILES \}\)/);
+});
+
+test("the note script only adds its own element: it never reads or searches the employer's page", async () => {
+  const source = await readFile("browser-extension/dist/page-note.js", "utf8");
+  for (const [name, pattern] of [
+    ["querySelector", /querySelector/],
+    ["getElementById / getElementsBy", /getElementBy|getElementsBy/],
+    ["a field's value", /\.value\b/],
+    ["form elements", /\.elements\b|FormData/],
+    ["HTML strings", /innerHTML|outerHTML|insertAdjacentHTML|DOMParser/],
+    ["the protected world", /__applyPilotProtectedBrowserCapability/],
+    ["the network", /fetch\s*\(|XMLHttpRequest|sendBeacon/],
+    ["an open shadow root", /mode:\s*"open"/]
+  ] as const) {
+    assert.ok(!pattern.test(source), `dist/page-note.js contains ${name}`);
+  }
+  assert.match(source, /attachShadow\(\{ mode: "closed" \}\)/);
 });
 
 test("the popup never sees the token and talks to no page", async () => {
