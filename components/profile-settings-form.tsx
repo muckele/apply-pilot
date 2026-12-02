@@ -5,6 +5,14 @@ import { Loader2, Save } from "lucide-react";
 
 import { PrimaryButton, SecondaryButton } from "@/components/ui";
 import { splitListInput } from "@/lib/profile/list-input";
+import {
+  LEVEL_OPTIONS,
+  MAX_PRIORITIES,
+  PAIN_POINT_OPTIONS,
+  PRIORITY_OPTIONS,
+  SEARCH_STATUS_OPTIONS,
+  WORK_STATUS_OPTIONS
+} from "@/lib/sign-up/answers";
 
 export type ProfileSettingsData = {
   name: string;
@@ -23,6 +31,12 @@ export type ProfileSettingsData = {
   workAuthorizationNotes: string;
   availabilityNotes: string;
   preferredResumeTone: string;
+  // The sign-up's own answers; "" when not answered.
+  employmentStatus: string;
+  searchStatus: string;
+  nextMovePriorities: string[];
+  experienceLevel: string;
+  applicationPainPoints: string[];
 };
 
 type FormState = Omit<
@@ -105,7 +119,12 @@ export function ProfileSettingsForm({ initialProfile }: { initialProfile: Profil
       skillsNotToExaggerate: splitListInput(form.skillsNotToExaggerate, "commas"),
       workAuthorizationNotes: form.workAuthorizationNotes || null,
       availabilityNotes: form.availabilityNotes || null,
-      preferredResumeTone: form.preferredResumeTone
+      preferredResumeTone: form.preferredResumeTone,
+      employmentStatus: form.employmentStatus || null,
+      searchStatus: form.searchStatus || null,
+      nextMovePriorities: form.nextMovePriorities,
+      experienceLevel: form.experienceLevel || null,
+      applicationPainPoints: form.applicationPainPoints
     };
 
     const response = await fetch("/api/profile", {
@@ -298,6 +317,49 @@ export function ProfileSettingsForm({ initialProfile }: { initialProfile: Profil
         />
       </label>
 
+      <fieldset className="space-y-4 border-t border-slate-200 pt-5">
+        <legend className="text-sm font-semibold text-slate-900">Your sign-up answers</legend>
+        <div className="grid gap-4 md:grid-cols-3">
+          <label className={labelClass()}>
+            Work status
+            <select value={form.employmentStatus} onChange={(event) => updateField("employmentStatus", event.target.value)} className={fieldClass()}>
+              <option value="">Not answered</option>
+              {WORK_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
+          <label className={labelClass()}>
+            Job search
+            <select value={form.searchStatus} onChange={(event) => updateField("searchStatus", event.target.value)} className={fieldClass()}>
+              <option value="">Not answered</option>
+              {SEARCH_STATUS_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
+          <label className={labelClass()}>
+            Level
+            <select value={form.experienceLevel} onChange={(event) => updateField("experienceLevel", event.target.value)} className={fieldClass()}>
+              <option value="">Not answered</option>
+              {LEVEL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+            </select>
+          </label>
+        </div>
+        <CheckboxGroup
+          label={`Next move (up to ${MAX_PRIORITIES})`}
+          options={PRIORITY_OPTIONS}
+          values={form.nextMovePriorities}
+          max={MAX_PRIORITIES}
+          onChange={(values) => updateField("nextMovePriorities", values)}
+        />
+        <CheckboxGroup
+          label="What slows your applications down"
+          options={PAIN_POINT_OPTIONS}
+          values={form.applicationPainPoints}
+          onChange={(values) => updateField("applicationPainPoints", values)}
+        />
+        <a href="/signup?again=1" className="inline-block text-sm font-medium text-brand-700 hover:underline">
+          Go through the sign-up questions again
+        </a>
+      </fieldset>
+
       <div className="flex flex-col gap-3 border-t border-slate-200 pt-5 sm:flex-row sm:items-center sm:justify-between">
         <p
           className={`min-h-5 text-sm ${
@@ -315,6 +377,44 @@ export function ProfileSettingsForm({ initialProfile }: { initialProfile: Profil
             Save profile
           </PrimaryButton>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function CheckboxGroup({
+  label,
+  options,
+  values,
+  onChange,
+  max
+}: {
+  label: string;
+  options: readonly { value: string; label: string }[];
+  values: string[];
+  onChange: (values: string[]) => void;
+  max?: number;
+}) {
+  return (
+    <div>
+      <p className={labelClass()}>{label}</p>
+      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
+        {options.map((option) => {
+          const checked = values.includes(option.value);
+          return (
+            <label key={option.value} className="inline-flex items-center gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={checked}
+                disabled={!checked && max !== undefined && values.length >= max}
+                onChange={(event) =>
+                  onChange(event.target.checked ? [...values, option.value] : values.filter((value) => value !== option.value))
+                }
+              />
+              {option.label}
+            </label>
+          );
+        })}
       </div>
     </div>
   );

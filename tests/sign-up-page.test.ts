@@ -22,3 +22,10 @@ test("Google sign-in at screen 4 returns to the flow, and the allowlist check is
   const authConfig = read("lib/auth.ts");
   assert.match(authConfig, /signIn\(\{ profile \}\) \{\s*return isEmailAllowedForAuth\(profile\?\.email\);/u);
 });
+
+test("a person who finished sign-up goes to the dashboard, unless they chose to go through it again", () => {
+  const source = read("app/(public)/signup/page.tsx");
+  assert.match(source, /if \(initial\?\.completed && !again\) \{\s*redirect\("\/dashboard"\);/u);
+  assert.match(source, /restart=\{again\}/u);
+  assert.match(read("components/profile-settings-form.tsx"), /href="\/signup\?again=1"/u);
+});

@@ -85,3 +85,16 @@ test("the save schema bounds roles, places and salary", () => {
 test("at most three priorities", () => {
   assert.equal(MAX_PRIORITIES, 3);
 });
+
+test("the save schema checks the profile's own sign-up answers against the offered options", () => {
+  assert.equal(signUpSaveSchema.safeParse({ screen: "where-you-are", workStatus: "STUDENT" }).success, true);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "where-you-are", workStatus: "ASTRONAUT" }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "where-you-are", priorities: ["MOVE_UP", "HIGHER_PAY", "STABILITY", "REMOTE"] }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "pain-points", painPoints: ["SLOW_FORMS"] }).success, true);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "pain-points", painPoints: ["BORED"] }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "experience", yearsExperience: 3, experienceLevel: "MID" }).success, true);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "experience", yearsExperience: 3, experienceLevel: "WIZARD" }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "step", step: "roles" }).success, true);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "step", step: "admin" }).success, false);
+  assert.equal(signUpSaveSchema.safeParse({ screen: "complete" }).success, true);
+});

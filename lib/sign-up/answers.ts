@@ -1,5 +1,7 @@
 import { z } from "zod";
 
+import { SIGN_UP_SCREEN_KEYS } from "@/lib/sign-up/screens";
+
 /**
  * The sign-up's answers, the options each screen offers, and the lines it says back. Client-safe:
  * no server or classifier imports, so the flow's bundle stays small.
@@ -146,9 +148,18 @@ const listText = (max: number) => z.array(z.string().trim().min(2).max(120)).max
 const salary = z.number().int().min(1).max(10_000_000).nullable();
 const offered = <T extends readonly string[]>(choices: T) => z.enum(choices as unknown as [string, ...string[]]).nullable();
 
-// Screens whose answers the server keeps today. Screens 1–3, 11's level and 17 wait for the
-// owner-approved profile fields and stay in the browser until then.
+// One entry per kind of save. "where-you-are" takes any of the first three answers, so one call
+// can also carry the answers given before sign-in.
 export const signUpSaveSchema = z.discriminatedUnion("screen", [
+  z.object({
+    screen: z.literal("where-you-are"),
+    workStatus: z.enum(values(WORK_STATUS_OPTIONS)).optional(),
+    searchStatus: z.enum(values(SEARCH_STATUS_OPTIONS)).optional(),
+    priorities: z.array(z.enum(values(PRIORITY_OPTIONS))).max(MAX_PRIORITIES).optional()
+  }),
+  z.object({ screen: z.literal("pain-points"), painPoints: z.array(z.enum(values(PAIN_POINT_OPTIONS))).max(PAIN_POINT_OPTIONS.length) }),
+  z.object({ screen: z.literal("step"), step: z.enum(SIGN_UP_SCREEN_KEYS) }),
+  z.object({ screen: z.literal("complete") }),
   z.object({ screen: z.literal("save"), termsAccepted: z.literal(true) }),
   z.object({ screen: z.literal("roles"), roles: listText(16) }),
   z.object({ screen: z.literal("where"), workStyle: z.enum(values(WORK_STYLE_OPTIONS)), places: listText(12) }),
@@ -161,7 +172,11 @@ export const signUpSaveSchema = z.discriminatedUnion("screen", [
     region: z.string().trim().max(80),
     country: z.string().trim().max(80)
   }),
-  z.object({ screen: z.literal("experience"), yearsExperience: z.number().int().min(0).max(60).nullable() }),
+  z.object({
+    screen: z.literal("experience"),
+    yearsExperience: z.number().int().min(0).max(60).nullable(),
+    experienceLevel: z.enum(values(LEVEL_OPTIONS)).optional()
+  }),
   z.object({ screen: z.literal("proud"), proud: z.string().trim().max(1000) }),
   z.object({ screen: z.literal("work-auth"), country: z.enum(WORK_AUTH_COUNTRIES), answer: z.enum(WORK_AUTH_OPTIONS) }),
   z.object({ screen: z.literal("sponsorship"), country: z.enum(WORK_AUTH_COUNTRIES), answer: offered(SPONSORSHIP_OPTIONS) }),
@@ -264,4 +279,16 @@ export function locationLine(city: string, region: string, country: string) {
 export function desiredSalaryAnswer(salaryMin: number | null, salaryMax: number | null): string | null {
   if (salaryMin && salaryMax) return `${salaryMin}-${salaryMax}`;
   return salaryMin ? String(salaryMin) : salaryMax ? String(salaryMax) : null;
+}
+
+/** A stored option value, kept only if it is still one of the offered options. */
+export function offeredValue<T extends readonly { value: string }[]>(options: T, value: string | null | undefined) {
+  return options.find((option) => option.value === value)?.value as T[number]["value"] | undefined;
+}
+
+export function offeredValues<T extends readonly { value: string }[]>(options: T, values: readonly string[] | null | undefined) {
+  return (values ?? []).flatMap((value) => {
+    const kept = offeredValue(options, value);
+    return kept ? [kept] : [];
+  });
 }

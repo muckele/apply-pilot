@@ -243,3 +243,78 @@ test("a brand-new account starts with nothing prefilled except the account email
   assert.equal(state.masterResume, null);
   assert.equal(state.termsAccepted, false);
 });
+
+test("the first three answers go to the profile, only what was given and only when it changed", async (t) => {
+  const db = fakeDb(t, { profile: { ...ownerProfile, employmentStatus: null, searchStatus: "OPEN", nextMovePriorities: [] } });
+  await saveSignUpScreen("user-1", { screen: "where-you-are", workStatus: "STUDENT", searchStatus: "OPEN", priorities: ["FIRST_JOB", "REMOTE"] });
+  const profile = db.writes().find((call) => call.model === "userProfile")?.args as { update: unknown };
+  assert.deepEqual(profile.update, { employmentStatus: "STUDENT", nextMovePriorities: ["FIRST_JOB", "REMOTE"] });
+});
+
+test("an unchanged first answer writes nothing", async (t) => {
+  const db = fakeDb(t, { profile: { ...ownerProfile, searchStatus: "OPEN" } });
+  assert.deepEqual(await saveSignUpScreen("user-1", { screen: "where-you-are", searchStatus: "OPEN" }), { changed: false });
+  assert.deepEqual(db.writes(), []);
+});
+
+test("experience saves the years as a saved answer and the level on the profile", async (t) => {
+  const db = fakeDb(t, { profile: { ...ownerProfile, experienceLevel: null } });
+  await saveSignUpScreen("user-1", { screen: "experience", yearsExperience: 6, experienceLevel: "SENIOR" });
+  const profile = db.writes().find((call) => call.model === "userProfile")?.args as { update: unknown };
+  assert.deepEqual(profile.update, { experienceLevel: "SENIOR" });
+  const answer = db.writes().find((call) => call.model === "applicationAnswer")?.args as { data: { answer: string } };
+  assert.equal(answer.data.answer, "6");
+});
+
+test("pain points go to the profile", async (t) => {
+  const db = fakeDb(t, { profile: { ...ownerProfile, applicationPainPoints: [] } });
+  await saveSignUpScreen("user-1", { screen: "pain-points", painPoints: ["SLOW_FORMS", "NO_REPLIES"] });
+  const profile = db.writes().find((call) => call.model === "userProfile")?.args as { update: unknown };
+  assert.deepEqual(profile.update, { applicationPainPoints: ["SLOW_FORMS", "NO_REPLIES"] });
+});
+
+test("the screen the person is on is saved, so another device resumes there, without an audit row per move", async (t) => {
+  const db = fakeDb(t, { profile: { ...ownerProfile, signUpStep: "roles" } });
+  assert.deepEqual(await saveSignUpScreen("user-1", { screen: "step", step: "roles" }), { changed: false });
+  assert.deepEqual(db.writes(), []);
+  await saveSignUpScreen("user-1", { screen: "step", step: "where" });
+  assert.deepEqual(db.writes().map((call) => call.model), ["userProfile"]);
+  assert.deepEqual((db.writes()[0].args as { update: unknown }).update, { signUpStep: "where" });
+});
+
+test("finishing is recorded once", async (t) => {
+  const first = fakeDb(t, { profile: { ...ownerProfile, signUpCompletedAt: null } });
+  assert.deepEqual(await saveSignUpScreen("user-1", { screen: "complete" }), { changed: true });
+  const update = (first.writes().find((call) => call.model === "userProfile")?.args as { update: Record<string, unknown> }).update;
+  assert.ok(update.signUpCompletedAt instanceof Date);
+  assert.equal(update.signUpStep, "jobs");
+});
+
+test("finishing again keeps the first date", async (t) => {
+  const db = fakeDb(t, { profile: { ...ownerProfile, signUpCompletedAt: new Date("2026-12-01T10:00:00Z") } });
+  assert.deepEqual(await saveSignUpScreen("user-1", { screen: "complete" }), { changed: false });
+  assert.deepEqual(db.writes(), []);
+});
+
+test("the profile's own sign-up answers, step and finish prefill the flow", async (t) => {
+  fakeDb(t, {
+    profile: {
+      ...ownerProfile,
+      employmentStatus: "SELF_EMPLOYED",
+      searchStatus: "ACTIVE",
+      nextMovePriorities: ["MOVE_UP"],
+      experienceLevel: "SENIOR",
+      applicationPainPoints: ["TOO_MANY"],
+      signUpStep: "salary",
+      signUpCompletedAt: null
+    }
+  });
+  const state = await loadSignUpState("user-1", new Date("2026-12-01T00:00:00Z"));
+  assert.equal(state.answers.workStatus, "SELF_EMPLOYED");
+  assert.equal(state.answers.searchStatus, "ACTIVE");
+  assert.deepEqual(state.answers.priorities, ["MOVE_UP"]);
+  assert.equal(state.answers.level, "SENIOR");
+  assert.deepEqual(state.answers.painPoints, ["TOO_MANY"]);
+  assert.equal(state.resumeStep, "salary");
+  assert.equal(state.completed, false);
+});

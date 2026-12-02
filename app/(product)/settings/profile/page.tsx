@@ -27,7 +27,12 @@ export default async function ProfileSettingsPage() {
     skillsNotToExaggerate: profile?.skillsNotToExaggerate ?? [],
     workAuthorizationNotes: profile?.workAuthorizationNotes ?? "",
     availabilityNotes: profile?.availabilityNotes ?? "",
-    preferredResumeTone: profile?.preferredResumeTone ?? "clear, honest, concise, role-specific"
+    preferredResumeTone: profile?.preferredResumeTone ?? "clear, honest, concise, role-specific",
+    employmentStatus: profile?.employmentStatus ?? "",
+    searchStatus: profile?.searchStatus ?? "",
+    nextMovePriorities: profile?.nextMovePriorities ?? [],
+    experienceLevel: profile?.experienceLevel ?? "",
+    applicationPainPoints: profile?.applicationPainPoints ?? []
   };
 
   return (

@@ -307,6 +307,15 @@ model UserProfile {
   workAuthorizationNotes String?
   availabilityNotes      String?
   preferredResumeTone    String           @default("clear, honest, concise, role-specific")
+  // One-question sign-up (QA-0). Plain strings checked in code (lib/sign-up/answers.ts), so an
+  // option can change without a migration. None of these go to AI or into the job-match input.
+  employmentStatus       String?
+  searchStatus           String?
+  nextMovePriorities     String[]         @default([])
+  experienceLevel        String?
+  applicationPainPoints  String[]         @default([])
+  signUpStep             String?
+  signUpCompletedAt      DateTime?
   createdAt              DateTime         @default(now())
   updatedAt              DateTime         @updatedAt
 
