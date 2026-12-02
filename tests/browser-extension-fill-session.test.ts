@@ -203,3 +203,100 @@ test("a seal the world refuses stops before acquiring", async () => {
 test("questions left for you are every row not filled or kept", () => {
   assert.deepEqual(questionsLeftForYou(PACKET, { [KEY_NAME]: "PRESERVED_EXISTING", [KEY_WHY]: "MANUAL" }), ["Why this team?"]);
 });
+
+// QA-2c: the approved résumé is fetched after acquisition and verified before anything is written.
+const KEY_RESUME = "c".repeat(64);
+const DOCX = Buffer.concat([Buffer.from("PK\u0003\u0004", "latin1"), Buffer.from("synthetic résumé bytes")]);
+const RESUME_REFERENCE = { kind: "DOCUMENT_REFERENCE", artifactType: "RESUME", documentId: "clw0000000000000000000009", contentHash: "e".repeat(64) };
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const { createHash } = await import("node:crypto");
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function documentHarness(serve: () => Promise<unknown>) {
+  const base = harness({
+    acquire: async () => ({
+      ...ACQUISITION,
+      eligibleFields: [
+        ...ACQUISITION.eligibleFields,
+        { stepKey: `fill:${ATTEMPT}:${KEY_RESUME}`, normalizedFieldKey: KEY_RESUME, fieldFingerprint: "6".repeat(64), fieldType: "FILE_UPLOAD", proposal: RESUME_REFERENCE }
+      ]
+    })
+  });
+  const writes: unknown[][] = [];
+  const documentRequests: unknown[] = [];
+  const api = base.api as unknown as Record<string, unknown>;
+  api.writerBindings = async () => ({
+    ...BINDINGS,
+    bindings: [...BINDINGS.bindings, { normalizedFieldKey: KEY_RESUME, fieldFingerprint: "6".repeat(64), fieldType: "FILE_UPLOAD", sourceOrdinal: { form: 0, section: 0, field: 1 }, choices: [] }]
+  });
+  api.fillDocument = async (...args: unknown[]) => {
+    documentRequests.push(args);
+    return serve();
+  };
+  base.tab.write = async (requested) => {
+    writes.push([...requested]);
+    return { verified: true, results: requested.map(() => ({ status: "FILLED" })) };
+  };
+  return { ...base, writes, documentRequests };
+}
+
+test("an acquired résumé is fetched with the attempt's id, verified, and written as the exact file (QA-2c)", async () => {
+  const sha = await sha256Hex(DOCX);
+  const h = await documentHarness(async () => ({
+    artifactType: "RESUME",
+    documentId: RESUME_REFERENCE.documentId,
+    contentHash: RESUME_REFERENCE.contentHash,
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX.length,
+    sha256: sha,
+    base64: DOCX.toString("base64")
+  }));
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.equal(outcome.phase, "FILLED");
+  assert.deepEqual(h.documentRequests, [[RUN.id, ATTEMPT, KEY_RESUME]]);
+  assert.equal(h.writes.length, 1);
+  assert.deepEqual((h.writes[0][1] as { proposal: unknown }).proposal, {
+    kind: "FILE",
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX.length,
+    sha256: sha,
+    base64: DOCX.toString("base64")
+  });
+  assert.equal(h.finalized().outcome, "COMPLETED");
+  // The bytes never reach the outcome the side panel and the note read.
+  assert.equal(JSON.stringify(outcome).includes(DOCX.toString("base64").slice(0, 16)), false);
+});
+
+test("a document that fails verification or can't be fetched stops the Fill before anything is written", async () => {
+  const sha = await sha256Hex(DOCX);
+  const good = {
+    artifactType: "RESUME",
+    documentId: RESUME_REFERENCE.documentId,
+    contentHash: RESUME_REFERENCE.contentHash,
+    fileName: "apply-pilot-resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX.length,
+    sha256: sha,
+    base64: DOCX.toString("base64")
+  };
+  for (const [label, serve, code] of [
+    ["wrong hash", async () => ({ ...good, sha256: "0".repeat(64) }), "FILL_TARGET_TRUST_LOST"],
+    ["wrong size", async () => ({ ...good, byteLength: DOCX.length + 1 }), "FILL_TARGET_TRUST_LOST"],
+    ["other document", async () => ({ ...good, documentId: "clw0000000000000000000010" }), "FILL_TARGET_TRUST_LOST"],
+    ["stale", async () => { throw new ExtensionApiError(409, "FILL_STALE", "stale"); }, "FILL_STALE"],
+    ["unavailable", async () => { throw new ExtensionApiError(409, "FILL_DOCUMENT_UNAVAILABLE", "no"); }, "FILL_TARGET_TRUST_LOST"],
+    ["offline", async () => { throw new TypeError("Failed to fetch"); }, "FILL_TARGET_TRUST_LOST"]
+  ] as const) {
+    const h = await documentHarness(serve);
+    const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+    assert.equal(outcome.phase, "FILLED", label);
+    assert.equal(h.writes.length, 0, label);
+    assert.equal(h.finalized().outcome, "STOPPED_EARLY", label);
+    assert.equal(h.finalized().errorCode, code, label);
+    assert.deepEqual(h.finalized().steps.map((step) => step.result), ["NOT_ATTEMPTED", "NOT_ATTEMPTED"], label);
+  }
+});

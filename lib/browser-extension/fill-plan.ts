@@ -1,4 +1,9 @@
 import { FILL_ELIGIBLE_FIELD_TYPES, type FillEligibleFieldType } from "@/lib/application-runs/fill-attempt-domain";
+import {
+  verifyFillDocumentDelivery,
+  type FillDocumentArtifactType,
+  type FillFileWriteProposal
+} from "@/lib/application-runs/fill-document-delivery";
 
 // Pure: bundled into the extension's service worker. Turns the server's Fill acquisition into
 // the exact writes the protected world will be asked for, and the world's answers into the
@@ -37,7 +42,9 @@ export type ExtensionWriterBindingSet = Readonly<{
 export type FillProposal =
   | Readonly<{ kind: "SCALAR"; value: string }>
   | Readonly<{ kind: "OPTIONS"; optionKeys: readonly string[] }>
-  | Readonly<{ kind: "BOOLEAN"; value: true }>;
+  | Readonly<{ kind: "BOOLEAN"; value: true }>
+  // FILE_UPLOAD (QA-2c): the approved document's identity. Its bytes are fetched after acquisition.
+  | Readonly<{ kind: "DOCUMENT_REFERENCE"; artifactType: FillDocumentArtifactType; documentId: string; contentHash: string }>;
 
 export type FillAcquisition = Readonly<{
   attemptId: string;
@@ -54,12 +61,21 @@ export type FillAcquisition = Readonly<{
   }>[];
 }>;
 
+// A planned write. A file field still names its document here; resolveDocumentWrites swaps in
+// the verified bytes before anything reaches the page.
+export type PlannedWrite = Readonly<{
+  normalizedFieldKey: string;
+  fieldFingerprint: string;
+  fieldType: ExtensionWritableFieldType;
+  proposal: FillProposal;
+}>;
+
 // Exactly what writeCandidateField takes as `request`.
 export type WorldWriteRequest = Readonly<{
   normalizedFieldKey: string;
   fieldFingerprint: string;
   fieldType: ExtensionWritableFieldType;
-  proposal: FillProposal;
+  proposal: Exclude<FillProposal, { kind: "DOCUMENT_REFERENCE" }> | FillFileWriteProposal;
 }>;
 
 export type FinalizeStep = Readonly<{
@@ -87,6 +103,8 @@ export class FillPlanError extends Error {
 }
 
 const SHA256 = /^[a-f0-9]{64}$/;
+// answer-packet-domain.ts's SAFE_IDENTIFIER_PATTERN, for a document reference's id.
+const SAFE_IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 // answer-packet-domain.ts's scalar limits. The server already applied these, and its Unicode
 // checks, when it built the packet; this is the extension's second line.
@@ -119,8 +137,23 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
 // must be one of this field's own bound choices.
 export function parseFillProposal(value: unknown, fieldType: ExtensionWritableFieldType, binding: Pick<ExtensionWriterBinding, "choices">): FillProposal {
   if (!isRecord(value)) throw new FillPlanError("proposal");
-  // This build doesn't fetch documents, so it never asks the server for a file field (QA-2c).
-  if (fieldType === "FILE_UPLOAD") throw new FillPlanError("file");
+  if (fieldType === "FILE_UPLOAD") {
+    if (
+      value.kind !== "DOCUMENT_REFERENCE" ||
+      !exactKeys(value, ["kind", "artifactType", "documentId", "contentHash"]) ||
+      (value.artifactType !== "RESUME" && value.artifactType !== "COVER_LETTER") ||
+      typeof value.documentId !== "string" ||
+      !SAFE_IDENTIFIER.test(value.documentId) ||
+      typeof value.contentHash !== "string" ||
+      !SHA256.test(value.contentHash)
+    ) throw new FillPlanError("document");
+    return Object.freeze({
+      kind: "DOCUMENT_REFERENCE",
+      artifactType: value.artifactType,
+      documentId: value.documentId,
+      contentHash: value.contentHash
+    });
+  }
   if (fieldType === "SELECT_ONE" || fieldType === "RADIO_GROUP" || fieldType === "CHECKBOX_GROUP") {
     const raw = value.optionKeys;
     if (
@@ -157,7 +190,7 @@ export function parseFillProposal(value: unknown, fieldType: ExtensionWritableFi
 export function planFillWrites(
   value: unknown,
   bindingSet: ExtensionWriterBindingSet
-): Readonly<{ acquisition: FillAcquisition; writes: readonly WorldWriteRequest[] }> {
+): Readonly<{ acquisition: FillAcquisition; writes: readonly PlannedWrite[] }> {
   if (
     !isRecord(value) ||
     typeof value.attemptId !== "string" ||
@@ -174,7 +207,7 @@ export function planFillWrites(
   const byKey = new Map(bindingSet.bindings.map((binding) => [binding.normalizedFieldKey, binding]));
   const seen = new Set<string>();
   const fields: FillAcquisition["eligibleFields"][number][] = [];
-  const writes: WorldWriteRequest[] = [];
+  const writes: PlannedWrite[] = [];
   for (const raw of value.eligibleFields as unknown[]) {
     if (!isRecord(raw) || typeof raw.normalizedFieldKey !== "string" || !SHA256.test(raw.normalizedFieldKey)) {
       throw new FillPlanError("field");
@@ -217,6 +250,44 @@ export function planFillWrites(
     }),
     writes: Object.freeze(writes)
   });
+}
+
+export async function webCryptoSha256Hex(bytes: Uint8Array): Promise<string> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", copy.buffer));
+  let hex = "";
+  for (const byte of digest) hex += byte.toString(16).padStart(2, "0");
+  return hex;
+}
+
+// QA-2c: each file field's document is fetched once, after acquisition, and checked here
+// (reference, size, zip signature, SHA-256 by Web Crypto) before it becomes the world's FILE
+// write. The world hashes the bytes again before it builds the File. Any failure throws, and
+// the caller stops the Fill before anything is written.
+export async function resolveDocumentWrites(
+  writes: readonly PlannedWrite[],
+  fetchDocument: (normalizedFieldKey: string) => Promise<unknown>
+): Promise<WorldWriteRequest[]> {
+  const resolved: WorldWriteRequest[] = [];
+  for (const write of writes) {
+    const { proposal } = write;
+    if (write.fieldType !== "FILE_UPLOAD") {
+      if (proposal.kind === "DOCUMENT_REFERENCE") throw new FillPlanError("document");
+      resolved.push(Object.freeze({ ...write, proposal }));
+      continue;
+    }
+    if (proposal.kind !== "DOCUMENT_REFERENCE") throw new FillPlanError("document");
+    const delivery = await fetchDocument(write.normalizedFieldKey);
+    const file = await verifyFillDocumentDelivery(delivery, proposal, webCryptoSha256Hex);
+    resolved.push(Object.freeze({
+      normalizedFieldKey: write.normalizedFieldKey,
+      fieldFingerprint: write.fieldFingerprint,
+      fieldType: write.fieldType,
+      proposal: file
+    }));
+  }
+  return resolved;
 }
 
 function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; errorCode: StoppedEarlyCode | null } {

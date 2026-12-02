@@ -164,7 +164,27 @@ type FillRun = LockedAnswerPacketRun & {
   fillAttemptId: string | null;
   fillLeaseExpiresAt: Date | null;
   errorCategory: string | null;
+  // The plan's review reasons and their acknowledgement (read for QA-2c's document hold).
+  reviewReasons?: unknown;
+  reviewAcknowledgedAt?: Date | null;
 };
+
+// QA-2c: the plan's truth flags. While any is unacknowledged, an extension Fill leaves the
+// tailored document for the user to check instead of attaching it without their OK. Evidence
+// gaps and low planner confidence don't hold it: they are on most runs and don't mean the
+// document says anything untrue. Unreadable reasons hold it.
+const TRUTH_REVIEW_REASONS = new Set([
+  "unknown_requirement_ids",
+  "unknown_evidence_ids",
+  "exaggerated_evidence_removed",
+  "invented_numeric_claims"
+]);
+
+function truthFlagsUnacknowledged(run: FillRun): boolean {
+  if (!Array.isArray(run.reviewReasons)) return true;
+  return (run.reviewAcknowledgedAt ?? null) === null &&
+    run.reviewReasons.some((reason) => TRUTH_REVIEW_REASONS.has(String(reason)));
+}
 
 type StoredFillStep = {
   stepKey: string;
@@ -450,6 +470,7 @@ function eligibleCandidates(
       if (NEVER_UNREVIEWED_CLASSIFICATIONS.has(String(answer.classification))) throw fillInternal();
       const kind = extensionUnreviewedFillKind(answer, run);
       if (kind === null || rejectedInRun.has(answer.normalizedFieldKey)) return leftForUser;
+      if (kind === "DOCUMENT" && truthFlagsUnacknowledged(run)) return leftForUser;
       unreviewed.set(answer.normalizedFieldKey, kind);
     }
     if (

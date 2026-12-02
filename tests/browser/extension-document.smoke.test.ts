@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { after, before, beforeEach, test } from "node:test";
+
+import type { Page } from "playwright";
+
+import { EMPLOYER_URLS, ashbyShapedHtml, greenhouseShapedHtml } from "./extension-fixtures";
+import { RUN_IDS, startExtensionHarness, type Harness, type StubRun } from "./extension-harness";
+
+// QA-2c through the unpacked extension: pressing Apply attaches the approved résumé to a
+// synthetic Greenhouse- and Ashby-shaped form, and a wrong hash, a wrong size, an occupied
+// input or a swapped input attaches nothing. Apply Pilot is the local stub; nothing leaves this
+// computer, and every page and answer is synthetic.
+
+let harness: Harness;
+
+before(async () => {
+  harness = await startExtensionHarness();
+});
+
+after(async () => {
+  await harness?.close();
+});
+
+beforeEach(() => {
+  harness.employerOverrides.clear();
+  for (const site of ["greenhouse", "ashby"] as const) {
+    const run = harness.runs.get(RUN_IDS[site])!;
+    Object.assign(run, {
+      state: "READY",
+      finalize: null,
+      attempt: null,
+      withResume: true,
+      documentOverride: null,
+      onDocumentRequested: null
+    } satisfies Partial<StubRun>);
+  }
+});
+
+const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+type Finalize = { outcome: string; errorCode: string | null; steps: Array<{ stepKey: string; result: string }> };
+
+function finalizedRun(runId: string): Promise<Finalize> {
+  return harness.waitFor(async () => harness.runs.get(runId)?.finalize ?? null, `finalize of ${runId}`) as Promise<Finalize>;
+}
+
+function override(site: "greenhouse" | "ashby", body: string) {
+  harness.employerOverrides.set(EMPLOYER_URLS[site], { headers: { "content-type": "text/html; charset=utf-8" }, body });
+}
+
+// Test-only read, in the page's own world, of what the employer's form now holds.
+async function attached(page: Page, id: string) {
+  return page.evaluate(async (inputId) => {
+    const input = document.getElementById(inputId) as HTMLInputElement | null;
+    if (!input?.files) return null;
+    if (input.files.length === 0) return { count: 0 };
+    const file = input.files[0];
+    const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+    const sha = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return { count: input.files.length, name: file.name, type: file.type, size: file.size, sha };
+  }, id);
+}
+
+function approvedResume() {
+  return {
+    count: 1,
+    name: "apply-pilot-resume.docx",
+    type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    size: harness.resumeBytes.length,
+    sha: sha256(harness.resumeBytes)
+  };
+}
+
+async function submitCounters(page: Page) {
+  return page.evaluate(() => {
+    const scope = window as unknown as Record<string, number>;
+    return { events: scope.__submitEvents, clicks: scope.__submitClicks, calls: scope.__formSubmitCalls };
+  });
+}
+
+function documentRequests(runId: string) {
+  return harness.records.filter((record) => record.path.startsWith(`/api/application-runs/${runId}/fill-attempt/documents/`));
+}
+
+test("Greenhouse-shaped form: Apply attaches the approved résumé, last, with its exact bytes", async () => {
+  const before = documentRequests(RUN_IDS.greenhouse).length;
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+  const finalize = await finalizedRun(RUN_IDS.greenhouse);
+  assert.equal(finalize.outcome, "COMPLETED");
+  assert.equal(finalize.steps.at(-1)?.result, "FILLED", "the résumé is the last step");
+  assert.deepEqual(await attached(tab, "resume"), approvedResume());
+  assert.equal(await tab.inputValue("#first_name"), "Sam");
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  const requests = documentRequests(RUN_IDS.greenhouse).slice(before);
+  assert.deepEqual(
+    requests.map((record) => [record.method, record.status, record.authorization]),
+    [["GET", 200, "bearer"]],
+    "fetched once, with the extension's own token"
+  );
+  assert.ok(!harness.employerRequests.some((request) => request.method !== "GET"), "nothing was sent to the employer");
+  await tab.close();
+});
+
+test("Ashby-shaped form: Apply attaches the approved résumé to an input that also lists other formats", async () => {
+  override("ashby", ashbyShapedHtml({ resume: true }));
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-ashby");
+  const finalize = await finalizedRun(RUN_IDS.ashby);
+  assert.equal(finalize.outcome, "COMPLETED");
+  assert.deepEqual(await attached(tab, "_systemfield_resume"), approvedResume());
+  assert.equal(await tab.inputValue("#_systemfield_name"), "Sam Synthetic");
+  assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  await tab.close();
+});
+
+test("a wrong hash or a wrong size attaches nothing, and nothing else is written either", async () => {
+  const cases: Array<[string, (delivery: Record<string, unknown>) => unknown]> = [
+    ["wrong hash", (delivery) => ({ ...delivery, sha256: "0".repeat(64) })],
+    ["wrong size", (delivery) => {
+      const longer = Buffer.concat([harness.resumeBytes, Buffer.from([0, 0, 0])]);
+      return { ...delivery, byteLength: longer.length, base64: longer.toString("base64") };
+    }]
+  ];
+  for (const [label, tamper] of cases) {
+    const run = harness.runs.get(RUN_IDS.greenhouse)!;
+    Object.assign(run, { state: "READY", finalize: null, attempt: null, documentOverride: tamper });
+    const applyPage = await harness.openApplyPage();
+    const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+    const finalize = await finalizedRun(RUN_IDS.greenhouse);
+    assert.equal(finalize.outcome, "STOPPED_EARLY", label);
+    assert.equal(finalize.errorCode, "FILL_TARGET_TRUST_LOST", label);
+    assert.ok(finalize.steps.every((step) => step.result === "NOT_ATTEMPTED"), label);
+    assert.deepEqual(await attached(tab, "resume"), { count: 0 }, label);
+    assert.equal(await tab.inputValue("#first_name"), "", label);
+    await tab.close();
+  }
+});
+
+test("an input that already holds the applicant's own file is kept", async () => {
+  // A draft the page restored before Fill: the applicant's own file, with no event.
+  override("greenhouse", greenhouseShapedHtml({
+    script: `const transfer = new DataTransfer();
+      transfer.items.add(new File(["applicant's own synthetic résumé"], "my-own-resume.pdf", { type: "application/pdf" }));
+      document.getElementById("resume").files = transfer.files;`
+  }));
+  const applyPage = await harness.openApplyPage();
+  const tab = await harness.pressApply(applyPage, "apply-greenhouse");
+  const finalize = await finalizedRun(RUN_IDS.greenhouse);
+  assert.equal(finalize.outcome, "COMPLETED");
+  assert.equal(finalize.steps.at(-1)?.result, "PRESERVED_EXISTING");
+  const kept = await attached(tab, "resume") as { count: number; name: string };
+  assert.equal(kept.count, 1);
+  assert.equal(kept.name, "my-own-resume.pdf");
+  assert.equal(await tab.inputValue("#first_name"), "Sam");
+  await tab.close();
+});
+
+test("an input swapped for another after reading attaches nothing", async () => {
+  let tab: Page | null = null;
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  run.onDocumentRequested = async () => {
+    // The page replaces the résumé input with an identical-looking one after the form was read.
+    await harness.waitFor(async () => tab, "the employer tab");
+    await tab!.evaluate(() => {
+      const original = document.getElementById("resume") as HTMLInputElement;
+      original.replaceWith(original.cloneNode(true));
+    });
+  };
+  const applyPage = await harness.openApplyPage();
+  tab = await harness.pressApply(applyPage, "apply-greenhouse");
+  const finalize = await finalizedRun(RUN_IDS.greenhouse);
+  assert.equal(finalize.outcome, "STOPPED_EARLY");
+  assert.equal(finalize.steps.some((step) => step.result === "FILLED"), false);
+  assert.deepEqual(await attached(tab, "resume"), { count: 0 });
+  await tab.close();
+});

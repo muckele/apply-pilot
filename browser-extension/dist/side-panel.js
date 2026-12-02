@@ -65,10 +65,11 @@
   }
   function readyToFill(answer) {
     const kind = answer.proposal?.kind;
-    if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
+    if (!hasProposal(answer)) return false;
     if (answer.status === "APPROVED") return true;
     if (answer.status !== "PENDING") return false;
     const classification = String(answer.classification);
+    if (kind === "DOCUMENT_REFERENCE") return classification === "DOCUMENT" && answer.fieldType === "FILE_UPLOAD";
     return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) || WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" && (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA");
   }
   function rowsFor(packet, results) {

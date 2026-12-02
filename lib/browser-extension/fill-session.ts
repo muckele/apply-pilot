@@ -8,9 +8,11 @@ import {
   FillPlanError,
   finalizeBodyFromResults,
   planFillWrites,
+  resolveDocumentWrites,
   stoppedBeforeWriting,
   type ExtensionWriterBindingSet,
   type FinalizeBody,
+  type StoppedEarlyCode,
   type WorldWriteRequest
 } from "@/lib/browser-extension/fill-plan";
 import { isExactRunTarget } from "@/lib/browser-extension/targets";
@@ -67,7 +69,14 @@ export function questionsLeftForYou(packet: PublicPacket, results: Readonly<Reco
     .filter((question): question is string => typeof question === "string" && question.length > 0);
 }
 
-type Api = Pick<ExtensionApiClient, "publishInspection" | "writerBindings" | "acquireFill" | "finalizeFill" | "fillStatus" | "recoverFill">;
+type Api = Pick<ExtensionApiClient, "publishInspection" | "writerBindings" | "acquireFill" | "finalizeFill" | "fillStatus" | "recoverFill" | "fillDocument">;
+
+// A document that can't be fetched or verified stops the Fill before anything is written (QA-2c).
+function documentStopCode(error: unknown): StoppedEarlyCode {
+  const code = error instanceof ExtensionApiError ? error.code : null;
+  if (code === "FILL_STALE" || code === "FILL_POLICY_DENIED") return code;
+  return "FILL_TARGET_TRUST_LOST";
+}
 
 export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {
   const { api, tab, run } = input;
@@ -116,10 +125,22 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     let finalize: FinalizeBody;
     try {
       const plan = planFillWrites(acquired, bindings);
-      const written = await tab.write(plan.writes);
-      finalize = written.verified
-        ? finalizeBodyFromResults(plan.acquisition, written.results)
-        : stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+      const resolved: { writes: WorldWriteRequest[]; stop: null } | { writes: null; stop: StoppedEarlyCode } =
+        await resolveDocumentWrites(
+          plan.writes,
+          (normalizedFieldKey) => api.fillDocument(run.id, plan.acquisition.attemptId, normalizedFieldKey)
+        ).then(
+          (writes) => ({ writes, stop: null }),
+          (error: unknown) => ({ writes: null, stop: documentStopCode(error) })
+        );
+      if (resolved.writes === null) {
+        finalize = stoppedBeforeWriting(plan.acquisition, resolved.stop);
+      } else {
+        const written = await tab.write(resolved.writes);
+        finalize = written.verified
+          ? finalizeBodyFromResults(plan.acquisition, written.results)
+          : stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
+      }
     } catch (error) {
       const raw = acquired as { attemptId?: unknown; runStateVersion?: unknown; eligibleFields?: unknown };
       if (typeof raw.attemptId !== "string" || typeof raw.runStateVersion !== "number" || !Array.isArray(raw.eligibleFields)) throw error;

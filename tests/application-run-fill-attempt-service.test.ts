@@ -2651,3 +2651,48 @@ test("GET accepts a valid sent-document record and fails closed on anything else
   assert.equal(invalid.errorCode, "FILL_INTERNAL");
   assert.deepEqual(invalid.steps, []);
 });
+
+// QA-2c part 2: an extension Fill attaches the run's own résumé without a per-answer OK (QA-5's
+// DOCUMENT rule), except while the plan has truth flags the user hasn't acknowledged.
+function pendingDocumentPacket(): VerifiedCurrentAnswerPacket {
+  const packet = createDocumentPacket();
+  const resumeRow = packet.answerRows.find((row) => row.normalizedFieldKey === RESUME_FIELD_KEY)!;
+  Object.assign(resumeRow, {
+    status: "PENDING",
+    reviewedByUser: false,
+    reviewedAt: null,
+    finalValueHash: null,
+    reviewHashVersion: null
+  });
+  return packet;
+}
+
+test("an extension Fill attaches the run's own résumé without a per-answer OK, unless truth flags are unacknowledged", async () => {
+  const cases: Array<[string, Record<string, unknown>, boolean]> = [
+    ["no plan review reasons", { reviewReasons: [], reviewAcknowledgedAt: null }, true],
+    ["evidence gaps only", { reviewReasons: ["evidence_gaps_present", "planner_confidence_below_threshold"], reviewAcknowledgedAt: null }, true],
+    ["invented numbers, unacknowledged", { reviewReasons: ["evidence_gaps_present", "invented_numeric_claims"], reviewAcknowledgedAt: null }, false],
+    ["exaggeration removed, unacknowledged", { reviewReasons: ["exaggerated_evidence_removed"], reviewAcknowledgedAt: null }, false],
+    ["unknown evidence, acknowledged", { reviewReasons: ["unknown_evidence_ids"], reviewAcknowledgedAt: DB_NOW }, true],
+    ["review reasons unreadable", { reviewReasons: undefined, reviewAcknowledgedAt: null }, false]
+  ];
+  for (const [label, run, attached] of cases) {
+    const state = createFakeState({ run: documentRun(run), verified: pendingDocumentPacket() });
+    const result = await extensionAcquire(state, {}, { attachDocuments: true });
+    assert.deepEqual(
+      result.eligibleFields.map((field) => field.fieldType),
+      attached ? ["TEXT", "FILE_UPLOAD"] : ["TEXT"],
+      label
+    );
+    const audit = state.audits.find((entry) => entry.action === "application-run-fill-attempt.acquire");
+    assert.equal((audit?.metadata as { unreviewedDocumentCount: number }).unreviewedDocumentCount, attached ? 1 : 0, label);
+  }
+});
+
+test("a session Fill still needs the user's own approval of the résumé", async () => {
+  const state = createFakeState({ run: documentRun({ reviewReasons: [], reviewAcknowledgedAt: null }), verified: pendingDocumentPacket() });
+  await assert.rejects(
+    serviceFor(state).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true }),
+    (error: unknown) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409)
+  );
+});

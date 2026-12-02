@@ -22,9 +22,9 @@ const pathSchema = z.object({
 }).strict();
 const querySchema = z.object({ attempt: z.string().uuid() }).strict();
 
-// Who may fetch a document. The companion signs in with the browser session; the extension's
-// token is added when the extension attaches documents (QA-2c, part 2).
-const DOCUMENT_ACTOR_KINDS: ReadonlySet<ApplicationRunActor["kind"]> = new Set(["SESSION"]);
+// Who may fetch a document: the companion, signed in with the browser session, and the
+// extension, with its own APPLICATION_RUN_FILL token (QA-2c, part 2).
+const DOCUMENT_ACTOR_KINDS: ReadonlySet<ApplicationRunActor["kind"]> = new Set(["SESSION", "EXTENSION"]);
 
 type FillAttemptDocumentRouteDependencies = {
   requireActor: (request: Request) => Promise<ApplicationRunActor>;

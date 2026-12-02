@@ -96,14 +96,18 @@ test("service refusals and sign-in failures keep their closed codes and stay unc
   assert.equal(denied.headers.get("Cache-Control"), "no-store");
 });
 
-test("only the signed-in session (the companion) fetches documents until the extension attaches them (review N4)", async () => {
-  let issued = false;
-  const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
-    requireActor: async () => ({ userId: USER_ID, kind: "EXTENSION" as const, tokenId: "tok1" }),
-    issueFillAttemptDocument: async () => { issued = true; return {} as never; }
-  }));
-  const response = await handlers.GET(request(), context());
-  assert.equal(response.status, 403);
-  assert.equal((await response.json()).code, "FILL_POLICY_DENIED");
-  assert.equal(issued, false);
+test("the signed-in session (the companion) and the extension's own token both fetch documents (QA-2c part 2)", async () => {
+  for (const actor of [
+    { userId: USER_ID, kind: "SESSION" as const, tokenId: null },
+    { userId: USER_ID, kind: "EXTENSION" as const, tokenId: "tok1" }
+  ]) {
+    const calls: unknown[] = [];
+    const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
+      requireActor: async () => actor,
+      issueFillAttemptDocument: async (input: unknown) => { calls.push(input); return { issued: true } as never; }
+    }));
+    const response = await handlers.GET(request(), context());
+    assert.equal(response.status, 200, actor.kind);
+    assert.deepEqual(calls, [{ userId: USER_ID, runId: RUN_ID, fillAttemptId: ATTEMPT_ID, normalizedFieldKey: FIELD_KEY }]);
+  }
 });

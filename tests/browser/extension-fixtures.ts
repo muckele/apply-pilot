@@ -22,7 +22,7 @@ export const EMPLOYER_URLS = {
 
 export type EmployerSite = keyof typeof EMPLOYER_URLS;
 
-export function greenhouseShapedHtml(options: { linkedinValue?: string } = {}): string {
+export function greenhouseShapedHtml(options: { linkedinValue?: string; script?: string } = {}): string {
   return `<!doctype html><html><head><title>Synthetic Role at Synthetic Co</title>${INSTRUMENTATION}</head><body>
     <h1>Synthetic Role</h1>
     <form id="application-form" action="/synthetic-co/jobs/4000001/submit" method="post">
@@ -41,7 +41,7 @@ export function greenhouseShapedHtml(options: { linkedinValue?: string } = {}): 
       </fieldset>
       <div><label for="certify"><input id="certify" name="certify" type="checkbox" required>I certify that the information above is true</label></div>
       <button type="submit" id="submit_app" data-submit>Submit application</button>
-    </form>
+    </form>${options.script ? `<script>${options.script}</script>` : ""}
   </body></html>`;
 }
 
@@ -61,7 +61,7 @@ export function leverShapedHtml(): string {
   </body></html>`;
 }
 
-export function ashbyShapedHtml(): string {
+export function ashbyShapedHtml(options: { resume?: boolean; script?: string } = {}): string {
   return `<!doctype html><html><head><title>Synthetic Role @ Synthetic Co</title>${INSTRUMENTATION}</head><body><div id="root">
     <h1>Synthetic Role</h1>
     <div role="tablist">
@@ -71,11 +71,12 @@ export function ashbyShapedHtml(): string {
     <div tabindex="0" role="tabpanel" aria-labelledby="job-application-form" id="form">
       <div><label for="_systemfield_name">Name</label><input id="_systemfield_name" name="_systemfield_name" type="text" required></div>
       <div><label for="_systemfield_email">Email</label><input id="_systemfield_email" name="_systemfield_email" type="email" required></div>
+      ${options.resume ? `<div><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file" accept=".pdf,.doc,.docx,.odt,.rtf,.txt" required><button type="button">Upload File</button></div>` : ""}
       <div><label for="q-why">Why this team?</label><textarea id="q-why" name="q-why" required></textarea></div>
       <div><label for="q-linkedin">LinkedIn</label><input id="q-linkedin" name="q-linkedin" type="text"></div>
       <button type="submit" id="submit-application" data-submit>Submit Application</button>
     </div>
-  </div></body></html>`;
+  </div>${options.script ? `<script>${options.script}</script>` : ""}</body></html>`;
 }
 
 export function employerHtml(site: EmployerSite, options: { linkedinValue?: string } = {}): string {

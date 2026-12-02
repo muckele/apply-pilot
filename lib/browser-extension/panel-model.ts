@@ -91,14 +91,16 @@ function valueOf(answer: PublicPacketAnswer): string | null {
 }
 
 // Before a Fill, the rows an extension Fill would type (QA-5, mirroring saved-answer-fill.ts): an
-// answer the user approved, a pending one from their own saved answers, or a pending AI-written
-// one (still marked for them to check). Documents aren't Fill-eligible yet, so they are left.
+// answer the user approved, a pending one from their own saved answers, a pending AI-written one
+// (still marked for them to check), or the run's own approved document (QA-2c). The server has
+// the last word: what it leaves shows as "Left for you" after the Fill.
 function readyToFill(answer: PublicPacketAnswer): boolean {
   const kind = (answer.proposal as { kind?: unknown } | null)?.kind;
-  if (!hasProposal(answer) || kind === "DOCUMENT_REFERENCE") return false;
+  if (!hasProposal(answer)) return false;
   if (answer.status === "APPROVED") return true;
   if (answer.status !== "PENDING") return false;
   const classification = String(answer.classification);
+  if (kind === "DOCUMENT_REFERENCE") return classification === "DOCUMENT" && answer.fieldType === "FILE_UPLOAD";
   return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) ||
     (WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" &&
       (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA"));
