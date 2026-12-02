@@ -55,6 +55,10 @@ test("an answer Apply Pilot wrote is marked for the user to check", async () => 
   assert.equal(marked.length, 1);
   assert.match(marked[0], /Why this team\?/);
   assert.match(marked[0], /Written by Apply Pilot — check it/);
+  // Marked on the form too, for someone who never opens the panel: its label, never its text.
+  const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+  assert.match(note, /Written by Apply Pilot — check these: Why this team\?/);
+  assert.equal(note.includes("I like building careful tools"), false);
   await panel.screenshot({ path: `${SHOTS}/side-panel-ashby.png`, fullPage: true });
   await tab.setViewportSize({ width: 900, height: 700 });
   await tab.screenshot({ path: `${SHOTS}/form-ashby-filled.png`, fullPage: true });

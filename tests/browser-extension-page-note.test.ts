@@ -138,7 +138,7 @@ function page() {
 
 test("the note sits outside the employer's form, in a closed shadow root, as text only", () => {
   const doc = page();
-  const note = { tone: "ok" as const, message: "Apply Pilot filled 2 answers.", leftForYou: ["<img src=x onerror=alert(1)>", "Why Linear?"] };
+  const note = { tone: "ok" as const, message: "Apply Pilot filled 2 answers.", leftForYou: ["<img src=x onerror=alert(1)>", "Why Linear?"], writtenByApplyPilot: [] };
   const root = renderPageNote(doc, note);
   const hosts = doc.querySelectorAll("[data-apply-pilot-note]");
   assert.equal(hosts.length, 1);
@@ -158,8 +158,8 @@ test("the note sits outside the employer's form, in a closed shadow root, as tex
 
 test("a second note replaces the first, and Hide removes it", () => {
   const doc = page();
-  renderPageNote(doc, { tone: "wait", message: "First.", leftForYou: [] });
-  const root = renderPageNote(doc, { tone: "error", message: "Second.", leftForYou: [] });
+  renderPageNote(doc, { tone: "wait", message: "First.", leftForYou: [], writtenByApplyPilot: [] });
+  const root = renderPageNote(doc, { tone: "error", message: "Second.", leftForYou: [], writtenByApplyPilot: [] });
   assert.equal(doc.querySelectorAll("[data-apply-pilot-note]").length, 1);
   assert.equal((root.textContent ?? "").includes("First."), false);
   root.querySelector("button")!.dispatchEvent(new doc.defaultView!.Event("click"));
@@ -167,7 +167,7 @@ test("a second note replaces the first, and Hide removes it", () => {
 });
 
 test("note commands have an exact, bounded shape", () => {
-  const good = { channel: NOTE_CHANNEL, command: "NOTE", note: { tone: "ok", message: "Filled.", leftForYou: ["Why Linear?"] } };
+  const good = { channel: NOTE_CHANNEL, command: "NOTE", note: { tone: "ok", message: "Filled.", leftForYou: ["Why Linear?"], writtenByApplyPilot: ["Why this team?"] } };
   assert.ok(parseNoteCommand(good));
   for (const bad of [
     { ...good, extra: 1 },
@@ -176,9 +176,28 @@ test("note commands have an exact, bounded shape", () => {
     { ...good, note: { ...good.note, message: "x".repeat(601) } },
     { ...good, note: { ...good.note, leftForYou: Array(9).fill("q") } },
     { ...good, note: { ...good.note, leftForYou: [1] } },
+    { ...good, note: { ...good.note, writtenByApplyPilot: Array(9).fill("q") } },
+    { ...good, note: { ...good.note, writtenByApplyPilot: "Why this team?" } },
+    { ...good, note: { tone: "ok", message: "Filled.", leftForYou: [] } },
     { ...good, note: { ...good.note, html: "<b>x</b>" } },
     { ...good, channel: "apply-pilot-fill/v1" }
   ]) {
     assert.equal(parseNoteCommand(bad), null, JSON.stringify(bad).slice(0, 80));
   }
+});
+
+test("answers Apply Pilot wrote are named on the form too, to be checked: labels only", () => {
+  const written = { ...answer("f", "Why this team?", "I like building careful tools."), classification: "EXPERIENCE", requiresReview: true };
+  const notTyped = { ...answer("g", "Tell us about a hard problem", "A draft that wasn't typed."), classification: "SKILL", requiresReview: true };
+  const packet = { ...PACKET, answers: [...PACKET.answers, written, notTyped] };
+  const note = buildPageNote({
+    ...base("FILLED"),
+    outcome: { phase: "FILLED", packet, fieldResults: { [key("a")]: "FILLED", [key("f")]: "FILLED", [key("g")]: "PRESERVED_EXISTING" } as never, stoppedCode: null }
+  });
+  assert.deepEqual(note?.writtenByApplyPilot, ["Why this team?"]);
+  assert.equal(JSON.stringify(note).includes("careful tools"), false, "never the text itself");
+  assert.deepEqual(buildPageNote(filled({ [key("a")]: "FILLED" }))?.writtenByApplyPilot, []);
+
+  const root = renderPageNote(page(), note!);
+  assert.match(root.textContent ?? "", /Written by Apply Pilot — check these: ?Why this team\?/);
 });

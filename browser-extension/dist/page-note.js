@@ -22,7 +22,8 @@
     if (!isRecord(value) || value.channel !== NOTE_CHANNEL || value.command !== "NOTE") return null;
     if (!exactKeys(value, ["channel", "command", "note"]) || !isRecord(value.note)) return null;
     const note = value.note;
-    const valid = exactKeys(note, ["tone", "message", "leftForYou"]) && typeof note.tone === "string" && NOTE_TONES.has(note.tone) && typeof note.message === "string" && note.message.length > 0 && note.message.length <= PAGE_NOTE_MAX_MESSAGE && Array.isArray(note.leftForYou) && note.leftForYou.length <= PAGE_NOTE_MAX_LABELS && note.leftForYou.every((label) => typeof label === "string" && label.length <= PAGE_NOTE_MAX_LABEL);
+    const labelList = (value2) => Array.isArray(value2) && value2.length <= PAGE_NOTE_MAX_LABELS && value2.every((label) => typeof label === "string" && label.length <= PAGE_NOTE_MAX_LABEL);
+    const valid = exactKeys(note, ["tone", "message", "leftForYou", "writtenByApplyPilot"]) && typeof note.tone === "string" && NOTE_TONES.has(note.tone) && typeof note.message === "string" && note.message.length > 0 && note.message.length <= PAGE_NOTE_MAX_MESSAGE && labelList(note.leftForYou) && labelList(note.writtenByApplyPilot);
     return valid ? value : null;
   }
 
@@ -40,6 +41,7 @@
 .brand { font-weight: 800; }
 .message { margin: 0; }
 .left { margin: 8px 0 0; padding-left: 18px; color: #334155; }
+.written { margin: 8px 0 0; font-weight: 700; color: #b45309; }
 button { min-height: 28px; border: 1px solid #cbd5e1; border-radius: 7px; padding: 2px 10px; background: #fff; color: #334155;
   font: 700 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer; }
 button:hover { background: #f1f5f9; }
@@ -72,6 +74,12 @@ button:hover { background: #f1f5f9; }
     if (note.leftForYou.length > 0) {
       const list = element(doc, "ul", "left");
       for (const label of note.leftForYou) list.append(element(doc, "li", void 0, label));
+      box.append(list);
+    }
+    if (note.writtenByApplyPilot.length > 0) {
+      box.append(element(doc, "p", "written", "Written by Apply Pilot — check these:"));
+      const list = element(doc, "ul", "left");
+      for (const label of note.writtenByApplyPilot) list.append(element(doc, "li", void 0, label));
       box.append(list);
     }
     root.append(style, box);
