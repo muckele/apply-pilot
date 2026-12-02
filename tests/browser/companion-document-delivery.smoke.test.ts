@@ -87,8 +87,24 @@ const TRAPS = `<script>
   document.addEventListener("change", (event) => { window.__traps.changes.push(event.target.id + ":" + event.isTrusted); }, true);
 </script>`;
 
-function ashbyHtml(options: { resumeAccept?: string; extraScript?: string } = {}): string {
+// Ashby-style upload: a styled drop zone ("Upload File or drag and drop here") over the native
+// input, hidden from view in one of three ways. A clipped or off-screen input is still a control
+// the reader sees; one with display:none or opacity:0 is not.
+type ResumeHiding = "visible" | "clipped" | "offscreen" | "display-none" | "opacity-zero";
+const HIDING_STYLES: Record<ResumeHiding, string> = {
+  visible: "",
+  clipped: ` style="position:absolute;clip:rect(0 0 0 0);width:1px;height:1px;overflow:hidden;margin:-1px;padding:0;border:0"`,
+  offscreen: ` style="position:absolute;left:-10000px"`,
+  "display-none": ` style="display:none"`,
+  "opacity-zero": ` style="position:absolute;inset:0;opacity:0"`
+};
+
+function ashbyHtml(options: { resumeAccept?: string; extraScript?: string; resumeHiding?: ResumeHiding } = {}): string {
   const accept = options.resumeAccept === undefined ? "" : ` accept="${options.resumeAccept}"`;
+  const hiding = options.resumeHiding ?? "visible";
+  const resume = hiding === "visible"
+    ? `<div><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file"${accept} required><button type="button">Upload File</button></div>`
+    : `<div><label for="_systemfield_resume">Resume</label><div class="drop-zone" style="position:relative;min-height:60px"><button type="button">Upload File</button> or drag and drop here<input id="_systemfield_resume" type="file"${accept}${HIDING_STYLES[hiding]} required></div></div>`;
   return `<!doctype html><html><head><title>Synthetic Role @ Acme</title></head><body><div id="root">
     <h1>Synthetic Role</h1>
     <div role="tablist">
@@ -99,21 +115,26 @@ function ashbyHtml(options: { resumeAccept?: string; extraScript?: string } = {}
       <div><p>Autofill from resume</p><input id="autofill" type="file" aria-label="Autofill from resume"><button type="button">Upload file</button></div>
       <div><label for="_systemfield_name">Name</label><input id="_systemfield_name" name="_systemfield_name" type="text" required></div>
       <div><label for="_systemfield_email">Email</label><input id="_systemfield_email" name="_systemfield_email" type="email" required></div>
-      <div><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file"${accept} required><button type="button">Upload File</button></div>
+      ${resume}
       <div><label for="q-linkedin">LinkedIn</label><input id="q-linkedin" name="q-linkedin" type="text"></div>
       <button type="submit" id="submit-application">Submit Application</button>
     </div>
   </div>${TRAPS}${options.extraScript ? `<script>${options.extraScript}</script>` : ""}</body></html>`;
 }
 
-function greenhouseHtml(): string {
+// Greenhouse-style upload: "Attach", "Dropbox", "Google Drive" and "Enter manually" buttons over a
+// visually hidden native input.
+function greenhouseHtml(options: { dropZone?: boolean } = {}): string {
+  const resume = options.dropZone
+    ? `<div><label for="resume">Resume/CV</label><div class="file-upload" style="position:relative"><button type="button">Attach</button><button type="button">Dropbox</button><button type="button">Google Drive</button><button type="button">Enter manually</button><input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx,.txt,.rtf"${HIDING_STYLES.clipped} required></div></div>`
+    : `<div><label for="resume">Resume/CV</label><input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx,.txt,.rtf" required></div>`;
   return `<!doctype html><html><head><title>Job Application for Synthetic Role at Acme Synthetic</title></head><body>
     <form id="application-form" action="https://job-boards.greenhouse.io/__apply_pilot_submit" method="post">
       <h2>Apply for this job</h2>
       <div><label for="first_name">First Name</label><input id="first_name" name="first_name" type="text" required></div>
       <div><label for="last_name">Last Name</label><input id="last_name" name="last_name" type="text" required></div>
       <div><label for="email">Email</label><input id="email" name="email" type="email" required></div>
-      <div><label for="resume">Resume/CV</label><input id="resume" name="resume" type="file" accept=".pdf,.doc,.docx,.txt,.rtf" required></div>
+      ${resume}
       <div><label for="cover_letter">Cover Letter</label><input id="cover_letter" name="cover_letter" type="file" accept=".pdf,.doc,.docx,.txt,.rtf"></div>
       <div><label for="linkedin">LinkedIn Profile</label><input id="linkedin" name="linkedin" type="url"></div>
       <button type="submit" id="submit-application">Submit application</button>
@@ -555,4 +576,42 @@ test("a file the applicant chose in a shadow-root widget is never replaced eithe
     assert.deepEqual(finalization.steps.map((step) => step.result), ["MANUAL"]);
     assert.deepEqual(await attached(page, "_systemfield_resume"), { count: 0 });
   });
+});
+
+// The owner's Linear (Ashby) form showed a styled drop zone ("…drop here") and, in production, a
+// "Resume" field read as UNSUPPORTED. The probes behind these tests: the reader sees a native file
+// input that is clipped or moved off-screen (and, before QA-2c, refused it for an accept list
+// naming formats it doesn't know), while an input with display:none or opacity:0 is not read at
+// all, so there would be no "Resume" field. The writer only ever targets that one native, sealed,
+// empty, single-file input; a hidden input is never adopted.
+test("Ashby-style drop zone over a clipped or off-screen input: that native input is the field and gets the résumé", async () => {
+  for (const hiding of ["clipped", "offscreen"] as const) {
+    await withCompanion(ASHBY_URL, ashbyHtml({ resumeHiding: hiding, resumeAccept: ".pdf,.doc,.docx,.odt,.rtf,.txt" }), async ({ page, field, fill }) => {
+      assert.equal(field("Resume").fieldType, "FILE_UPLOAD", hiding);
+      assert.equal(field("Resume").permittedDisposition, "PROPOSABLE", hiding);
+      const finalization = await fill({ documents: [{ question: "Resume", artifactType: "RESUME" }] });
+      assert.deepEqual(finalization.steps.map((step) => step.result), ["FILLED"], hiding);
+      assert.deepEqual(await attached(page, "_systemfield_resume"), expectedFile("RESUME"), hiding);
+    });
+  }
+});
+
+test("Greenhouse-style Attach / Dropbox / Google Drive buttons over a clipped input: the résumé goes to that input, no button is pressed", async () => {
+  await withCompanion(GREENHOUSE_URL, greenhouseHtml({ dropZone: true }), async ({ page, field, fill }) => {
+    assert.equal(field("Resume/CV").fieldType, "FILE_UPLOAD");
+    const finalization = await fill({ documents: [{ question: "Resume/CV", artifactType: "RESUME" }] });
+    assert.deepEqual(finalization.steps.map((step) => step.result), ["FILLED"]);
+    assert.deepEqual(await attached(page, "resume"), expectedFile("RESUME"));
+  });
+});
+
+test("an input hidden with display:none or opacity:0 is not read, so nothing is attached and the résumé stays the applicant's", async () => {
+  for (const hiding of ["display-none", "opacity-zero"] as const) {
+    await withCompanion(ASHBY_URL, ashbyHtml({ resumeHiding: hiding, resumeAccept: ".pdf,.docx" }), async ({ page, fields, fill }) => {
+      assert.equal(fields.some((candidate) => candidate.question === "Resume"), false, hiding);
+      const finalization = await fill({ text: { question: "LinkedIn", value: "https://www.linkedin.com/in/sam-synthetic" }, documents: [] });
+      assert.deepEqual(finalization.steps.map((step) => step.result), ["FILLED"], hiding);
+      assert.deepEqual(await attached(page, "_systemfield_resume"), { count: 0 }, hiding);
+    });
+  }
 });
