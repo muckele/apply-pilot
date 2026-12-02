@@ -1,8 +1,8 @@
 import Link from "next/link";
 
 import { Panel, PanelHeader } from "@/components/ui";
-import type { ApplyProgress } from "@/lib/apply-page/apply-progress";
-import { stepHeading } from "@/lib/assisted-apply/control-steps";
+import { applyStepHeading, type ApplyProgress } from "@/lib/apply-page/apply-progress";
+
 
 /**
  * Where this application is in the Apply flow, with a way back to it. Everything before the Apply
@@ -14,7 +14,7 @@ export function ApplicationRunSummaryCard({ jobId, progress }: { jobId: string; 
     <Panel>
       <PanelHeader title="Apply" />
       <div className="space-y-3 p-5" data-testid="application-run-summary">
-        <p className="text-sm font-semibold text-slate-950">{stepHeading(progress.current)}</p>
+        <p className="text-sm font-semibold text-slate-950">{applyStepHeading(progress.current)}</p>
         <p className="text-sm leading-6 text-slate-700">{progress.now}</p>
         <Link href={`/jobs/${jobId}/apply`} className="inline-block text-sm font-semibold text-brand-700 underline">
           Continue on the Apply page

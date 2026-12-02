@@ -4,8 +4,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { ApplicationRunSummaryCard } from "@/components/application-run-summary-card";
-import { deriveApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
-import { stepHeading } from "@/lib/assisted-apply/control-steps";
+import { applyStepHeading, deriveApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 
 const JOB_ID = "clz8w7m9a0001qwer1234tyui";
 const input: ApplyProgressInput = {
@@ -23,8 +22,10 @@ test("the card links to the Apply page", () => {
   const { progress, html } = render();
   assert.match(html, new RegExp(`href="/jobs/${JOB_ID}/apply"`));
   assert.match(html, /Continue on the Apply page/);
-  assert.ok(html.includes(stepHeading(progress.current)));
-  assert.ok(html.includes(progress.now));
+  assert.ok(html.includes(applyStepHeading(progress.current)));
+  assert.match(html, /Step 5 of 6 · Apply/);
+  assert.doesNotMatch(html, /Apply Pilot browser|of 10/);
+  assert.ok(html.includes(progress.now.replaceAll("'", "&#x27;")));
 });
 
 test("the card does not link to /application-runs/", () => {
