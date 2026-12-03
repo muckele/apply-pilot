@@ -883,9 +883,10 @@ test("owner-safe choice projection preserves the pinned packet hash and exact re
     inspectionReport: choiceInspection
   }));
 
-  // Pinned for classifier v4 (QA-2c). The v3 pin was 949d8f7a…, the v2 pin 39c13d14… and the v1
+  // Pinned for classifier v5 (location typeahead). The v4 pin was ab1dc21d…, the v3 pin 949d8f7a…,
+  // the v2 pin 39c13d14… and the v1
   // pin d8a1d062…; the radio field stays excluded, so the only input change is the version.
-  assert.equal(first.packetHash, "ab1dc21dc4763843097534b8180672f4e2c2a600f3207de31f43b7379a130183");
+  assert.equal(first.packetHash, "bb44f93f71001fb16e06383194849d63f26882a8eab625665def8e0d754d0270");
   assert.deepEqual(first.packet.answers[0].choices, [
     {
       key: "a9c9e34d4cb7ae5e7596dd4f6f096bd7f0ca2f8bec27df13977ef599a51badc7",
@@ -2285,4 +2286,47 @@ test("the plan's unacknowledged truth flags hold back documents only: an extensi
   assert.equal(drafted.length, 3);
   const filled = new Set(result.eligibleFields.map((entry) => entry.normalizedFieldKey));
   for (const row of drafted) assert.ok(filled.has(row.normalizedFieldKey as string));
+});
+
+// The owner's live Ashby form (2026-12-03): a required Location typeahead, help "City, State,
+// Country". Fill picks the saved location from the form's suggestions, so its proposal is the
+// applicant's own saved Location line. Any other typeahead stays the applicant's.
+test("a Location typeahead is proposed from the saved Location answer; other typeaheads stay manual", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-city", "CONTACT", "City", "Fontana"),
+      vaultRow("v-region", "CONTACT", "State or region", "CA"),
+      vaultRow("v-country", "CONTACT", "Country", "United States"),
+      vaultRow("v-location", "CONTACT", "Location", "Fontana, CA")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      field({
+        question: "Location",
+        helpText: "City, State, Country",
+        fieldType: "TEXT",
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, typeahead: true }
+      }),
+      field({
+        question: "School",
+        fieldType: "TEXT",
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, typeahead: true }
+      })
+    ])
+  }));
+  const location = answerFor(database, "location");
+  assert.equal(location.fieldType, "TEXT");
+  assert.equal(location.disposition, "PROPOSABLE");
+  assert.equal(location.sourceType, "ANSWER_VAULT");
+  assert.deepEqual(location.sourceIds, ["v-location"]);
+  assert.deepEqual(location.proposal, { kind: "SCALAR", value: "Fontana, CA" });
+
+  const school = answerFor(database, "school");
+  assert.equal(school.fieldType, "UNSUPPORTED");
+  assert.equal(school.disposition, "UNSUPPORTED");
+  assert.equal(school.dispositionReason, "UNSUPPORTED_CONTROL");
+  assert.equal(school.proposal, null);
 });

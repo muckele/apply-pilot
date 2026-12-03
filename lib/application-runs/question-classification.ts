@@ -54,7 +54,11 @@ export type ApplicationAnswerDispositionReason =
 // 3: QA-1 (D039): "Name", city/region/country/location and combined GitHub-or-website labels;
 //    work authorization, sponsorship, voluntary self-identification, salary expectation and
 //    relocation are proposable only from the applicant's own saved answer.
-export const CLASSIFIER_VERSION = 4 as const;
+// 4: QA-2c: Greenhouse's "Resume/CV" label.
+// 5: the location typeahead: a "Location" field whose help text only lists the location's parts
+//    ("City, State, Country", the owner's live Ashby form), and labels that are that list or
+//    "Location (City)" (Greenhouse), are the applicant's own location.
+export const CLASSIFIER_VERSION = 5 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -1451,8 +1455,37 @@ function contactMatch(evidence: Evidence, fieldType: ClassifierFieldType): Seman
     for (const rule of EXACT_CONTACT_LABEL_RULES) {
       if (matchesExactFieldRequest(evidence.question, rule.labels)) semanticFieldKeys.push(rule.key);
     }
+    if (isLocationLabel(evidence.question)) semanticFieldKeys.push("contact.location");
   }
   return uniqueSemanticMatch("CONTACT", semanticFieldKeys);
+}
+
+// The words a location format hint is made of: "City, State, Country", "City, State/Province,
+// Country", "City and country". Nothing else: "City of the office", "your manager's city" or
+// "City, State, Country of your reference" are not hints.
+const LOCATION_FORMAT_PARTS = new Set(["city", "state", "province", "region", "country"]);
+const LOCATION_FORMAT_CONNECTORS = new Set(["and", "or"]);
+
+export function isLocationFormatHint(tokens: Tokens): boolean {
+  if (tokens.length < 2 || tokens[0] !== "city") return false;
+  let parts = 0;
+  for (const token of tokens) {
+    if (LOCATION_FORMAT_PARTS.has(token)) {
+      parts += 1;
+    } else if (!LOCATION_FORMAT_CONNECTORS.has(token)) {
+      return false;
+    }
+  }
+  return parts >= 2 && !LOCATION_FORMAT_CONNECTORS.has(tokens[tokens.length - 1]);
+}
+
+// A field label that is itself a location format ("City, State, Country") or "Location (City)",
+// "Location (City, Country)": the applicant's own location, as one line.
+function isLocationLabel(tokens: Tokens): boolean {
+  if (isLocationFormatHint(tokens)) return true;
+  if (tokens[0] !== "location") return false;
+  const rest = tokens.slice(1);
+  return (rest.length === 1 && rest[0] === "city") || isLocationFormatHint(rest);
 }
 
 const EXACT_CONTACT_LABEL_RULES: readonly Readonly<{ labels: readonly Tokens[]; key: string }>[] = [
@@ -2116,6 +2149,13 @@ function isCompatibleContextObservation(
       base.semanticFieldKey?.startsWith("availability.") === true &&
       observation.result.classification === "AVAILABILITY" &&
       observation.result.semanticFieldKey === "availability.general") ||
+    // A Location field's help that only lists the location's parts is its format.
+    (observation.source !== "question" &&
+      base.semanticFieldKey === "contact.location" &&
+      observation.result.classification === "CONTACT" &&
+      observation.result.semanticFieldKey !== null &&
+      LOCATION_CONTACT_KEYS.has(observation.result.semanticFieldKey) &&
+      isLocationFormatHint(observation.tokens)) ||
     // QA-1: a "Location" heading over City / State / Country groups those fields.
     (observation.source !== "question" &&
       base.classification === "CONTACT" &&
@@ -4069,6 +4109,11 @@ function assessProposerContextTokens(
   source: EvidenceSource,
   tokens: Tokens
 ): ProposerContextAssessment {
+  // A Location field's help or heading that only lists the location's parts is its format,
+  // not a second question.
+  if (source !== "question" && base.semanticFieldKey === "contact.location" && isLocationFormatHint(tokens)) {
+    return { unsafe: false, recognized: true };
+  }
   const semanticTokens = withoutFiniteVerbHomographs(tokens);
   const finiteVerbHomographWasMasked = hasFiniteVerbHomograph(tokens);
   if (finiteVerbHomographWasMasked && hasUnsafeFiniteVerbDirectObject(tokens)) {

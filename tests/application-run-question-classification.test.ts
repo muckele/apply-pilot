@@ -33,7 +33,7 @@ test("classifier exports the complete closed V1 value sets and version", () => {
   // Version 2: contact fields are proposable from confirmed applicant details (D034).
   // Version 3: QA-1 (D039) adds more labels and the applicant's own saved answers.
   // Version 4: QA-2c reads a combined "Resume/CV" upload label as the résumé.
-  assert.equal(CLASSIFIER_VERSION, 4);
+  assert.equal(CLASSIFIER_VERSION, 5);
   assert.deepEqual(APPLICATION_QUESTION_CLASSIFICATIONS, [
     "CONTACT",
     "PROFESSIONAL_LINK",

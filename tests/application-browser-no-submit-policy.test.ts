@@ -38,8 +38,8 @@ const BASELINE_MISMATCH_MESSAGE =
  * included in that reviewed change. Manual editing is intentional friction.
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
-  [SESSION_PATH]: "3c91f4377f1db80f76c03b2c039e5435b269a35cdcc439c5d6c207632ad22eab",
-  [WORLD_PATH]: "e26a8e8f9716340b8f6fce36cea5258c996c5ce892e2947d2b321ef8f56328a5"
+  [SESSION_PATH]: "0ea5753c8eb78e09f99a868bd69e752fa4494debd3ccaf0d53a06395106c3b32",
+  [WORLD_PATH]: "7775794aac6e8d72f3334da48ced023d83ecaf9b889e18241be7199519ee9d1e"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [
@@ -1121,24 +1121,658 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
       ts.forEachChild(node, count);
     };
     count(writer);
+    // nativeInputValueSet has two call sites: the text writer's, and the location typeahead's one
+    // value write (the saved city, or empty to undo it). Every other setter has exactly one.
+    const expectedSetterCounts = new Map<string, number>([["nativeInputValueSet", 2]]);
     for (const [name, countValue] of setterCounts) {
-      if (countValue !== 1) violations.add(`${WORLD_PATH}: atomic writer must contain exactly one ${name} call site`);
+      const expected = expectedSetterCounts.get(name) ?? 1;
+      if (countValue !== expected) {
+        violations.add(`${WORLD_PATH}: atomic writer must contain exactly ${expected === 1 ? "one" : expected} ${name} call site${expected === 1 ? "" : "s"}`);
+      }
     }
-    // Call sites, in source order: checkable tick (input, change), file attachment (input,
-    // change), text (input), select (input, change). A checkbox group repeats its pair per
-    // approved option at run time.
-    if (dispatchCount !== 7) {
-      violations.add(`${WORLD_PATH}: atomic writer must contain exactly seven bounded event dispatch call sites`);
+    // Call sites, in source order: the typeahead's value write (input), the typeahead's one
+    // option activation, checkable tick (input, change), file attachment (input, change), text
+    // (input), select (input, change). A checkbox group repeats its pair per approved option, and
+    // the activation sends its four pinned events, at run time.
+    if (dispatchCount !== 9) {
+      violations.add(`${WORLD_PATH}: atomic writer must contain exactly nine bounded event dispatch call sites`);
     }
     if (
       JSON.stringify(eventTypes) !==
-      JSON.stringify(["input", "change", "input", "change", "input", "input", "change"])
+      JSON.stringify(["input", "input", "change", "input", "change", "input", "input", "change"])
     ) {
       violations.add(
-        `${WORLD_PATH}: atomic writer event constructors must remain [input,change,input,change,input,input,change]`
+        `${WORLD_PATH}: atomic writer event constructors must remain [input,input,change,input,change,input,input,change]`
       );
     }
   }
+  return [...violations].sort();
+}
+
+// The owner's grant (2026-12-03): exactly one new kind of page action. Fill may activate the one
+// option element of the location typeahead's own list whose text matches the saved location,
+// with pointerdown, mousedown, mouseup and click on that option only. These rules pin it:
+// - one dispatch call site sends a pointer or mouse event, and its target is `typeaheadOption`;
+// - its event type comes from the one literal list [pointerdown, mousedown, mouseup, click];
+// - `typeaheadOption` is only ever the option matchTypeaheadOption chose;
+// - before each event the loop re-checks the list and isSafeTypeaheadActivation, and the click
+//   is cancelled before it is sent;
+// - NativeMouseEvent and NativePointerEvent are each constructed once, for that activation;
+//   NativeEvent only inside the atomic writer, for its "input" and "change" events (whose order
+//   the atomic-writer rules pin); no other event constructor exists;
+// - the captured event intrinsics are never aliased: the constructors are only called by name,
+//   nativeDispatchEvent and nativePreventDefault only applied through nativeApply, and
+//   nativeDispatchEvent only inside the atomic writer;
+// - every `new` names a reviewed constructor;
+// - the writer's nine dispatch sites are pinned, in order, to their exact target and event; each
+//   event is a const built in the same block by a captured event constructor and used nowhere
+//   else (the activation's event may also be cancelled).
+//
+// These rules are a best-effort syntax scan of one file, not a proof. They catch the plain forms
+// and the indirect forms listed below (security reviews, finding 5 and re-check R3), but
+// JavaScript has other ways to reach a function that a scan of names cannot see (a member read by
+// a key computed at run time on an ordinary object, for one). The backstop is the SHA-256 seal in
+// SEALED_SOURCE_SHA256: any change to the world's bytes, however it is written, fails CI until a
+// reviewed baseline edit accepts it.
+const TYPEAHEAD_ACTIVATION_TYPES = ["pointerdown", "mousedown", "mouseup", "click"] as const;
+
+function protectedWorldTypeaheadActivationViolations(sourceText: string): string[] {
+  const source = ts.createSourceFile(WORLD_PATH, sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const violations = new Set<string>();
+  const addViolation = (node: ts.Node, detail: string): void => {
+    const location = source.getLineAndCharacterOfPosition(node.getStart(source));
+    violations.add(`${WORLD_PATH}:${location.line + 1}:${location.character + 1}: ${detail}`);
+  };
+  const staticName = (node: ts.Node | undefined): string | null => {
+    if (!node) return null;
+    if (ts.isIdentifier(node) || ts.isStringLiteralLike(node)) return node.text;
+    if (ts.isComputedPropertyName(node)) return staticName(node.expression);
+    return null;
+  };
+  const enclosingWriter = (node: ts.Node): boolean => {
+    for (let current: ts.Node | undefined = node; current; current = current.parent) {
+      if (ts.isMethodDeclaration(current) && staticName(current.name) === "writeCandidateField") return true;
+    }
+    return false;
+  };
+  const enclosingFor = (node: ts.Node): ts.ForOfStatement | null => {
+    for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+      if (ts.isForOfStatement(current)) return current;
+      if (ts.isFunctionLike(current)) return null;
+    }
+    return null;
+  };
+  let activationSites = 0;
+  let pointerConstructors = 0;
+  let mouseConstructors = 0;
+  let activationTypeLists = 0;
+  let optionDeclarations = 0;
+  const allowedEventConstructors = new Set(["NativeEvent", "NativeMouseEvent", "NativePointerEvent"]);
+
+  const pageActionMembers = new Set([
+    "click", "dblclick", "focus", "blur", "submit", "requestSubmit", "showPicker", "showModal",
+    "scrollIntoView", "select", "dispatchEvent", "fireEvent", "reload", "navigate", "pushState",
+    "replaceState", "assign", "open", "setSelectionRange", "setRangeText", "execCommand",
+    "reset", "back", "forward", "go", "close", "print", "write", "writeln", "showPopover",
+    "hidePopover", "togglePopover", "requestFullscreen", "requestPointerLock", "insertAdjacentHTML",
+    "setHTMLUnsafe", "innerHTML", "outerHTML", "postMessage",
+    // Building or changing the page's own markup.
+    "createElement", "createElementNS", "setAttribute", "setAttributeNS", "setAttributeNode",
+    "removeAttribute", "toggleAttribute", "append", "appendChild", "prepend", "insertBefore",
+    "after", "before", "replaceWith", "replaceChildren", "replaceChild", "removeChild", "remove",
+    "insertAdjacentElement", "insertAdjacentText", "createContextualFragment", "importNode",
+    "adoptNode", "cloneNode", "attachShadow"
+  ]);
+  // Writing one of these changes what the page shows or runs.
+  const isDomWriteMember = (name: string): boolean =>
+    ["textContent", "innerText", "outerText", "nodeValue"].includes(name) || /^on[a-z]+$/u.test(name);
+  // Members that hand back the page's window. Only `globalThis.window` and `globalThis.top` (the
+  // frame check and the capture) are read, and `.top` of the option's box.
+  const windowMembers = new Set(["self", "window", "top", "parent", "frames", "globalThis", "defaultView", "opener"]);
+  // The writer's dispatch sites, in source order: [target, event].
+  const expectedDispatchSites = [
+    ["input", "typeaheadInputEvent"],
+    ["typeaheadOption", "activationEvent"],
+    ["control", "checkableInputEvent"],
+    ["control", "checkableChangeEvent"],
+    ["fileInput", "fileInputEvent"],
+    ["fileInput", "fileChangeEvent"],
+    ["target.control", "inputEvent"],
+    ["target.control", "inputEvent"],
+    ["target.control", "changeEvent"]
+  ];
+  const dispatchSites: Array<[string, string]> = [];
+  // Events built by a captured event constructor, by name.
+  const eventNames = new Set(expectedDispatchSites.map(([, event]) => event));
+  // Writing one of these navigates, loads or injects markup.
+  const navigationMembers = new Set([
+    "location", "href", "src", "srcdoc", "action", "formAction", "innerHTML", "outerHTML", "hash",
+    "pathname", "search", "host", "hostname", "protocol", "port"
+  ]);
+  const reviewedConstructors = new Set([
+    "Array", "Map", "Set", "WeakMap", "WeakSet", "Promise", "RegExp", "TextEncoder", "NativeError",
+    "NativeEvent", "NativeMouseEvent", "NativePointerEvent", "NativeFile", "NativeDataTransfer",
+    "NativeUint8Array", "NativeUint32Array", "NativeMutationObserver"
+  ]);
+  const capturedEventConstructors = new Set(["NativeEvent", "NativeMouseEvent", "NativePointerEvent"]);
+  const capturedEventActions = new Set(["nativeDispatchEvent", "nativePreventDefault"]);
+  const pageGlobals = new Set(["globalThis", "window", "self", "top", "parent", "frames"]);
+  const uiEventGlobals = new Set([
+    "MouseEvent", "PointerEvent", "KeyboardEvent", "FocusEvent", "InputEvent", "SubmitEvent",
+    "CustomEvent", "UIEvent", "TouchEvent", "WheelEvent", "DragEvent", "ClipboardEvent", "CompositionEvent"
+  ]);
+  // Security re-check R3: members that reach a prototype, a descriptor table or a getter without
+  // naming the page action, and the legacy event factories.
+  const reflectionMembers = new Set([
+    "getOwnPropertyDescriptors", "getPrototypeOf", "setPrototypeOf", "__proto__",
+    "__lookupGetter__", "__lookupSetter__", "__defineGetter__", "__defineSetter__", "constructor"
+  ]);
+  const isEventFactory = (name: string): boolean => name === "createEvent" || /^init[A-Za-z]*Event$/u.test(name);
+  // Receivers that are the page's global object or its document, however reached.
+  const globalReceiverIdentifiers = new Set([
+    "globalThis", "window", "self", "top", "parent", "frames", "protectedWindow", "document"
+  ]);
+  const globalReceiverMembers = new Set([
+    "globalThis", "window", "self", "top", "parent", "frames", "defaultView", "document", "ownerDocument"
+  ]);
+  const isGlobalReceiver = (node: ts.Expression): boolean =>
+    (ts.isIdentifier(node) && globalReceiverIdentifiers.has(node.text)) ||
+    (ts.isPropertyAccessExpression(node) && globalReceiverMembers.has(node.name.text));
+  // The member a node reads: a property, a literal index, or a destructured property.
+  const memberName = (node: ts.Node): string | null => {
+    if (ts.isPropertyAccessExpression(node)) return node.name.text;
+    if (ts.isElementAccessExpression(node)) {
+      return ts.isStringLiteralLike(node.argumentExpression) ? node.argumentExpression.text : null;
+    }
+    if (ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent)) {
+      return staticName(node.propertyName ?? node.name);
+    }
+    return null;
+  };
+  const isPrototypeRead = (node: ts.Node): boolean =>
+    (ts.isPropertyAccessExpression(node) && node.name.text === "prototype") ||
+    (ts.isElementAccessExpression(node) && staticName(node.argumentExpression) === "prototype");
+  // An identifier used as a value: not a property name, a declared name or a type.
+  const isValueIdentifier = (node: ts.Identifier): boolean => {
+    const parent = node.parent;
+    if (ts.isPropertyAccessExpression(parent) && parent.name === node) return false;
+    if (
+      (
+        ts.isPropertyAssignment(parent) || ts.isPropertyDeclaration(parent) || ts.isMethodDeclaration(parent) ||
+        ts.isPropertySignature(parent) || ts.isMethodSignature(parent) || ts.isGetAccessorDeclaration(parent) ||
+        ts.isSetAccessorDeclaration(parent) || ts.isVariableDeclaration(parent) || ts.isParameter(parent) ||
+        ts.isFunctionDeclaration(parent) || ts.isClassDeclaration(parent) || ts.isTypeAliasDeclaration(parent)
+      ) &&
+      parent.name === node
+    ) return false;
+    if (ts.isBindingElement(parent) && (parent.propertyName === node || parent.name === node)) return false;
+    return !(ts.isTypeReferenceNode(parent) || ts.isQualifiedName(parent) || ts.isTypeQueryNode(parent));
+  };
+  // Whether an identifier names a local declared in a scope around it (a local `parent`, for one),
+  // not the page's global of that name.
+  const declaresName = (list: ts.VariableDeclarationList, name: string): boolean =>
+    list.declarations.some((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name);
+  const isLocalName = (node: ts.Identifier): boolean => {
+    for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+      if (ts.isFunctionLike(current) && current.parameters.some((parameter) => ts.isIdentifier(parameter.name) && parameter.name.text === node.text)) {
+        return true;
+      }
+      if (
+        (ts.isForStatement(current) || ts.isForOfStatement(current) || ts.isForInStatement(current)) &&
+        current.initializer &&
+        ts.isVariableDeclarationList(current.initializer) &&
+        declaresName(current.initializer, node.text)
+      ) return true;
+      if (ts.isBlock(current) || ts.isSourceFile(current) || ts.isCaseClause(current) || ts.isDefaultClause(current)) {
+        for (const statement of current.statements) {
+          if (ts.isVariableStatement(statement) && declaresName(statement.declarationList, node.text)) return true;
+        }
+      }
+    }
+    return false;
+  };
+  const calleeName = (call: ts.CallExpression): string | null => {
+    const callee = call.expression;
+    if (ts.isIdentifier(callee)) return callee.text;
+    if (ts.isPropertyAccessExpression(callee)) return callee.name.text;
+    if (ts.isElementAccessExpression(callee)) return staticName(callee.argumentExpression);
+    return null;
+  };
+  const visit = (node: ts.Node): void => {
+    const member = memberName(node);
+    if (member !== null) {
+      // A page action, however it is reached: called, read, indexed by a literal or
+      // destructured. The one exception is the captured dispatch.
+      const isCapturedDispatch = member === "dispatchEvent" &&
+        ts.isPropertyAccessExpression(node) &&
+        node.expression.getText(source) === "EventTarget.prototype" &&
+        ts.isVariableDeclaration(node.parent) &&
+        ts.isIdentifier(node.parent.name) &&
+        node.parent.name.text === "nativeDispatchEvent";
+      if (pageActionMembers.has(member) && !isCapturedDispatch) addViolation(node, `prohibited page action ${member}`);
+      if (isEventFactory(member)) addViolation(node, `prohibited event factory ${member}`);
+      if (reflectionMembers.has(member)) addViolation(node, `prohibited reflection ${member}`);
+      if (uiEventGlobals.has(member) && !ts.isBindingElement(node)) addViolation(node, `prohibited UI event ${member}`);
+      if (member === "eval" || member === "Function") addViolation(node, `prohibited dynamic code ${member}`);
+      if (member === "prototype" && ts.isBindingElement(node)) {
+        addViolation(node, "a prototype may only be read one named member at a time");
+      }
+      if (windowMembers.has(member)) {
+        const receiver = ts.isPropertyAccessExpression(node) ? node.expression : null;
+        const isFrameCheckOrCapture = receiver !== null && ts.isIdentifier(receiver) && receiver.text === "globalThis" &&
+          (member === "window" || member === "top");
+        const isOptionBoxTop = receiver !== null && ts.isIdentifier(receiver) && receiver.text === "optionBox" && member === "top";
+        if (!isFrameCheckOrCapture && !isOptionBoxTop) addViolation(node, `the window may not be reached through ${member}`);
+      }
+      // The page's location is read once, into `location`, for its protocol and hostname only.
+      if (member === "location") {
+        const isTheOneRead = ts.isPropertyAccessExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === "protectedWindow" &&
+          ts.isVariableDeclaration(node.parent) &&
+          node.parent.initializer === node &&
+          ts.isIdentifier(node.parent.name) &&
+          node.parent.name.text === "location";
+        if (!isTheOneRead) addViolation(node, "location may only be read for its protocol and hostname");
+      }
+    }
+    if (ts.isIdentifier(node) && node.text === "location" && isValueIdentifier(node)) {
+      const parent = node.parent;
+      const isPartRead = ts.isPropertyAccessExpression(parent) &&
+        parent.expression === node &&
+        (parent.name.text === "protocol" || parent.name.text === "hostname");
+      if (!isPartRead) addViolation(node, "location may only be read for its protocol and hostname");
+    }
+    // A dynamic import loads code.
+    if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+      addViolation(node, "prohibited dynamic import");
+    }
+    // A member key built at run time from text: concatenation, a template or a call.
+    if (ts.isElementAccessExpression(node)) {
+      const key = node.argumentExpression;
+      const isBuiltText = (expression: ts.Expression): boolean =>
+        ts.isTemplateExpression(expression) ||
+        ts.isCallExpression(expression) ||
+        (ts.isParenthesizedExpression(expression) && isBuiltText(expression.expression)) ||
+        (
+          ts.isBinaryExpression(expression) &&
+          expression.operatorToken.kind === ts.SyntaxKind.PlusToken &&
+          [expression.left, expression.right].some((side) => ts.isStringLiteralLike(side) || isBuiltText(side))
+        );
+      if (isBuiltText(key)) addViolation(node, "a member may not be read by a key built at run time");
+    }
+    // The writer's dispatch sites, exactly; each event a const built in the same block by a
+    // captured event constructor, and used only there (the activation's may also be cancelled).
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "nativeApply" &&
+      node.arguments[0] !== undefined &&
+      ts.isIdentifier(node.arguments[0]) &&
+      node.arguments[0].text === "nativeDispatchEvent"
+    ) {
+      const target = node.arguments[1];
+      const list = node.arguments[2];
+      const carried = list && ts.isArrayLiteralExpression(list) && list.elements.length === 1 ? list.elements[0] : undefined;
+      dispatchSites.push([target ? target.getText(source) : "", carried ? carried.getText(source) : ""]);
+      let built = false;
+      if (carried && ts.isIdentifier(carried)) {
+        let statement: ts.Node = node;
+        while (statement.parent && !ts.isBlock(statement.parent)) statement = statement.parent;
+        const block = statement.parent;
+        if (block && ts.isBlock(block)) {
+          for (const sibling of block.statements) {
+            if (sibling === statement) break;
+            if (!ts.isVariableStatement(sibling) || !(sibling.declarationList.flags & ts.NodeFlags.Const)) continue;
+            for (const declaration of sibling.declarationList.declarations) {
+              if (!ts.isIdentifier(declaration.name) || declaration.name.text !== carried.text || !declaration.initializer) continue;
+              const initializer = declaration.initializer;
+              const branches = ts.isConditionalExpression(initializer) ? [initializer.whenTrue, initializer.whenFalse] : [initializer];
+              built = branches.every((branch) =>
+                ts.isNewExpression(branch) &&
+                ts.isIdentifier(branch.expression) &&
+                capturedEventConstructors.has(branch.expression.text));
+            }
+          }
+        }
+      }
+      if (!built) addViolation(node, "the dispatched event carried must be a const built by a captured event constructor in the same block");
+    }
+    if (ts.isIdentifier(node) && eventNames.has(node.text) && isValueIdentifier(node)) {
+      const parent = node.parent;
+      const isDispatched = ts.isArrayLiteralExpression(parent) &&
+        ts.isCallExpression(parent.parent) &&
+        ts.isIdentifier(parent.parent.expression) &&
+        parent.parent.expression.text === "nativeApply" &&
+        parent.parent.arguments[0] !== undefined &&
+        ts.isIdentifier(parent.parent.arguments[0]) &&
+        parent.parent.arguments[0].text === "nativeDispatchEvent" &&
+        parent.parent.arguments[2] === parent;
+      const isCancelled = node.text === "activationEvent" &&
+        ts.isCallExpression(parent) &&
+        ts.isIdentifier(parent.expression) &&
+        parent.expression.text === "nativeApply" &&
+        parent.arguments[0] !== undefined &&
+        ts.isIdentifier(parent.arguments[0]) &&
+        parent.arguments[0].text === "nativePreventDefault" &&
+        parent.arguments[1] === node;
+      if (!isDispatched && !isCancelled) {
+        addViolation(node, node.text === "activationEvent"
+          ? "activationEvent may only be cancelled and dispatched"
+          : `${node.text} may only be dispatched`);
+      }
+    }
+    if (ts.isIdentifier(node) && isValueIdentifier(node)) {
+      const parent = node.parent;
+      const isAvailabilityCheck = ts.isTypeOfExpression(parent);
+      const isNativeApplyArgument = (index: number): boolean =>
+        ts.isCallExpression(parent) &&
+        ts.isIdentifier(parent.expression) &&
+        parent.expression.text === "nativeApply" &&
+        parent.arguments[index] === node;
+      // The captured event intrinsics are never aliased, subclassed or passed along.
+      if (capturedEventConstructors.has(node.text) && !isAvailabilityCheck && !(ts.isNewExpression(parent) && parent.expression === node)) {
+        addViolation(node, `${node.text} may only be constructed by name`);
+      }
+      if (capturedEventActions.has(node.text) && !isAvailabilityCheck && !isNativeApplyArgument(0)) {
+        addViolation(node, `${node.text} may only be applied through nativeApply`);
+      }
+      // The page's global object is read member by member, never held or passed along; the one
+      // exception defines the capability on it.
+      if (pageGlobals.has(node.text) && !isLocalName(node) && !isAvailabilityCheck) {
+        const isMemberReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === node;
+        const isCapabilityDefinition = ts.isCallExpression(parent) &&
+          ts.isIdentifier(parent.expression) &&
+          parent.expression.text === "nativeDefineProperty" &&
+          parent.arguments[0] === node;
+        if (!isMemberReceiver && !isCapabilityDefinition) addViolation(node, `${node.text} may only be read member by member`);
+      }
+      if (node.text === "protectedWindow") {
+        const isMemberReceiver = ts.isPropertyAccessExpression(parent) && parent.expression === node;
+        const isEventView = ts.isPropertyAssignment(parent) && parent.initializer === node && staticName(parent.name) === "view";
+        // As a receiver, only for the reviewed window listeners.
+        const isListenerReceiver = isNativeApplyArgument(1) &&
+          ts.isCallExpression(parent) &&
+          ts.isIdentifier(parent.arguments[0]) &&
+          (parent.arguments[0].text === "nativeAddEventListener" || parent.arguments[0].text === "nativeRemoveEventListener");
+        if (!isMemberReceiver && !isListenerReceiver && !isEventView) {
+          addViolation(node, "protectedWindow may not be aliased or passed along");
+        }
+      }
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
+      const name = node.expression.text;
+      if (!reviewedConstructors.has(name)) addViolation(node, `a constructor outside the reviewed list: ${name}`);
+      if (name === "NativeEvent") {
+        const first = node.arguments?.[0];
+        if (!enclosingWriter(node) || !first || !ts.isStringLiteralLike(first) || (first.text !== "input" && first.text !== "change")) {
+          addViolation(node, "NativeEvent may only build the writer's input and change events");
+        }
+      }
+    }
+    // A constructor (a capitalized global) is never read by a computed key: `X["proto" + "type"]`.
+    if (ts.isElementAccessExpression(node) && !ts.isStringLiteralLike(node.argumentExpression)) {
+      const receiver = node.expression;
+      const receiverName = ts.isIdentifier(receiver)
+        ? receiver.text
+        : ts.isPropertyAccessExpression(receiver)
+          ? receiver.name.text
+          : null;
+      if (receiverName !== null && /^[A-Z]/u.test(receiverName)) addViolation(node, "a constructor may not be read by a computed key");
+    }
+    // No navigation, load or markup by assignment.
+    if (
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+    ) {
+      const written = ts.isIdentifier(node.left) ? (node.left.text === "location" ? "location" : null) : memberName(node.left);
+      if (written !== null && navigationMembers.has(written)) addViolation(node, `prohibited navigation or markup write ${written}`);
+      if (written !== null && isDomWriteMember(written)) addViolation(node, `prohibited DOM write ${written}`);
+    }
+    // A timer runs only a function written in place, never text.
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(node);
+      const first = node.arguments[0];
+      if ((name === "setTimeout" || name === "setInterval") && !(first && (ts.isArrowFunction(first) || ts.isFunctionExpression(first)))) {
+        addViolation(node, "a timer runs only a function written in place");
+      }
+    }
+    // A prototype is read one named member at a time (`X.prototype.member`), or handed to the
+    // descriptor reader with a literal name. Never held in a variable, passed along, wrapped or
+    // indexed by a computed key.
+    if (isPrototypeRead(node)) {
+      const parent = node.parent;
+      const namedMemberRead = (ts.isPropertyAccessExpression(parent) && parent.expression === node) ||
+        (ts.isElementAccessExpression(parent) && parent.expression === node && ts.isStringLiteralLike(parent.argumentExpression));
+      const descriptorRead = ts.isCallExpression(parent) &&
+        ts.isIdentifier(parent.expression) &&
+        parent.expression.text === "nativeGetOwnPropertyDescriptor" &&
+        parent.arguments[0] === node;
+      if (!namedMemberRead && !descriptorRead) addViolation(node, "a prototype may only be read one named member at a time");
+    }
+    // Descriptors are read by a literal name that is no page action, event factory or UI event.
+    if (ts.isCallExpression(node)) {
+      const name = calleeName(node);
+      if (name === "nativeGetOwnPropertyDescriptor" || name === "getOwnPropertyDescriptor") {
+        const property = node.arguments[1];
+        if (
+          !property ||
+          !ts.isStringLiteralLike(property) ||
+          pageActionMembers.has(property.text) ||
+          navigationMembers.has(property.text) ||
+          isEventFactory(property.text) ||
+          uiEventGlobals.has(property.text) ||
+          reflectionMembers.has(property.text)
+        ) addViolation(node, "a property descriptor may only be read by a literal name that is no page action");
+      }
+    }
+    if (member === "getOwnPropertyDescriptor") {
+      const isCallee = ts.isCallExpression(node.parent) && node.parent.expression === node;
+      const isCapture = ts.isVariableDeclaration(node.parent) &&
+        node.parent.initializer === node &&
+        ts.isIdentifier(node.parent.name) &&
+        node.parent.name.text === "nativeGetOwnPropertyDescriptor";
+      if (!isCallee && !isCapture) {
+        addViolation(node, "getOwnPropertyDescriptor may only be captured once, as nativeGetOwnPropertyDescriptor");
+      }
+    }
+    if (ts.isIdentifier(node) && node.text === "nativeGetOwnPropertyDescriptor") {
+      const parent = node.parent;
+      const isDeclaration = ts.isVariableDeclaration(parent) && parent.name === node;
+      const isCallee = ts.isCallExpression(parent) && parent.expression === node;
+      if (!isDeclaration && !isCallee && !ts.isTypeOfExpression(parent)) {
+        addViolation(node, "nativeGetOwnPropertyDescriptor may only be called directly");
+      }
+    }
+    // Reflect is only `nativeApply = Reflect.apply`.
+    if (ts.isIdentifier(node) && node.text === "Reflect") {
+      const parent = node.parent;
+      const isApplyCapture = ts.isPropertyAccessExpression(parent) &&
+        parent.expression === node &&
+        parent.name.text === "apply" &&
+        ts.isVariableDeclaration(parent.parent) &&
+        ts.isIdentifier(parent.parent.name) &&
+        parent.parent.name.text === "nativeApply";
+      if (!isApplyCapture) addViolation(node, "Reflect may only be captured as nativeApply");
+    }
+    // A global is never read by a key computed at run time.
+    if (
+      ts.isElementAccessExpression(node) &&
+      isGlobalReceiver(node.expression) &&
+      !ts.isStringLiteralLike(node.argumentExpression)
+    ) addViolation(node, "a global may not be read by a computed key");
+    // Code built from text.
+    if (ts.isIdentifier(node) && (node.text === "eval" || node.text === "Function") && !ts.isTypeReferenceNode(node.parent)) {
+      const parent = node.parent;
+      const isMemberName = (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+        (ts.isPropertyAssignment(parent) && parent.name === node);
+      if (!isMemberName) addViolation(node, `prohibited dynamic code ${node.text}`);
+    }
+    // Security review (finding 5): no aliasing around the pins. A page action reached through a
+    // prototype (`HTMLElement.prototype.click`) is banned everywhere; the one captured dispatch
+    // is the only exception. So are Reflect.construct, a `new` whose callee is not a plain name,
+    // and any UI event global outside the two captures.
+    if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+      const prototypeMember = ts.isPropertyAccessExpression(node) ? node.name.text : staticName(node.argumentExpression);
+      const receiver = node.expression;
+      const viaPrototype = (ts.isPropertyAccessExpression(receiver) && receiver.name.text === "prototype") ||
+        (ts.isElementAccessExpression(receiver) && staticName(receiver.argumentExpression) === "prototype");
+      if (prototypeMember !== null && viaPrototype && pageActionMembers.has(prototypeMember)) {
+        const declaration = node.parent;
+        const isCapturedDispatch = prototypeMember === "dispatchEvent" &&
+          receiver.getText(source) === "EventTarget.prototype" &&
+          ts.isVariableDeclaration(declaration) &&
+          ts.isIdentifier(declaration.name) &&
+          declaration.name.text === "nativeDispatchEvent";
+        if (!isCapturedDispatch) addViolation(node, `prohibited prototype page action ${prototypeMember}`);
+      }
+    }
+    if (
+      ts.isPropertyAccessExpression(node) &&
+      node.name.text === "construct" &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "Reflect"
+    ) addViolation(node, "prohibited Reflect.construct");
+    if (ts.isNewExpression(node) && !ts.isIdentifier(node.expression)) {
+      addViolation(node, "a constructor must be called by its plain name");
+    }
+    if (ts.isIdentifier(node) && uiEventGlobals.has(node.text)) {
+      const declaration = node.parent;
+      const isCapture = ts.isVariableDeclaration(declaration) &&
+        declaration.initializer === node &&
+        ts.isIdentifier(declaration.name) &&
+        declaration.name.text === `Native${node.text}` &&
+        (node.text === "MouseEvent" || node.text === "PointerEvent");
+      const isTypeOnly = ts.isTypeReferenceNode(declaration) || ts.isQualifiedName(declaration);
+      const isMember = (ts.isPropertyAccessExpression(declaration) && declaration.name === node) ||
+        (ts.isPropertyAssignment(declaration) && declaration.name === node);
+      if (!isCapture && !isTypeOnly && !isMember) addViolation(node, `prohibited UI event ${node.text}`);
+    }
+    if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && /Event$/u.test(node.expression.text)) {
+      const name = node.expression.text;
+      if (!allowedEventConstructors.has(name)) addViolation(node, `prohibited event constructor ${name}`);
+      if (name === "NativeMouseEvent" || name === "NativePointerEvent") {
+        if (name === "NativeMouseEvent") mouseConstructors += 1;
+        else pointerConstructors += 1;
+        const first = node.arguments?.[0];
+        if (!enclosingWriter(node) || !first || !ts.isIdentifier(first) || first.text !== "activationType") {
+          addViolation(node, `${name} may only build the typeahead's activation event`);
+        }
+      }
+    }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      (node.name.text === "NativeMouseEvent" || node.name.text === "NativePointerEvent")
+    ) {
+      const expected = node.name.text === "NativeMouseEvent" ? "MouseEvent" : "PointerEvent";
+      if (!node.initializer || !ts.isIdentifier(node.initializer) || node.initializer.text !== expected) {
+        addViolation(node, `${node.name.text} must capture the native ${expected}`);
+      }
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "typeaheadActivationTypes") {
+      activationTypeLists += 1;
+      const initializer = node.initializer && ts.isAsExpression(node.initializer) ? node.initializer.expression : node.initializer;
+      const values = initializer && ts.isArrayLiteralExpression(initializer)
+        ? initializer.elements.map((element) => ts.isStringLiteralLike(element) ? element.text : "<dynamic>")
+        : [];
+      if (JSON.stringify(values) !== JSON.stringify(TYPEAHEAD_ACTIVATION_TYPES) || !enclosingWriter(node)) {
+        addViolation(node, "the typeahead activation must send exactly pointerdown, mousedown, mouseup, click");
+      }
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "typeaheadOption") {
+      optionDeclarations += 1;
+      const initializer = node.initializer;
+      if (
+        !enclosingWriter(node) ||
+        !initializer ||
+        !ts.isPropertyAccessExpression(initializer) ||
+        initializer.name.text !== "option" ||
+        !ts.isIdentifier(initializer.expression) ||
+        initializer.expression.text !== "match"
+      ) addViolation(node, "typeaheadOption may only be the option matchTypeaheadOption chose");
+    }
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === "match" && enclosingWriter(node)) {
+      const initializer = node.initializer;
+      const chosen = initializer && ts.isConditionalExpression(initializer) ? initializer.whenFalse : initializer;
+      if (
+        !chosen ||
+        !ts.isCallExpression(chosen) ||
+        !ts.isIdentifier(chosen.expression) ||
+        chosen.expression.text !== "matchTypeaheadOption"
+      ) addViolation(node, "the typeahead's match must come from matchTypeaheadOption");
+    }
+    if (ts.isIdentifier(node) && node.text === "nativeDispatchEvent") {
+      const isDeclaration = ts.isVariableDeclaration(node.parent) && node.parent.name === node;
+      const isAvailabilityCheck = ts.isTypeOfExpression(node.parent);
+      if (!isDeclaration && !isAvailabilityCheck && !enclosingWriter(node)) {
+        addViolation(node, "nativeDispatchEvent may be used only inside the atomic writer");
+      }
+    }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "nativeApply" &&
+      node.arguments[0] &&
+      ts.isIdentifier(node.arguments[0]) &&
+      node.arguments[0].text === "nativeDispatchEvent"
+    ) {
+      const target = node.arguments[1];
+      const eventList = node.arguments[2];
+      const eventName = eventList && ts.isArrayLiteralExpression(eventList) && eventList.elements[0] && ts.isIdentifier(eventList.elements[0])
+        ? eventList.elements[0].text
+        : null;
+      if (eventName === "activationEvent" || (target && ts.isIdentifier(target) && target.text === "typeaheadOption")) {
+        activationSites += 1;
+        const loop = enclosingFor(node);
+        const loopText = loop?.getText(source) ?? "";
+        if (
+          !target ||
+          !ts.isIdentifier(target) ||
+          target.text !== "typeaheadOption" ||
+          eventName !== "activationEvent" ||
+          !loop ||
+          !ts.isIdentifier(loop.expression) ||
+          loop.expression.text !== "typeaheadActivationTypes" ||
+          !loopText.includes("typeaheadListbox(context, typeaheadInput) !== listbox") ||
+          !loopText.includes("!listbox.contains(typeaheadOption)") ||
+          !loopText.includes("!isSafeTypeaheadActivation(context, typeaheadOption, listbox)") ||
+          // Fill's click is cancelled before it is sent: no activation behaviour runs anywhere.
+          !loopText.includes('if (activationType === "click") nativeApply(nativePreventDefault, activationEvent, []);')
+        ) addViolation(node, "the typeahead activation must dispatch only to the re-checked chosen option");
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const name = ts.isPropertyAccessExpression(callee)
+        ? callee.name.text
+        : ts.isElementAccessExpression(callee)
+          ? staticName(callee.argumentExpression)
+          : null;
+      if (name !== null && [
+        "click", "dblclick", "focus", "blur", "submit", "requestSubmit", "showPicker", "showModal",
+        "reload", "navigate", "pushState", "replaceState", "scrollIntoView", "assign", "open", "select",
+        "setSelectionRange", "setRangeText", "execCommand"
+      ].includes(name)) {
+        addViolation(node, `prohibited page action ${name}`);
+      }
+      if (ts.isPropertyAccessExpression(callee) && /\blocation\b/u.test(callee.expression.getText(source))) {
+        addViolation(node, "prohibited location call");
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  if (activationSites !== 1) violations.add(`${WORLD_PATH}: exactly one typeahead activation dispatch site (found ${activationSites})`);
+  if (JSON.stringify(dispatchSites) !== JSON.stringify(expectedDispatchSites)) {
+    violations.add(`${WORLD_PATH}: the writer's dispatch sites must stay exactly ${JSON.stringify(expectedDispatchSites)} (found ${JSON.stringify(dispatchSites)})`);
+  }
+  if (pointerConstructors !== 1 || mouseConstructors !== 1) {
+    violations.add(`${WORLD_PATH}: exactly one pointer and one mouse event constructor, for the activation`);
+  }
+  if (activationTypeLists !== 1) violations.add(`${WORLD_PATH}: exactly one typeahead activation type list`);
+  if (optionDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one typeaheadOption`);
   return [...violations].sort();
 }
 
@@ -1327,6 +1961,225 @@ test("the protected world preserves the exact synchronous atomic-writer shape", 
     [],
     "The protected writer must remain synchronous, selector-free, one-mutation, and bounded to its exact native event paths."
   );
+});
+
+test("the one granted page action: activating the chosen typeahead option, and nothing else", async () => {
+  const source = await readFile(repositoryPath(WORLD_PATH), "utf8");
+  assert.deepEqual(
+    protectedWorldTypeaheadActivationViolations(source),
+    [],
+    "The world may activate only the re-checked, chosen typeahead option, with its four pinned events."
+  );
+});
+
+test("representative widened activations, other page actions and other events are rejected", async () => {
+  const source = await readFile(repositoryPath(WORLD_PATH), "utf8");
+  const variants: Array<[string, string, RegExp]> = [
+    [
+      "a fifth activation event",
+      '["pointerdown", "mousedown", "mouseup", "click"] as const',
+      /exactly pointerdown, mousedown, mouseup, click/u
+    ],
+    [
+      "activating another element",
+      "nativeApply(nativeDispatchEvent, typeaheadOption, [activationEvent]);",
+      /dispatch only to the re-checked chosen option/u
+    ],
+    [
+      "dropping the safety re-check",
+      "!isSafeTypeaheadActivation(context, typeaheadOption, listbox)\n                ) break;",
+      /dispatch only to the re-checked chosen option/u
+    ],
+    [
+      "an option not chosen by the matcher",
+      "const typeaheadOption = match.option;",
+      /typeaheadOption may only be the option matchTypeaheadOption chose/u
+    ],
+    [
+      "an uncancelled click",
+      'if (activationType === "click") nativeApply(nativePreventDefault, activationEvent, []);',
+      /dispatch only to the re-checked chosen option/u
+    ]
+  ];
+  const replacements: Record<string, string> = {
+    "a fifth activation event": '["pointerdown", "mousedown", "mouseup", "click", "dblclick"] as const',
+    "activating another element": "nativeApply(nativeDispatchEvent, listbox, [activationEvent]);",
+    "dropping the safety re-check": "false\n                ) break;",
+    "an option not chosen by the matcher": "const typeaheadOption = listbox;",
+    "an uncancelled click": ""
+  };
+  for (const [label, original, expected] of variants) {
+    assert.ok(source.includes(original.replaceAll("\\n", "\n")), `${label}: fixture anchor exists`);
+    const changed = source.replace(original.replaceAll("\\n", "\n"), replacements[label].replaceAll("\\n", "\n"));
+    const violations = protectedWorldTypeaheadActivationViolations(changed);
+    assert.ok(violations.some((violation) => expected.test(violation)), `${label}: ${violations.join("; ")}`);
+  }
+  for (const [label, snippet, expected] of [
+    ["a click", "target.control.click();", /prohibited page action click/u],
+    ["a focus", "typeaheadInput.focus();", /prohibited page action focus/u],
+    ["a submit", "form.requestSubmit();", /prohibited page action requestSubmit/u],
+    ["a navigation", "protectedWindow.location.assign(url);", /prohibited (page action assign|location call)/u],
+    ["a keyboard event", "new NativeKeyboardEvent(\"keydown\", {});", /prohibited event constructor NativeKeyboardEvent/u],
+    ["a focus event", "new FocusEvent(\"focus\");", /prohibited event constructor FocusEvent/u],
+    ["another mouse event", "new NativeMouseEvent(\"click\", {});", /NativeMouseEvent may only build/u],
+    ["a dispatch outside the writer", "nativeApply(nativeDispatchEvent, document, [event]);", /only inside the atomic writer/u],
+    // Aliases around the pins (security review, finding 5).
+    ["a click through a prototype", "const a = HTMLElement.prototype.click; nativeApply(a, el, []);", /prohibited prototype page action click/u],
+    ["a submit through a prototype", "nativeApply(HTMLFormElement.prototype[\"requestSubmit\"], form, []);", /prohibited prototype page action requestSubmit/u],
+    ["a second dispatch capture", "const again = EventTarget.prototype.dispatchEvent;", /prohibited prototype page action dispatchEvent/u],
+    ["a constructed event", "Reflect.construct(MouseEvent, [\"click\"]);", /prohibited Reflect\.construct/u],
+    ["a parenthesized constructor", "new (NativeMouseEvent)(\"click\", {});", /plain name/u],
+    ["a UI event global", "const E = KeyboardEvent;", /prohibited UI event KeyboardEvent/u]
+  ] as const) {
+    const changed = source.replace(
+      "    const placeAliasCanonical = new Map<string, string>(limits.placeAliases);",
+      `    const placeAliasCanonical = new Map<string, string>(limits.placeAliases);\n    const injected = () => { ${snippet} };`
+    );
+    assert.notEqual(changed, source, label);
+    const violations = protectedWorldTypeaheadActivationViolations(changed);
+    assert.ok(violations.some((violation) => expected.test(violation)), `${label}: ${violations.join("; ")}`);
+  }
+});
+
+// Security re-check R3: indirect forms the scanner can catch. Each one could otherwise reach a
+// page action, an event constructor or an event factory without naming it where the rules look.
+// The scanner stays best-effort (see protectedWorldTypeaheadActivationViolations); the seal
+// digest is the backstop.
+test("indirect page actions, descriptors, computed global keys and event factories are rejected", async () => {
+  const source = await readFile(repositoryPath(WORLD_PATH), "utf8");
+  for (const [label, snippet, expected] of [
+    // A prototype held in a variable, passed along, or indexed by a computed key.
+    ["a prototype held in a variable", "const proto = HTMLElement.prototype; nativeApply(proto[name], el, []);", /a prototype may only be read one named member at a time/u],
+    ["a prototype passed along", "nativeApply(nativeGetOwnPropertyDescriptor, null, [HTMLElement.prototype, name]);", /a prototype may only be read one named member at a time/u],
+    ["a prototype indexed by a computed key", "const f = HTMLElement.prototype[name];", /a prototype may only be read one named member at a time/u],
+    ["a parenthesized prototype", "const f = (HTMLElement.prototype).click;", /a prototype may only be read one named member at a time/u],
+    // A page action read, not called, or destructured.
+    ["a page action read without a call", "const f = typeaheadOption.click; nativeApply(f, typeaheadOption, []);", /prohibited page action click/u],
+    ["a page action by a literal key", "const f = typeaheadOption[\"click\"];", /prohibited page action click/u],
+    ["a destructured page action", "const { click } = typeaheadOption;", /prohibited page action click/u],
+    ["a renamed destructured submit", "const { requestSubmit: go } = form;", /prohibited page action requestSubmit/u],
+    // Object.getOwnPropertyDescriptor and its relatives.
+    ["a page action's descriptor", "const d = nativeGetOwnPropertyDescriptor(HTMLElement.prototype, \"click\");", /a property descriptor may only be read by a literal name that is no page action/u],
+    ["a descriptor by a computed name", "const d = nativeGetOwnPropertyDescriptor(HTMLElement.prototype, \"cli\" + \"ck\");", /a property descriptor may only be read by a literal name that is no page action/u],
+    ["Object.getOwnPropertyDescriptor itself", "const d = Object.getOwnPropertyDescriptor(HTMLElement.prototype, name);", /a property descriptor may only be read by a literal name that is no page action/u],
+    ["a second descriptor capture", "const g = Object.getOwnPropertyDescriptor;", /getOwnPropertyDescriptor may only be captured once/u],
+    ["the descriptor reader passed along", "const g = nativeGetOwnPropertyDescriptor;", /nativeGetOwnPropertyDescriptor may only be called directly/u],
+    ["every descriptor at once", "const all = Object.getOwnPropertyDescriptors(el);", /prohibited reflection getOwnPropertyDescriptors/u],
+    ["a prototype by getPrototypeOf", "const p = Object.getPrototypeOf(typeaheadOption);", /prohibited reflection getPrototypeOf/u],
+    ["a prototype by __proto__", "const p = typeaheadOption.__proto__;", /prohibited reflection __proto__/u],
+    ["a getter lookup", "const g = typeaheadOption.__lookupGetter__(name);", /prohibited reflection __lookupGetter__/u],
+    ["Reflect.get", "const E = Reflect.get(globalThis, name);", /Reflect may only be captured as nativeApply/u],
+    ["Reflect.getOwnPropertyDescriptor", "const d = Reflect.getOwnPropertyDescriptor(el, name);", /Reflect may only be captured as nativeApply/u],
+    // Computed keys on a global.
+    ["a computed globalThis key", "const E = globalThis[\"Keyboard\" + \"Event\"]; new E(\"keydown\");", /a global may not be read by a computed key/u],
+    ["a computed window key", "const E = protectedWindow[name];", /a global may not be read by a computed key/u],
+    ["a computed defaultView key", "const E = document.defaultView[name];", /a global may not be read by a computed key/u],
+    ["a literal globalThis key", "const E = globalThis[\"KeyboardEvent\"];", /prohibited UI event KeyboardEvent/u],
+    ["a UI event read from a global", "const E = protectedWindow.KeyboardEvent;", /prohibited UI event KeyboardEvent/u],
+    ["a UI event destructured from a global", "const { PointerEvent: P } = globalThis;", /prohibited UI event PointerEvent/u],
+    // document.createEvent and the init*Event family.
+    ["document.createEvent", "const e = document.createEvent(\"MouseEvents\");", /prohibited event factory createEvent/u],
+    ["initMouseEvent", "e.initMouseEvent(\"click\", true, true);", /prohibited event factory initMouseEvent/u],
+    ["initEvent", "e.initEvent(\"submit\", true, true);", /prohibited event factory initEvent/u],
+    ["a destructured createEvent", "const { createEvent } = document;", /prohibited event factory createEvent/u],
+    // Code built from text.
+    ["Function", "const run = Function(\"return 1\");", /prohibited dynamic code Function/u],
+    ["eval", "eval(\"1\");", /prohibited dynamic code eval/u],
+    // The independent review of these fixes (finding 6): aliases of the captured event
+    // intrinsics, other constructors, and the remaining reflective, timer, global and navigation
+    // forms.
+    ["a subclassed mouse event", "class T extends NativeMouseEvent {}", /NativeMouseEvent may only be constructed by name/u],
+    ["an aliased plain event", "const E = NativeEvent;", /NativeEvent may only be constructed by name/u],
+    ["a submit event outside the writer", "new NativeEvent(\"submit\", {});", /NativeEvent may only build the writer's input and change events/u],
+    ["an aliased preventDefault", "const p = nativePreventDefault;", /nativePreventDefault may only be applied through nativeApply/u],
+    ["another constructor", "const p = new Proxy({}, {});", /a constructor outside the reviewed list: Proxy/u],
+    ["a computed prototype key", "const p = HTMLElement[\"proto\" + \"type\"];", /a constructor may not be read by a computed key/u],
+    ["a destructured prototype", "const { prototype: p } = HTMLElement;", /a prototype may only be read one named member at a time/u],
+    ["Function from a global", "const run = globalThis.Function(\"return 1\");", /prohibited dynamic code Function/u],
+    ["eval from the window", "protectedWindow.eval(\"1\");", /prohibited dynamic code eval/u],
+    ["a function's constructor", "const run = (() => 0).constructor(\"return 1\");", /prohibited reflection constructor/u],
+    ["a timer given text", "setTimeout(\"1\", 0);", /a timer runs only a function written in place/u],
+    ["an aliased global", "const g = globalThis; const E = g[name];", /globalThis may only be read member by member/u],
+    ["an aliased window", "const w = protectedWindow;", /protectedWindow may not be aliased or passed along/u],
+    ["navigation by assignment", "protectedWindow.location.href = url;", /prohibited navigation or markup write href/u],
+    ["the href setter's descriptor", "const d = nativeGetOwnPropertyDescriptor(Location.prototype, \"href\");", /a property descriptor may only be read by a literal name that is no page action/u],
+    ["markup injection", "element.innerHTML = markup;", /prohibited navigation or markup write innerHTML/u],
+    ["a form reset", "form.reset();", /prohibited page action reset/u],
+    ["history navigation", "history.back();", /prohibited page action back/u],
+    ["a popover", "element.showPopover();", /prohibited page action showPopover/u],
+    // The second review round (N2): DOM building, window and location aliases, imports, built keys.
+    ["a script element", "const tag = document.createElement(\"script\");", /prohibited page action createElement/u],
+    ["an inline handler", "element.setAttribute(\"onerror\", code);", /prohibited page action setAttribute/u],
+    ["an appended node", "document.body.append(node);", /prohibited page action append/u],
+    ["an inserted element", "element.insertAdjacentElement(\"afterend\", node);", /prohibited page action insertAdjacentElement/u],
+    ["a parsed fragment", "const f = range.createContextualFragment(markup);", /prohibited page action createContextualFragment/u],
+    ["a text write", "tag.textContent = code;", /prohibited DOM write textContent/u],
+    ["a handler property", "element.onclick = handler;", /prohibited DOM write onclick/u],
+    ["a message out", "protectedWindow.postMessage(data, \"*\");", /prohibited page action postMessage/u],
+    ["the window's parent", "const p = parent; const E = p[name];", /parent may only be read member by member/u],
+    ["the window through self", "const w = protectedWindow.self;", /the window may not be reached through self/u],
+    ["the window through defaultView", "const w = document.defaultView;", /the window may not be reached through defaultView/u],
+    ["the window through valueOf", "const w = nativeApply(Object.prototype.valueOf, protectedWindow, []);", /protectedWindow may not be aliased or passed along/u],
+    ["a location alias", "const l = protectedWindow.location; l.replace(url);", /location may only be read for its protocol and hostname/u],
+    ["a location descriptor", "const d = nativeGetOwnPropertyDescriptor(protectedWindow.location, \"replace\");", /location may only be read for its protocol and hostname/u],
+    ["the local location's other members", "const location = protectedWindow.location; location.replace(url);", /location may only be read for its protocol and hostname/u],
+    ["a dynamic import", "import(\"data:text/javascript,1\");", /prohibited dynamic import/u],
+    ["a key built by concatenation", "const run = (() => 0)[\"con\" + \"structor\"];", /a member may not be read by a key built at run time/u],
+    ["a key built by a template", "const run = (() => 0)[`con${tail}`];", /a member may not be read by a key built at run time/u],
+    ["a key built by a call", "const run = (() => 0)[[\"con\", \"structor\"].join(\"\")];", /a member may not be read by a key built at run time/u]
+  ] as const) {
+    const changed = source.replace(
+      "    const placeAliasCanonical = new Map<string, string>(limits.placeAliases);",
+      `    const placeAliasCanonical = new Map<string, string>(limits.placeAliases);\n    const injected = () => { ${snippet} };`
+    );
+    assert.notEqual(changed, source, label);
+    const violations = protectedWorldTypeaheadActivationViolations(changed);
+    assert.ok(violations.some((violation) => expected.test(violation)), `${label}: ${violations.join("; ")}`);
+  }
+});
+
+// The second review round (N1): the activation's own event, carried under another name to
+// another element (with one other dispatch removed, so the count still matches), would send an
+// uncancelled click to Submit. Every dispatch site is pinned to its exact target and event.
+test("the activation event cannot be carried to another element", async () => {
+  const source = await readFile(repositoryPath(WORLD_PATH), "utf8");
+  const anchor = '                if (activationType === "click") nativeApply(nativePreventDefault, activationEvent, []);';
+  const removed = "          nativeApply(nativeDispatchEvent, target.control, [changeEvent]);";
+  assert.ok(source.includes(anchor) && source.includes(removed), "fixture anchors exist");
+  const changed = source
+    .replace(
+      anchor,
+      `                const carried = activationEvent; if (activationType === "click") nativeApply(nativeDispatchEvent, typeaheadInput.form!.lastElementChild!, [carried]);\n${anchor}`
+    )
+    .replace(removed, "");
+  const violations = protectedWorldTypeaheadActivationViolations(changed);
+  for (const expected of [
+    /the writer's dispatch sites must stay exactly/u,
+    /activationEvent may only be cancelled and dispatched/u,
+    /dispatched event carried must be a const built by a captured event constructor/u
+  ]) {
+    assert.ok(violations.some((violation) => expected.test(violation)), `${expected}: ${violations.join("; ")}`);
+  }
+});
+
+// The independent review of these fixes (finding 6): one line inside the writer that aliased
+// the captured mouse event and dispatch would have sent an uncancelled click to Submit.
+test("aliasing the captured event intrinsics inside the writer is rejected", async () => {
+  const source = await readFile(repositoryPath(WORLD_PATH), "utf8");
+  const anchor = "              const typeaheadOption = match.option;";
+  assert.ok(source.includes(anchor), "fixture anchor exists");
+  const changed = source.replace(
+    anchor,
+    `${anchor}\n              const M = NativeMouseEvent; const D = nativeDispatchEvent;\n              nativeApply(D, typeaheadInput.form!.lastElementChild, [new M("click", { bubbles: true })]);`
+  );
+  const violations = protectedWorldTypeaheadActivationViolations(changed);
+  for (const expected of [
+    /NativeMouseEvent may only be constructed by name/u,
+    /nativeDispatchEvent may only be applied through nativeApply/u,
+    /a constructor outside the reviewed list: M/u
+  ]) {
+    assert.ok(violations.some((violation) => expected.test(violation)), `${expected}: ${violations.join("; ")}`);
+  }
 });
 
 test("representative asynchronous and generic browser writer authority is rejected", () => {

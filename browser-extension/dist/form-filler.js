@@ -36,6 +36,8 @@
   var CAPABILITY = "__applyPilotProtectedBrowserCapabilityV2";
   var QUIET_MS = 400;
   var QUIET_DEADLINE_MS = 8e3;
+  var TYPEAHEAD_MAX_MS = 8e3;
+  var TYPEAHEAD_POLL_MS = 200;
   var HIGHLIGHT = "3px solid #d97706";
   (() => {
     const scope = globalThis;
@@ -113,7 +115,17 @@
           }
           const results = [];
           for (const request of command.writes) {
-            const result = world.writeCandidateField({ candidateId, request });
+            let result = world.writeCandidateField({ candidateId, request });
+            const typeaheadDeadline = Date.now() + TYPEAHEAD_MAX_MS;
+            while (result?.status === "PENDING") {
+              if (Date.now() >= typeaheadDeadline) {
+                result = world.writeCandidateField({ candidateId, request });
+                if (result?.status === "PENDING") result = { status: "FAILED", reason: "WRITE_FAILED" };
+                break;
+              }
+              await world.waitForChange({ ...world.snapshot(), timeoutMs: TYPEAHEAD_POLL_MS });
+              result = world.writeCandidateField({ candidateId, request });
+            }
             results.push(result);
             if (result?.status === "FAILED") break;
           }

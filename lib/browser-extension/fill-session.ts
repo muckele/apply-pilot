@@ -40,9 +40,18 @@ export const FILL_GATE_CODES = [
 export type FillGateCode = (typeof FILL_GATE_CODES)[number];
 
 export type FieldResult = "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" | "NOT_ATTEMPTED";
+// Why the page left a field for the user, when the reason is worth saying: the location
+// typeahead found no single suggestion matching the saved location.
+export type FieldNote = "NO_MATCHING_OPTION";
 
 export type FillOutcome =
-  | Readonly<{ phase: "FILLED"; packet: PublicPacket; fieldResults: Readonly<Record<string, FieldResult>>; stoppedCode: string | null }>
+  | Readonly<{
+    phase: "FILLED";
+    packet: PublicPacket;
+    fieldResults: Readonly<Record<string, FieldResult>>;
+    fieldNotes?: Readonly<Record<string, FieldNote>>;
+    stoppedCode: string | null;
+  }>
   | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket | null }>
   | Readonly<{ phase: "WRONG_PAGE" }>
   | Readonly<{ phase: "FAILED"; code: string; packet: PublicPacket | null }>;
@@ -59,6 +68,17 @@ function isGate(code: string): code is FillGateCode {
 
 function fieldResults(body: FinalizeBody): Record<string, FieldResult> {
   return Object.fromEntries(body.steps.map((step) => [step.stepKey.split(":")[2], step.result]));
+}
+
+// The page's answers line up with the writes it was sent, in order.
+function fieldNotes(writes: readonly WorldWriteRequest[], results: readonly unknown[]): Record<string, FieldNote> {
+  const notes: Record<string, FieldNote> = {};
+  results.forEach((result, index) => {
+    const value = result as { status?: unknown; reason?: unknown } | null;
+    const write = writes[index];
+    if (write && value?.status === "MANUAL" && value.reason === "NO_MATCHING_OPTION") notes[write.normalizedFieldKey] = "NO_MATCHING_OPTION";
+  });
+  return notes;
 }
 
 // Questions the user still has to answer: every packet row Fill did not fill or find filled.
@@ -135,6 +155,7 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     }
 
     let finalize: FinalizeBody;
+    let notes: Record<string, FieldNote> = {};
     try {
       const plan = planFillWrites(acquired, bindings);
       const resolved:
@@ -162,6 +183,7 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
         const reply = written as { verified?: unknown; results?: unknown } | null;
         if (reply?.verified === true && Array.isArray(reply.results)) {
           finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
+          notes = fieldNotes(resolved.writes, reply.results);
         } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
           return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
         } else {
@@ -180,7 +202,7 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     await api.finalizeFill(run.id, finalize);
     const results = fieldResults(finalize);
     await tab.highlight(questionsLeftForYou(packet, results));
-    return { phase: "FILLED", packet, fieldResults: results, stoppedCode: finalize.errorCode };
+    return { phase: "FILLED", packet, fieldResults: results, fieldNotes: notes, stoppedCode: finalize.errorCode };
   } catch (error) {
     return { phase: "FAILED", code: codeOf(error), packet };
   } finally {

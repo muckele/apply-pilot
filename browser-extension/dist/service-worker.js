@@ -453,7 +453,9 @@
     if (isRecord2(value)) {
       if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
       if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
-      if (value.status === "MANUAL" && value.reason === "UNWRITABLE") return { result: "MANUAL", errorCode: null };
+      if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
+        return { result: "MANUAL", errorCode: null };
+      }
       if (value.status === "FAILED") {
         if (value.reason === "CANDIDATE_INVALID" || value.reason === "TARGET_INVALID") {
           return { result: "FAILED", errorCode: "FILL_TARGET_TRUST_LOST" };
@@ -595,6 +597,15 @@
   function fieldResults(body2) {
     return Object.fromEntries(body2.steps.map((step) => [step.stepKey.split(":")[2], step.result]));
   }
+  function fieldNotes(writes, results) {
+    const notes = {};
+    results.forEach((result, index) => {
+      const value = result;
+      const write = writes[index];
+      if (write && value?.status === "MANUAL" && value.reason === "NO_MATCHING_OPTION") notes[write.normalizedFieldKey] = "NO_MATCHING_OPTION";
+    });
+    return notes;
+  }
   function questionsLeftForYou(packet, results) {
     return packet.answers.filter((answer) => results[answer.normalizedFieldKey] !== "FILLED" && results[answer.normalizedFieldKey] !== "PRESERVED_EXISTING").map((answer) => answer.question).filter((question) => typeof question === "string" && question.length > 0);
   }
@@ -646,6 +657,7 @@
         throw error;
       }
       let finalize;
+      let notes = {};
       try {
         const plan = planFillWrites(acquired, bindings);
         const resolved = await resolveDocumentWrites(
@@ -670,6 +682,7 @@
           const reply = written;
           if (reply?.verified === true && Array.isArray(reply.results)) {
             finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
+            notes = fieldNotes(resolved.writes, reply.results);
           } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
             return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
           } else {
@@ -687,7 +700,7 @@
       await api2.finalizeFill(run.id, finalize);
       const results = fieldResults(finalize);
       await tab.highlight(questionsLeftForYou(packet, results));
-      return { phase: "FILLED", packet, fieldResults: results, stoppedCode: finalize.errorCode };
+      return { phase: "FILLED", packet, fieldResults: results, fieldNotes: notes, stoppedCode: finalize.errorCode };
     } catch (error) {
       return { phase: "FAILED", code: codeOf(error), packet };
     } finally {
@@ -751,6 +764,7 @@
 
   // lib/browser-extension/panel-model.ts
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
+  var LOCATION_NOT_MATCHED_NOTE = "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
     "SPONSORSHIP",
@@ -802,7 +816,7 @@
     if (kind === "DOCUMENT_REFERENCE") return classification === "DOCUMENT" && answer.fieldType === "FILE_UPLOAD";
     return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) || WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" && (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA");
   }
-  function rowsFor(packet, results) {
+  function rowsFor(packet, results, notes) {
     return packet.answers.map((answer) => {
       let state;
       if (results) {
@@ -820,7 +834,8 @@
         source: sourceOf(answer),
         aiWritten: isAiWritten(answer),
         required: answer.required,
-        state
+        state,
+        note: state === "LEFT_FOR_YOU" && notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : null
       });
     });
   }
@@ -855,7 +870,8 @@
     const outcome = state.outcome;
     const packet = outcome && "packet" in outcome ? outcome.packet : null;
     const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-    const rows = packet ? rowsFor(packet, results) : [];
+    const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+    const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
     const armed = state.run !== null;
     let tone = "wait";

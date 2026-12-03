@@ -1515,3 +1515,104 @@ test("close detaches without waiting for an active protected operation", async (
   assert.equal(settledBeforeOperationReply, true);
   assert.equal(detachedBeforeOperationReply, true);
 });
+
+// The location typeahead: the world answers PENDING while it waits for the form's suggestions.
+// The session waits on the page (snapshot, then waitForChange with a short tick) and asks again;
+// PENDING itself never leaves the session.
+async function typeaheadSession(writeReplies: unknown[]) {
+  const cdp = new FakeCdpSession();
+  const replies = [...writeReplies];
+  const session = await readyFakeSession(cdp, (declaration) => {
+    if (declaration.includes("this.extract")) {
+      return byValue({ kind: "OK", candidateId: 41, report: MINIMAL_REPORT });
+    }
+    if (declaration.includes("this.sealCandidateWriterTargets")) return byValue("SEALED", "string");
+    if (declaration.includes("this.writeCandidateField")) return byValue(replies.length > 1 ? replies.shift() : replies[0]);
+    if (declaration.includes("this.snapshot")) return byValue({ semanticRevision: 3, applicantStateEpoch: 1 });
+    // A real wait yields to the host; so does this one.
+    if (declaration.includes("this.waitForChange")) {
+      return new Promise((resolve) => setImmediate(() => resolve(byValue({ semanticRevision: 4, applicantStateEpoch: 1 }))));
+    }
+    return byValue("DISPOSED", "string");
+  });
+  const extraction = await session.extractApplicationForm();
+  await extraction.sealWriterTargets([{
+    normalizedFieldKey: "1".repeat(64),
+    fieldFingerprint: "2".repeat(64),
+    fieldType: "TEXT",
+    sourceOrdinal: { form: 0, section: 0, field: 0 },
+    choices: []
+  }]);
+  const write = () => session.writeCandidateField(extraction.candidate, {
+    normalizedFieldKey: "1".repeat(64),
+    fieldFingerprint: "2".repeat(64),
+    fieldType: "TEXT",
+    proposal: { kind: "SCALAR", value: "Fontana, CA" }
+  });
+  return { cdp, session, write };
+}
+
+test("a location typeahead's PENDING answers are asked again only after waiting on the page", async () => {
+  const { cdp, session, write } = await typeaheadSession([{ status: "PENDING" }, { status: "PENDING" }, { status: "FILLED" }]);
+  try {
+    assert.deepEqual(await write(), { status: "FILLED" });
+    const calls = cdp.commands
+      .filter((command) => command.method === "Runtime.callFunctionOn")
+      .map((command) => String(command.params?.functionDeclaration))
+      .filter((declaration) => /writeCandidateField|snapshot|waitForChange/.test(declaration))
+      .map((declaration) => declaration.match(/this\.(\w+)/)?.[1]);
+    assert.deepEqual(calls, [
+      "writeCandidateField", "snapshot", "waitForChange",
+      "writeCandidateField", "snapshot", "waitForChange",
+      "writeCandidateField"
+    ]);
+    const waits = cdp.commands.filter((command) => String(command.params?.functionDeclaration).includes("this.waitForChange"));
+    for (const wait of waits) {
+      assert.deepEqual((wait.params?.arguments as Array<{ value: unknown }>)[0].value, {
+        semanticRevision: 3,
+        applicantStateEpoch: 1,
+        timeoutMs: 200
+      });
+    }
+  } finally {
+    await session.close();
+  }
+});
+
+test("no matching suggestion comes back as MANUAL with its own reason", async () => {
+  const { session, write } = await typeaheadSession([{ status: "PENDING" }, { status: "MANUAL", reason: "NO_MATCHING_OPTION" }]);
+  try {
+    assert.deepEqual(await write(), { status: "MANUAL", reason: "NO_MATCHING_OPTION" });
+  } finally {
+    await session.close();
+  }
+});
+
+test("a malformed MANUAL or a PENDING with extra keys is refused", async () => {
+  for (const reply of [{ status: "MANUAL", reason: "SOMETHING_ELSE" }, { status: "PENDING", leak: "x" }]) {
+    const { session, write } = await typeaheadSession([reply]);
+    try {
+      await assert.rejects(write(), sessionCode("PROTECTED_SESSION_INVALID_RESPONSE"), JSON.stringify(reply));
+    } finally {
+      await session.close();
+    }
+  }
+});
+
+test("a world that stays PENDING past the typeahead's limit fails closed", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"] });
+  const { cdp, session, write } = await typeaheadSession([{ status: "PENDING" }]);
+  try {
+    const pending = observed(write());
+    for (let tick = 0; tick < 50 && pending.status === "pending"; tick += 1) {
+      t.mock.timers.tick(250);
+      await flushHost();
+    }
+    assert.equal(pending.status, "rejected");
+    assert.equal(sessionCode("PROTECTED_SESSION_INVALID_RESPONSE")(pending.error), true);
+    const writes = cdp.commands.filter((command) => String(command.params?.functionDeclaration).includes("this.writeCandidateField"));
+    assert.ok(writes.length > 1 && writes.length < 60, `${writes.length} writes`);
+  } finally {
+    await session.close();
+  }
+});

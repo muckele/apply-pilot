@@ -142,3 +142,12 @@ test("one Fill per Apply press: the in-flight guard is taken before any await", 
   assert.ok(body.indexOf("await") > guard, "the guard comes before the first await");
   assert.match(body.slice(0, guard), /fillsInFlight\.has\(tabId\)\) return;/);
 });
+
+test("the content script waits on a location typeahead exactly as long as the world allows", async () => {
+  const { PROTECTED_TYPEAHEAD_MAX_MS } = await import("@/lib/application-browser/protected-browser-world");
+  const source = await readFile("browser-extension/src/form-filler.ts", "utf8");
+  assert.match(source, new RegExp(`const TYPEAHEAD_MAX_MS = ${PROTECTED_TYPEAHEAD_MAX_MS.toLocaleString("en-US").replace(",", "_")};`));
+  // A PENDING answer is asked again only after waiting on the page; past the limit it is a failure.
+  assert.match(source, /await world\.waitForChange\(\{ \.\.\.world\.snapshot\(\), timeoutMs: TYPEAHEAD_POLL_MS \}\);/);
+  assert.match(source, /result = \{ status: "FAILED", reason: "WRITE_FAILED" \};/);
+});

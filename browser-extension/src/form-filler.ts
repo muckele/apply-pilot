@@ -27,6 +27,11 @@ const INSTALLED = "__applyPilotFormFillerV1";
 const CAPABILITY = "__applyPilotProtectedBrowserCapabilityV2";
 const QUIET_MS = 400;
 const QUIET_DEADLINE_MS = 8000;
+// The location typeahead: the world answers PENDING while it waits for the form's suggestions
+// (at most 5 s) and then for the input to show the chosen one (at most 2 s). Equal to the world's
+// PROTECTED_TYPEAHEAD_MAX_MS (tests/browser-extension-policy.test.ts keeps them in step).
+const TYPEAHEAD_MAX_MS = 8_000;
+const TYPEAHEAD_POLL_MS = 200;
 const HIGHLIGHT = "3px solid #d97706";
 
 (() => {
@@ -122,7 +127,21 @@ const HIGHLIGHT = "3px solid #d97706";
         }
         const results: unknown[] = [];
         for (const request of command.writes) {
-          const result = world.writeCandidateField({ candidateId, request });
+          let result = world.writeCandidateField({ candidateId, request });
+          // Wait on the page's own changes (or a short tick) and ask again. The world bounds its
+          // own waits; past this limit something is wrong, and the field is reported as failed.
+          const typeaheadDeadline = Date.now() + TYPEAHEAD_MAX_MS;
+          while ((result as { status?: unknown } | null)?.status === "PENDING") {
+            if (Date.now() >= typeaheadDeadline) {
+              // One last answer: the world's own deadlines have passed, so it settles (and undoes
+              // a typed city that found no match). Still waiting would be a fault.
+              result = world.writeCandidateField({ candidateId, request });
+              if ((result as { status?: unknown } | null)?.status === "PENDING") result = { status: "FAILED", reason: "WRITE_FAILED" };
+              break;
+            }
+            await world.waitForChange({ ...world.snapshot(), timeoutMs: TYPEAHEAD_POLL_MS });
+            result = world.writeCandidateField({ candidateId, request });
+          }
           results.push(result);
           if ((result as { status?: unknown } | null)?.status === "FAILED") break;
         }

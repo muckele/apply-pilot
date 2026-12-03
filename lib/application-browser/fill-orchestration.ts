@@ -277,7 +277,7 @@ function mapWriterResult(value: ProtectedCandidateFieldWriteResult): Readonly<{
   if (value.status === "PRESERVED_EXISTING") {
     return { result: "PRESERVED_EXISTING", errorCode: null };
   }
-  if (value.status === "MANUAL" && value.reason === "UNWRITABLE") {
+  if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
     return { result: "MANUAL", errorCode: null };
   }
   if (value.status === "FAILED") {

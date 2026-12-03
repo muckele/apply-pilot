@@ -3,11 +3,15 @@ import {
   WRITTEN_ANSWER_FILL_CLASSIFICATIONS
 } from "@/lib/application-runs/saved-answer-fill";
 import type { ArmedRun, PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
-import type { FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
+import type { FieldNote, FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
 
 // Pure: what the side panel shows for one tab. Bundled into the side panel.
 
 export const AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
+// The location typeahead found no single suggestion matching the saved location, so it left the
+// field empty for the user.
+export const LOCATION_NOT_MATCHED_NOTE =
+  "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
 
 export type ExtensionTabPhase = "ARMED" | "FILLING" | "FILLED" | "WAITING" | "WRONG_PAGE" | "FAILED" | "COMPLETED";
 
@@ -34,6 +38,8 @@ export type PanelRow = Readonly<{
   aiWritten: boolean;
   required: boolean;
   state: PanelRowState;
+  // A plain reason the field is left for the user, when there is one worth saying.
+  note: string | null;
 }>;
 
 export type PanelModel = Readonly<{
@@ -106,7 +112,11 @@ function readyToFill(answer: PublicPacketAnswer): boolean {
       (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA"));
 }
 
-function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldResult>> | null): PanelRow[] {
+function rowsFor(
+  packet: PublicPacket,
+  results: Readonly<Record<string, FieldResult>> | null,
+  notes: Readonly<Record<string, FieldNote>>
+): PanelRow[] {
   return packet.answers.map((answer) => {
     let state: PanelRowState;
     if (results) {
@@ -124,7 +134,8 @@ function rowsFor(packet: PublicPacket, results: Readonly<Record<string, FieldRes
       source: sourceOf(answer),
       aiWritten: isAiWritten(answer),
       required: answer.required,
-      state
+      state,
+      note: state === "LEFT_FOR_YOU" && notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : null
     });
   });
 }
@@ -164,7 +175,8 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
   const outcome = state.outcome;
   const packet = outcome && "packet" in outcome ? outcome.packet : null;
   const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-  const rows = packet ? rowsFor(packet, results) : [];
+  const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+  const rows = packet ? rowsFor(packet, results, notes) : [];
   const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
   const armed = state.run !== null;
 

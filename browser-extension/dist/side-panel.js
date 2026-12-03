@@ -21,6 +21,7 @@
 
   // lib/browser-extension/panel-model.ts
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
+  var LOCATION_NOT_MATCHED_NOTE = "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
     "SPONSORSHIP",
@@ -72,7 +73,7 @@
     if (kind === "DOCUMENT_REFERENCE") return classification === "DOCUMENT" && answer.fieldType === "FILE_UPLOAD";
     return SAVED_ANSWER_FILL_CLASSIFICATIONS.has(classification) || WRITTEN_ANSWER_FILL_CLASSIFICATIONS.has(classification) && kind === "SCALAR" && (answer.fieldType === "TEXT" || answer.fieldType === "TEXTAREA");
   }
-  function rowsFor(packet, results) {
+  function rowsFor(packet, results, notes) {
     return packet.answers.map((answer) => {
       let state;
       if (results) {
@@ -90,7 +91,8 @@
         source: sourceOf(answer),
         aiWritten: isAiWritten(answer),
         required: answer.required,
-        state
+        state,
+        note: state === "LEFT_FOR_YOU" && notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : null
       });
     });
   }
@@ -125,7 +127,8 @@
     const outcome = state.outcome;
     const packet = outcome && "packet" in outcome ? outcome.packet : null;
     const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-    const rows = packet ? rowsFor(packet, results) : [];
+    const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+    const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
     const armed = state.run !== null;
     let tone = "wait";
@@ -202,6 +205,7 @@
     const item = element("li", `row${row.state === "LEFT_FOR_YOU" ? " left" : ""}${row.aiWritten ? " ai" : ""}`);
     item.append(element("p", "question", `${row.question}${row.required ? " *" : ""}`));
     if (row.value) item.append(element("p", "value", row.value));
+    if (row.note) item.append(element("p", "note", row.note));
     const meta = element("div", "meta");
     meta.append(element("span", `chip state-${row.state}`, STATE_LABELS[row.state]));
     meta.append(element("span", row.aiWritten ? "chip ai" : "chip", row.source));

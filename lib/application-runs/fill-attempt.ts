@@ -534,7 +534,16 @@ function eligibleCandidates(
       proposal
     };
   });
-  return { fields: projectVerifiedFillCandidates(candidates), unreviewed };
+  // The location typeahead goes after everything else, attachments too: it waits up to five
+  // seconds for the form's suggestions, and if the widget won't show the pick, its FAILED stops
+  // the Fill without costing the user any other answer.
+  const projected = projectVerifiedFillCandidates(candidates);
+  const isTypeahead = (candidate: FillEligibleField): boolean =>
+    verified.fieldsByKey.get(candidate.normalizedFieldKey)?.constraints.typeahead === true;
+  return {
+    fields: [...projected.filter((candidate) => !isTypeahead(candidate)), ...projected.filter(isTypeahead)],
+    unreviewed
+  };
 }
 
 function countUnreviewed(eligible: EligibleFill, kind: UnreviewedFillKind): number {
