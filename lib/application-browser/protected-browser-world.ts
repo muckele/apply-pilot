@@ -57,6 +57,42 @@ export const PROTECTED_ATTACHMENT_MEDIA_TYPE =
 export const PROTECTED_ATTACHMENT_FILE_NAME_PATTERN = FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE;
 export const PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH = FILL_DOCUMENT_FILE_NAME_MAX_LENGTH;
 
+// The location typeahead (owner's grant, 2026-12-03). Fill types the saved city into an ARIA
+// combobox text input, waits for that input's own suggestion list, and activates the one option
+// whose text matches the saved location. Waits are bounded and driven by the page's mutations.
+export const PROTECTED_TYPEAHEAD_OPTION_WAIT_MS = 5_000;
+export const PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS = 2_000;
+// The longest a caller ever needs to keep asking: both waits, plus slack for its own polling.
+export const PROTECTED_TYPEAHEAD_MAX_MS =
+  PROTECTED_TYPEAHEAD_OPTION_WAIT_MS + PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS + 1_000;
+// A suggestion list longer than this is never searched: no unique match is trusted in it.
+const PROTECTED_TYPEAHEAD_MAX_OPTIONS = 100;
+// Before typing, Fill records every element on the page (see typeaheadPageElements). A page with
+// more elements than this is no page Fill types a location into.
+const PROTECTED_TYPEAHEAD_MAX_PAGE_ELEMENTS = 50_000;
+// Comparison only: a place's other common names, lower-case ASCII as the world normalizes them.
+// "CA" and "California" are the same region, "USA" and "United States" the same country.
+export const PROTECTED_PLACE_ALIASES: ReadonlyArray<readonly [string, string]> = [
+  ["al", "alabama"], ["ak", "alaska"], ["az", "arizona"], ["ar", "arkansas"], ["ca", "california"],
+  ["co", "colorado"], ["ct", "connecticut"], ["de", "delaware"], ["fl", "florida"], ["ga", "georgia"],
+  ["hi", "hawaii"], ["id", "idaho"], ["il", "illinois"], ["in", "indiana"], ["ia", "iowa"],
+  ["ks", "kansas"], ["ky", "kentucky"], ["la", "louisiana"], ["me", "maine"], ["md", "maryland"],
+  ["ma", "massachusetts"], ["mi", "michigan"], ["mn", "minnesota"], ["ms", "mississippi"],
+  ["mo", "missouri"], ["mt", "montana"], ["ne", "nebraska"], ["nv", "nevada"], ["nh", "new hampshire"],
+  ["nj", "new jersey"], ["nm", "new mexico"], ["ny", "new york"], ["nc", "north carolina"],
+  ["nd", "north dakota"], ["oh", "ohio"], ["ok", "oklahoma"], ["or", "oregon"], ["pa", "pennsylvania"],
+  ["ri", "rhode island"], ["sc", "south carolina"], ["sd", "south dakota"], ["tn", "tennessee"],
+  ["tx", "texas"], ["ut", "utah"], ["vt", "vermont"], ["va", "virginia"], ["wa", "washington"],
+  ["wv", "west virginia"], ["wi", "wisconsin"], ["wy", "wyoming"], ["dc", "district of columbia"],
+  ["ab", "alberta"], ["bc", "british columbia"], ["mb", "manitoba"], ["nb", "new brunswick"],
+  ["nl", "newfoundland and labrador"], ["ns", "nova scotia"], ["nt", "northwest territories"],
+  ["nu", "nunavut"], ["on", "ontario"], ["pe", "prince edward island"], ["qc", "quebec"],
+  ["sk", "saskatchewan"], ["yt", "yukon"],
+  ["us", "united states"], ["u s", "united states"], ["usa", "united states"], ["u s a", "united states"],
+  ["united states of america", "united states"],
+  ["uk", "united kingdom"], ["u k", "united kingdom"], ["gb", "united kingdom"], ["great britain", "united kingdom"]
+];
+
 const PROTECTED_WORLD_LIMITS = {
   schemaVersion: FORM_INSPECTION_SCHEMA_VERSION,
   maxForms: MAX_FORMS,
@@ -72,6 +108,11 @@ const PROTECTED_WORLD_LIMITS = {
   attachmentMediaType: PROTECTED_ATTACHMENT_MEDIA_TYPE,
   attachmentFileNamePattern: PROTECTED_ATTACHMENT_FILE_NAME_PATTERN,
   attachmentFileNameMaxLength: PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH,
+  typeaheadOptionWaitMs: PROTECTED_TYPEAHEAD_OPTION_WAIT_MS,
+  typeaheadConfirmWaitMs: PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
+  typeaheadMaxOptions: PROTECTED_TYPEAHEAD_MAX_OPTIONS,
+  typeaheadMaxPageElements: PROTECTED_TYPEAHEAD_MAX_PAGE_ELEMENTS,
+  placeAliases: PROTECTED_PLACE_ALIASES,
   operationWorkLimit: PROTECTED_BROWSER_OPERATION_WORK_LIMIT
 } as const;
 
@@ -95,6 +136,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     const NativeHTMLOptionElement = HTMLOptionElement;
     const NativeHTMLFormElement = HTMLFormElement;
     const NativeEvent = Event;
+    // The location typeahead's one activation (pointerdown, mousedown, mouseup, click) on the
+    // one matching option. Nothing else is ever sent a pointer or mouse event.
+    const NativeMouseEvent = MouseEvent;
+    const NativePointerEvent = PointerEvent;
+    const nativeNow = Date.now;
     const NativeFile = File;
     const NativeDataTransfer = DataTransfer;
     const NativeUint8Array = Uint8Array;
@@ -113,6 +159,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeAddEventListener = EventTarget.prototype.addEventListener;
     const nativeRemoveEventListener = EventTarget.prototype.removeEventListener;
     const nativeComposedPath = Event.prototype.composedPath;
+    const nativePreventDefault = Event.prototype.preventDefault;
     const nativeDispatchEvent = EventTarget.prototype.dispatchEvent;
     const nativeMatches = Element.prototype.matches;
     const inputValueDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "value");
@@ -169,7 +216,11 @@ function installProtectedBrowserWorld(input: Readonly<{
       typeof optionValueDescriptor?.get !== "function" ||
       typeof optionDisabledDescriptor?.get !== "function" ||
       typeof nativeDispatchEvent !== "function" ||
-      typeof nativeMatches !== "function"
+      typeof nativeMatches !== "function" ||
+      typeof NativeMouseEvent !== "function" ||
+      typeof NativePointerEvent !== "function" ||
+      typeof nativeNow !== "function" ||
+      typeof nativePreventDefault !== "function"
     ) throw new NativeError("required protected writer intrinsics are unavailable");
     const nativeInputValueGet = inputValueDescriptor.get;
     const nativeInputValueSet = inputValueDescriptor.set;
@@ -318,6 +369,299 @@ function installProtectedBrowserWorld(input: Readonly<{
         ariaAutocomplete === "list" ||
         ariaAutocomplete === "both" ||
         ariaTokenFor(context, element, "aria-haspopup") === "listbox";
+    }][0];
+    // The location typeahead: a native text or search input that is an ARIA combobox with a list
+    // (role="combobox", or aria-autocomplete "list" or "both"), names its suggestion list
+    // (aria-controls or aria-owns) and can be typed into. Any other combobox stays an
+    // unsupported custom combobox. `inputType` is the caller's type read, so the writer can use
+    // its sealed native getter.
+    const isTypeaheadInput = [(
+      context: OperationContext,
+      element: Element,
+      inputType: (input: HTMLInputElement) => string
+    ): boolean => {
+      if (!(element instanceof NativeHTMLInputElement)) return false;
+      const kind = inputType(element).toLowerCase();
+      if (kind !== "text" && kind !== "search") return false;
+      const autocomplete = ariaTokenFor(context, element, "aria-autocomplete");
+      if (!hasRole(context, element, "combobox") && autocomplete !== "list" && autocomplete !== "both") return false;
+      if (element.hasAttribute("readonly")) return false;
+      return ariaTokenFor(context, element, "aria-controls") !== null ||
+        ariaTokenFor(context, element, "aria-owns") !== null;
+    }][0];
+    const placeAliasCanonical = new Map<string, string>(limits.placeAliases);
+    // A place as comparable parts: accents and case dropped, each comma-separated part reduced to
+    // ASCII letters and digits with single spaces, and another common name for the same place
+    // replaced by one name ("CA" is "california", "USA" is "united states"). Text longer than a
+    // place, or a part with nothing left to compare (a name in another script), has no parts, so
+    // it never matches.
+    const placeParts = [(context: OperationContext, text: string): string[] => {
+      if (text.length > 300) return [];
+      chargeString(context, text);
+      const parts: string[] = [];
+      for (const raw of text.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().split(",")) {
+        charge(context);
+        if (raw.trim().length === 0) continue;
+        const part = raw.replace(/[^a-z0-9]+/gu, " ").trim();
+        if (!part) return [];
+        parts.push(placeAliasCanonical.get(part) ?? part);
+      }
+      return parts;
+    }][0];
+    const samePlaceParts = [(left: readonly string[], right: readonly string[]): boolean =>
+      left.length === right.length && left.every((part, index) => part === right[index])][0];
+    // Laid out and shown, in this document's own tree (no shadow root), nothing hiding it.
+    const isRenderedElement = [(context: OperationContext, element: Element): boolean => {
+      if (!element.isConnected) return false;
+      let last: Element | null = null;
+      for (let current: Element | null = element; current; current = current.parentElement) {
+        charge(context);
+        if (
+          current.hasAttribute("hidden") ||
+          current.hasAttribute("inert") ||
+          ariaTokenFor(context, current, "aria-hidden") === "true"
+        ) return false;
+        const style = getComputedStyle(current);
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          style.visibility === "collapse" ||
+          Number.parseFloat(style.opacity) === 0
+        ) return false;
+        last = current;
+      }
+      return last === document.documentElement && element.getClientRects().length > 0;
+    }][0];
+    // The input's own suggestion list: the one role="listbox" element it controls or owns
+    // (aria-controls, aria-owns). Its id must be the only element with that id, no other element
+    // may name it, and it is never a multi-select list. None, or more than one, is no list.
+    const typeaheadListbox = [(context: OperationContext, input: HTMLInputElement): Element | null => {
+      const found = new Set<Element>();
+      for (const name of ["aria-controls", "aria-owns"]) {
+        const raw = input.getAttribute(name);
+        if (raw === null) continue;
+        if (raw.length > 1_024) return null;
+        chargeString(context, raw);
+        const ids = raw.trim().split(/\s+/u);
+        if (ids.length > 8) return null;
+        for (const id of ids) {
+          if (!id) continue;
+          charge(context);
+          chargeString(context, id);
+          const element = document.getElementById(id);
+          if (!element || !hasRole(context, element, "listbox")) continue;
+          const escaped = CSS.escape(id);
+          const sameId = document.querySelectorAll(`[id="${escaped}"]`);
+          if (sameId.length !== 1) return null;
+          // Besides the input, only a plain toggle button (the combobox's own "open" button) may
+          // name the list. Another field naming it means it is not this input's popup.
+          const naming = document.querySelectorAll(`[aria-controls~="${escaped}"], [aria-owns~="${escaped}"]`);
+          charge(context, naming.length);
+          for (const namer of naming) {
+            charge(context);
+            if (namer === input) continue;
+            if (!(namer instanceof HTMLButtonElement) || (namer.getAttribute("type") ?? "").toLowerCase() !== "button") return null;
+          }
+          found.add(element);
+        }
+      }
+      if (found.size !== 1) return null;
+      for (const listbox of found) {
+        if (listbox.contains(input) || ariaTokenFor(context, listbox, "aria-multiselectable") === "true") return null;
+        return listbox;
+      }
+      return null;
+    }][0];
+    // An option's own visible text, read node by node. Too long to be a place is no text.
+    const typeaheadOptionText = [(context: OperationContext, option: Element): string | null => {
+      const walker = document.createTreeWalker(option, NodeFilter.SHOW_TEXT);
+      let text = "";
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        let excluded = false;
+        for (let parent = node.parentElement; parent && parent !== option; parent = parent.parentElement) {
+          charge(context);
+          if (parent.matches("script,style,template")) {
+            excluded = true;
+            break;
+          }
+        }
+        if (excluded) continue;
+        text += node.nodeValue ?? "";
+        if (text.length > 300) return null;
+      }
+      return text;
+    }][0];
+    type TypeaheadOption = Readonly<{ option: Element; parts: readonly string[] }>;
+    // The list's shown, enabled options. A list longer than the limit is not searched at all.
+    const typeaheadOptions = [(context: OperationContext, listbox: Element): TypeaheadOption[] | null => {
+      if (!isRenderedElement(context, listbox)) return [];
+      const options: TypeaheadOption[] = [];
+      const walker = document.createTreeWalker(listbox, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        if (!(node instanceof NativeElement) || !hasRole(context, node, "option")) continue;
+        if (ariaTokenFor(context, node, "aria-disabled") === "true" || !isRenderedElement(context, node)) continue;
+        if (options.length >= limits.typeaheadMaxOptions) return null;
+        const text = typeaheadOptionText(context, node);
+        options.push({ option: node, parts: text === null ? [] : placeParts(context, text) });
+      }
+      return options;
+    }][0];
+    // Whether a list holds any option at all, in any state: shown or hidden, enabled or disabled,
+    // native or by role. Only a list that holds none is known to be a closed popup, not a
+    // question or a filter of its own.
+    const typeaheadListHoldsOption = [(context: OperationContext, listbox: Element): boolean => {
+      const walker = document.createTreeWalker(listbox, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        if (node instanceof NativeHTMLOptionElement) return true;
+        if (node instanceof NativeElement && hasRole(context, node, "option")) return true;
+      }
+      return false;
+    }][0];
+    // The elements the input names as its list (aria-controls, aria-owns): every element with each
+    // id, whatever its role. Before Fill types, none may hold any element at all. A list that
+    // already holds items (options shown, hidden or disabled, or plain items the page may mark as
+    // options later) is a question or a filter of its own, not a closed popup. Null means the
+    // field is the applicant's.
+    const typeaheadNamedLists = [(context: OperationContext, input: HTMLInputElement): ReadonlySet<Element> | null => {
+      const named = new Set<Element>();
+      for (const name of ["aria-controls", "aria-owns"]) {
+        const raw = input.getAttribute(name);
+        if (raw === null) continue;
+        if (raw.length > 1_024) return null;
+        chargeString(context, raw);
+        const ids = raw.trim().split(/\s+/u);
+        if (ids.length > 8) return null;
+        for (const id of ids) {
+          if (!id) continue;
+          charge(context);
+          chargeString(context, id);
+          const withId = document.querySelectorAll(`[id="${CSS.escape(id)}"]`);
+          charge(context, withId.length);
+          for (const element of withId) {
+            charge(context);
+            if (element.firstElementChild !== null) return null;
+            named.add(element);
+          }
+        }
+      }
+      return named;
+    }][0];
+    // Every element on the page before Fill types, in the document and its open shadow trees,
+    // whatever its role or attributes. None of them is ever activated, and no list made of them is
+    // picked from unless the input named it before typing: only an option the page made in answer
+    // to the typed city can be the one Fill picks. The record parses nothing and has its own bound,
+    // so it costs the operation's work budget one unit per tree; a larger page is left to the
+    // applicant (null). A closed shadow tree is not visible here.
+    const typeaheadPageElements = [(context: OperationContext): ReadonlySet<Element> | null => {
+      const elements = new Set<Element>();
+      const roots: Array<Document | ShadowRoot> = [document];
+      for (let index = 0; index < roots.length; index += 1) {
+        charge(context);
+        const all = roots[index].querySelectorAll("*");
+        if (elements.size + all.length > limits.typeaheadMaxPageElements) return null;
+        for (const element of all) {
+          elements.add(element);
+          const shadow = element.shadowRoot;
+          if (shadow !== null) roots.push(shadow);
+        }
+      }
+      return elements;
+    }][0];
+    // Whether anything in the list was on the page before Fill typed (the page moved it in).
+    const typeaheadListHoldsExisting = [(
+      context: OperationContext,
+      listbox: Element,
+      existing: ReadonlySet<Element>
+    ): boolean => {
+      const walker = document.createTreeWalker(listbox, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        if (node instanceof NativeElement && existing.has(node)) return true;
+      }
+      return false;
+    }][0];
+    // The one option to pick: the only one whose parts are the saved place's exactly, or else the
+    // only one that starts with the saved city and holds every other saved part, in order
+    // ("Fontana, CA" is in "Fontana, California, United States"). None, or more than one, means
+    // the user picks.
+    const matchTypeaheadOption = [(
+      context: OperationContext,
+      options: readonly TypeaheadOption[],
+      savedParts: readonly string[]
+    ): TypeaheadOption | null => {
+      if (savedParts.length === 0) return null;
+      const exact: TypeaheadOption[] = [];
+      const containing: TypeaheadOption[] = [];
+      for (const candidate of options) {
+        charge(context);
+        if (candidate.parts.length === 0 || candidate.parts[0] !== savedParts[0]) continue;
+        if (samePlaceParts(candidate.parts, savedParts)) {
+          exact.push(candidate);
+          continue;
+        }
+        let next = 1;
+        for (let index = 1; index < candidate.parts.length && next < savedParts.length; index += 1) {
+          charge(context);
+          if (candidate.parts[index] === savedParts[next]) next += 1;
+        }
+        if (next === savedParts.length) containing.push(candidate);
+      }
+      if (exact.length === 1) return exact[0];
+      // A saved city alone never picks a longer suggestion: that would add a region or country
+      // the applicant never saved.
+      if (exact.length === 0 && containing.length === 1 && savedParts.length >= 2) return containing[0];
+      return null;
+    }][0];
+    // Elements a bubbling click would activate on its own, or that are another control.
+    const typeaheadUnsafeRoles = new Set([
+      "button", "checkbox", "combobox", "link", "menuitem", "menuitemcheckbox", "menuitemradio",
+      "radio", "searchbox", "slider", "spinbutton", "switch", "tab", "textbox", "treeitem"
+    ]);
+    const hasActivationBehavior = [(context: OperationContext, element: Element): boolean =>
+      element instanceof HTMLAnchorElement ||
+      element instanceof HTMLAreaElement ||
+      element instanceof HTMLButtonElement ||
+      element instanceof HTMLInputElement ||
+      element instanceof HTMLLabelElement ||
+      element instanceof HTMLSelectElement ||
+      element instanceof HTMLTextAreaElement ||
+      element instanceof HTMLOptionElement ||
+      element instanceof HTMLIFrameElement ||
+      element instanceof HTMLObjectElement ||
+      element instanceof HTMLEmbedElement ||
+      element.localName === "a" ||
+      element.localName === "summary" ||
+      element.hasAttribute("popovertarget") ||
+      element.hasAttribute("commandfor") ||
+      element.shadowRoot !== null ||
+      (element instanceof HTMLElement && element.isContentEditable) ||
+      roleTokens(context, element).some((role) => typeaheadUnsafeRoles.has(role))][0];
+    // The click on the chosen option bubbles from it to the document. Nothing inside the option,
+    // and nothing on that way up, may be a link, a button, a label, a form control, a summary or
+    // anything else a click would activate; the option must sit inside the list.
+    const isSafeTypeaheadActivation = [(
+      context: OperationContext,
+      option: Element,
+      listbox: Element
+    ): boolean => {
+      if (!option.isConnected || !hasRole(context, option, "option")) return false;
+      const walker = document.createTreeWalker(option, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        if (!(node instanceof NativeElement) || hasActivationBehavior(context, node)) return false;
+      }
+      let insideList = false;
+      let last: Element | null = null;
+      for (let current: Element | null = option; current; current = current.parentElement) {
+        charge(context);
+        if (current === listbox) insideList = true;
+        if (hasActivationBehavior(context, current)) return false;
+        last = current;
+      }
+      return insideList && last === document.documentElement;
     }][0];
     // Radio groups and checkboxes: the extracted control is the first member, and every
     // member is a plain native input of the same checkable type. `inputType` is the caller's
@@ -527,6 +871,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         step: string | null;
         acceptedFileTypes: Array<"PDF" | "DOC" | "DOCX" | "RTF" | "TXT">;
         multiple: boolean;
+        typeahead?: true;
       };
       type RawField = {
         question: string | null;
@@ -847,6 +1192,54 @@ function installProtectedBrowserWorld(input: Readonly<{
         return ariaReferencedText(control, "aria-labelledby", limits.text.question) ??
           boundedAttribute(control, "aria-label", limits.text.question);
       }][0];
+      // A typeahead whose label is tied to nothing (no for=, no wrapping label, no aria-labelledby
+      // that resolves: the owner's live Ashby form): the one label tied to nothing in the smallest
+      // box around the input that holds no other question. Anything less clear is no label.
+      const typeaheadNeighbourQuestionRoles = new Set([
+        "checkbox", "combobox", "group", "radio", "radiogroup", "searchbox", "slider", "spinbutton", "switch", "textbox"
+      ]);
+      const typeaheadFallbackQuestion = [(
+        control: HTMLInputElement,
+        form: HTMLFormElement | HTMLDivElement
+      ): string | null => {
+        let box = control.parentElement;
+        for (let depth = 0; box && box !== form && depth < 6; depth += 1) {
+          charge(context);
+          let otherQuestion = false;
+          const looseLabels: HTMLLabelElement[] = [];
+          visitElements(box, false, (element) => {
+            if (element === control) return;
+            if (!isVisible(element)) return;
+            // Another question in the box: a native control, anything that presents itself as a
+            // field (a custom combobox, textbox or group), or anything editable.
+            if (
+              isQuestionLikeNative(element) ||
+              (element instanceof HTMLElement && meteredContentEditable(context, element)) ||
+              roleTokens(context, element).some((role) => typeaheadNeighbourQuestionRoles.has(role))
+            ) {
+              otherQuestion = true;
+            } else if (element instanceof HTMLLabelElement && meteredNativeLabelControl(context, element) === null) {
+              // A label another element names with aria-labelledby is that element's label.
+              const id = element.getAttribute("id");
+              if (id !== null) {
+                chargeString(context, id);
+                if (document.querySelector(`[aria-labelledby~="${CSS.escape(id)}"]`) !== null) {
+                  otherQuestion = true;
+                  return;
+                }
+              }
+              looseLabels.push(element);
+            }
+          });
+          if (otherQuestion || looseLabels.length > 1) return null;
+          if (looseLabels.length === 1) {
+            nativeLabels.add(looseLabels[0]);
+            return boundedElementText(looseLabels[0], limits.text.question);
+          }
+          box = box.parentElement;
+        }
+        return null;
+      }][0];
       const questionForCustom = [(control: Element): string | null =>
         ariaReferencedText(control, "aria-labelledby", limits.text.question) ??
         boundedAttribute(control, "aria-label", limits.text.question)][0];
@@ -1153,6 +1546,9 @@ function installProtectedBrowserWorld(input: Readonly<{
         const nativeControls = nativeByForm.get(form) ?? [];
         const nativeControlSet = new Set<Element>(nativeControls);
         const representableCustom = new Set<Element>();
+        // The suggestion lists the form's location typeaheads name: open, they are excused from
+        // the completeness check below, and nothing in them is a field.
+        const typeaheadListboxes = new Set<Element>();
         visitElements(form, false, (candidate) => {
           if (isNativeControl(candidate) || !isVisible(candidate)) return;
           const recognizedRoles = roleTokens(context, candidate)
@@ -1246,6 +1642,41 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
 
           if (source instanceof NativeHTMLInputElement && isNativeCustomCombobox(context, source)) {
+            const typeaheadLengths = isTypeaheadInput(context, source, inputKind) ? lengthConstraints(source) : null;
+            if (typeaheadLengths) {
+              // Its list is excused from the completeness check only while closed (it holds no
+              // option at all, shown or hidden, enabled or disabled), or while Fill itself has
+              // typed into this input and waits on that list. A list already holding options when
+              // the form is read may be a question of its own, so it is judged as one, as before.
+              const listbox = typeaheadListbox(context, source);
+              if (
+                listbox !== null &&
+                (
+                  !typeaheadListHoldsOption(context, listbox) ||
+                  (
+                    pendingTypeahead !== null &&
+                    pendingTypeahead.input === source &&
+                    isTypeaheadListTrusted(pendingTypeahead, listbox)
+                  )
+                )
+              ) typeaheadListboxes.add(listbox);
+              addField({
+                field: {
+                  question: questionFor(source) ?? typeaheadFallbackQuestion(source, form),
+                  helpText: helpFor(source),
+                  fieldType: "TEXT",
+                  unsupportedReason: null,
+                  required: reportedRequired(context, source),
+                  autocomplete: autocompleteFor(source),
+                  constraints: { ...emptyConstraints(), ...typeaheadLengths, typeahead: true },
+                  choices: []
+                },
+                control: source,
+                choices: [],
+                section: nearestSection(source, form)
+              });
+              continue;
+            }
             addField({
               field: unsupportedField(
                 questionFor(source),
@@ -1540,6 +1971,24 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
         }
 
+        // A typeahead's own open list, or a plain option or wrapper inside it: never a control,
+        // button, link, frame or anything editable, which the usual rules still judge.
+        const isTypeaheadSuggestion = [(element: Element): boolean => {
+          for (const listbox of typeaheadListboxes) {
+            charge(context);
+            if (element === listbox) return true;
+            if (!listbox.contains(element)) continue;
+            return !(
+              isNativeControl(element) ||
+              element instanceof HTMLButtonElement ||
+              element instanceof HTMLAnchorElement ||
+              element instanceof HTMLIFrameElement ||
+              (element instanceof HTMLElement && meteredContentEditable(context, element)) ||
+              roleTokens(context, element).some((role) => obviousInteractionRoles.has(role))
+            );
+          }
+          return false;
+        }][0];
         for (const root of completenessRoots) {
           charge(context);
           visitElements(root, true, (element) => {
@@ -1568,7 +2017,11 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
             if (isPassiveInheritedRichTextNode(element, representedRichTextAncestor)) return;
             assertInspectableCustomElement(element);
-            if (isObviousInteraction(element) && !isOrdinaryFormAction(element)) {
+            if (
+              isObviousInteraction(element) &&
+              !isOrdinaryFormAction(element) &&
+              !isTypeaheadSuggestion(element)
+            ) {
               fail("FORM_STRUCTURE_UNSUPPORTED");
             }
           });
@@ -1679,6 +2132,48 @@ function installProtectedBrowserWorld(input: Readonly<{
     let disposed = false;
     let nextCandidateId = 1;
     let ownedWriterEventWindow: OwnedWriterEventWindow | null = null;
+    // The location typeahead between writer calls: Fill typed the saved city and waits for the
+    // input's list (TYPED), or activated the chosen option and waits for the input to show it
+    // (ACTIVATED). Each call is still synchronous and checks everything again; the page runs only
+    // between calls. One at a time, and only for the field and candidate that started it.
+    type PendingTypeahead = {
+      readonly candidateId: number;
+      readonly normalizedFieldKey: string;
+      readonly fieldFingerprint: string;
+      readonly input: HTMLInputElement;
+      readonly saved: string;
+      readonly savedParts: readonly string[];
+      readonly typed: string;
+      readonly trustedEpoch: number;
+      // Every element on the page before Fill typed: never activated, never a list picked from
+      // unless the input named it then.
+      readonly existingElements: ReadonlySet<Element>;
+      // The elements the input named as its list before Fill typed (each then empty).
+      readonly namedBeforeTyping: ReadonlySet<Element>;
+      phase: "TYPED" | "ACTIVATED";
+      deadline: number;
+      chosenParts: readonly string[] | null;
+    };
+    let pendingTypeahead: PendingTypeahead | null = null;
+    // The list Fill may pick from while it waits: one the input named before Fill typed, or one the
+    // page made after it. Never an element that was already on the page under another name.
+    const isTypeaheadListTrusted = [(pending: PendingTypeahead, listbox: Element): boolean =>
+      pending.namedBeforeTyping.has(listbox) || !pending.existingElements.has(listbox)][0];
+    // A city Fill typed and never saw confirmed (the caller went away, or the widget never showed
+    // the pick), and how far that attempt got. Typed only, it is Fill's own text, not the
+    // applicant's: a later Fill undoes it and starts again if nothing else touched the input, and
+    // otherwise leaves the field to the applicant rather than calling it theirs. Once an
+    // activation was sent, a later Fill never tries that input again: a second pick could turn the
+    // first one off (a widget that toggles its choice).
+    const unconfirmedTypeahead = new WeakMap<
+      HTMLInputElement,
+      Readonly<{ typed: string; trustedEpoch: number; phase: "TYPED" | "ACTIVATED" }>
+    >();
+    // The same memory by field (its normalized key), for a widget that replaces its input after a
+    // pick. It lasts as long as this protected world: a reload or a new session starts afresh.
+    const activatedTypeaheadFields = new Set<string>();
+    // Trusted input and change events only: the applicant's own hand. A typeahead stops for it.
+    let trustedApplicantEpoch = 0;
     const candidates = new Map<number, Candidate>();
     const waiters = new Set<{
       resolve(value: Readonly<{ semanticRevision: number; applicantStateEpoch: number }>): void;
@@ -2314,6 +2809,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     const onApplicantState = [(event: Event) => {
       if (isApplicantFileEvent(event)) applicantChoseFile = true;
+      if (event.isTrusted) trustedApplicantEpoch += 1;
       const owned = ownedWriterEventWindow;
       if (owned) {
         if (
@@ -2334,6 +2830,15 @@ function installProtectedBrowserWorld(input: Readonly<{
       if (event.isTrusted) applicantChoseFile = true;
     }][0];
     nativeApply(nativeAddEventListener, protectedWindow, ["drop", onApplicantDrop, true]);
+    // The applicant's own hand anywhere on the page (a trusted press, click, key or paste) stops a
+    // location typeahead that is waiting: they may be picking from the list themselves.
+    const onApplicantGesture = [(event: Event) => {
+      if (event.isTrusted) trustedApplicantEpoch += 1;
+    }][0];
+    const applicantGestureEvents = nativeFreeze(["pointerdown", "mousedown", "click", "keydown", "paste", "drop"]);
+    for (const eventName of applicantGestureEvents) {
+      nativeApply(nativeAddEventListener, protectedWindow, [eventName, onApplicantGesture, true]);
+    }
 
     const isStyleRiskRelated = [(context: OperationContext, target: EventTarget | null): boolean => {
       return target instanceof NativeNode && isRelated(context, target);
@@ -2542,7 +3047,15 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (fieldIndex < 0) return reject();
             const field = candidate.fields[fieldIndex];
             if (field.fieldType !== rawBinding.fieldType) return reject();
-            const liveFieldType = isCheckableWriterFieldType(rawBinding.fieldType)
+            const sealedReportField = graph.report.forms[field.sourceOrdinal.form]
+              ?.sections[field.sourceOrdinal.section]
+              ?.fields[field.sourceOrdinal.field];
+            if (!sealedReportField) return reject();
+            const liveFieldType = sealedReportField.constraints.typeahead === true
+              ? isTypeaheadInput(context, field.control, (input) => input.type) && rawBinding.fieldType === "TEXT"
+                ? "TEXT"
+                : null
+              : isCheckableWriterFieldType(rawBinding.fieldType)
               ? classifyCheckableWriterTarget(context, field.control, field.choices, (input) => input.type)
               : rawBinding.fieldType === "FILE_UPLOAD"
               ? classifyFileWriterTarget(
@@ -2686,8 +3199,45 @@ function installProtectedBrowserWorld(input: Readonly<{
         const context = operationContext();
         let candidate: Candidate | undefined;
         let mutationStarted = false;
+        // The typeahead's only value writes: the saved city, or empty to undo it. Each is one
+        // native value set and one owned input event, exactly as the text writer sends.
+        const typeaheadSetValue = [(input: HTMLInputElement, typeaheadValue: string): boolean => {
+          if (ownedWriterEventWindow !== null) return false;
+          const owned: OwnedWriterEventWindow = {
+            expected: nativeFreeze([nativeFreeze({ target: input, type: "input" })]),
+            index: 0,
+            unexpected: false
+          };
+          ownedWriterEventWindow = owned;
+          nativeApply(nativeInputValueSet, input, [typeaheadValue]);
+          const typeaheadInputEvent = new NativeEvent("input", {
+            bubbles: true,
+            cancelable: false,
+            composed: false
+          });
+          nativeApply(nativeDispatchEvent, input, [typeaheadInputEvent]);
+          ownedWriterEventWindow = null;
+          return !owned.unexpected && owned.index === 1;
+        }][0];
+        // Fill leaves the typeahead: the typed city is undone, but only before an option was
+        // activated and only while the input still holds exactly what Fill typed, so nothing the
+        // applicant or the page wrote is ever erased.
+        const abandonTypeahead = [(): void => {
+          const pending = pendingTypeahead;
+          pendingTypeahead = null;
+          if (
+            pending === null ||
+            pending.phase !== "TYPED" ||
+            // The applicant's own hand since Fill typed: whatever the input shows may be theirs.
+            pending.trustedEpoch !== trustedApplicantEpoch ||
+            !pending.input.isConnected ||
+            (nativeApply(nativeInputValueGet, pending.input, []) as string) !== pending.typed
+          ) return;
+          if (typeaheadSetValue(pending.input, "")) unconfirmedTypeahead.delete(pending.input);
+        }][0];
         const failed = [(reason: "CANDIDATE_INVALID" | "TARGET_INVALID" | "UNEXPECTED_ACTIVITY" | "WRITE_FAILED") => {
           ownedWriterEventWindow = null;
+          abandonTypeahead();
           if (candidate) candidates.delete(candidate.id);
           refreshAfterCandidateRemoval(context);
           return plain([["status", "FAILED"], ["reason", reason]]);
@@ -2702,12 +3252,26 @@ function installProtectedBrowserWorld(input: Readonly<{
             !exactInput(value.request, ["normalizedFieldKey", "fieldFingerprint", "fieldType", "proposal"])
           ) return failed("CANDIDATE_INVALID");
           candidate = candidates.get(value.candidateId as number);
+          // A typeahead in progress continues only for its own candidate and field. Anything else
+          // undoes it and fails.
+          const pendingAtStart = pendingTypeahead;
+          const typeaheadContinues = pendingAtStart !== null &&
+            candidate !== undefined &&
+            pendingAtStart.candidateId === candidate.id &&
+            value.request.normalizedFieldKey === pendingAtStart.normalizedFieldKey;
+          if (pendingAtStart !== null && !typeaheadContinues) return failed("UNEXPECTED_ACTIVITY");
+          // Between a typeahead's calls the page runs, and its own untrusted events are expected;
+          // only the applicant's own (trusted) input stops it.
+          const writerEpochCurrent = [(): boolean =>
+            typeaheadContinues
+              ? pendingAtStart !== null && pendingAtStart.trustedEpoch === trustedApplicantEpoch
+              : candidate !== undefined && candidate.writerEpoch === applicantStateEpoch][0];
           if (
             !candidate ||
             candidate.stickyDetached ||
             candidate.writerTargets === null ||
             candidate.writerEpoch === null ||
-            candidate.writerEpoch !== applicantStateEpoch
+            !writerEpochCurrent()
           ) return failed("CANDIDATE_INVALID");
 
           const request = value.request;
@@ -2793,7 +3357,20 @@ function installProtectedBrowserWorld(input: Readonly<{
             target.fieldType !== request.fieldType ||
             currentFields[target.fieldIndex]?.control !== target.control
           ) return failed("TARGET_INVALID");
-          const liveFieldType = isCheckable
+          // The sealed reading says whether the field is the location typeahead; the live control
+          // must still be one.
+          const sealedTargetField = graph.report.forms[target.sourceOrdinal.form]
+            ?.sections[target.sourceOrdinal.section]
+            ?.fields[target.sourceOrdinal.field];
+          if (!sealedTargetField) return failed("TARGET_INVALID");
+          const isTypeaheadTarget = sealedTargetField.constraints.typeahead === true;
+          if (typeaheadContinues && !isTypeaheadTarget) return failed("TARGET_INVALID");
+          const liveFieldType = isTypeaheadTarget
+            ? target.fieldType === "TEXT" &&
+              isTypeaheadInput(context, target.control, (input) => nativeApply(nativeInputTypeGet, input, []) as string)
+              ? "TEXT"
+              : null
+            : isCheckable
             ? classifyCheckableWriterTarget(
               context,
               target.control,
@@ -2823,7 +3400,216 @@ function installProtectedBrowserWorld(input: Readonly<{
           candidate.nativeLabelControls = graph.references.nativeLabelControls;
           candidate.nativeLabels = graph.references.nativeLabels;
           refreshObservation(context);
-          if (candidate.writerEpoch !== applicantStateEpoch) return failed("CANDIDATE_INVALID");
+          if (!writerEpochCurrent()) return failed("CANDIDATE_INVALID");
+
+          if (isTypeaheadTarget) {
+            if (!(target.control instanceof NativeHTMLInputElement) || target.choices.length !== 0) {
+              return failed("TARGET_INVALID");
+            }
+            const typeaheadInput = target.control;
+            const savedPlace = (request.proposal as Readonly<{ value: string }>).value;
+            const settleTypeahead = [(result: Record<string, unknown>): Record<string, unknown> => {
+              pendingTypeahead = null;
+              if (candidate) candidate.writerEpoch = applicantStateEpoch;
+              return result;
+            }][0];
+            const stillPending = [(): Record<string, unknown> => {
+              if (candidate) candidate.writerEpoch = applicantStateEpoch;
+              return plain([["status", "PENDING"]]);
+            }][0];
+            const currentValue = [(): string => nativeApply(nativeInputValueGet, typeaheadInput, []) as string][0];
+
+            let pending = typeaheadContinues ? pendingAtStart : null;
+            if (
+              pending !== null &&
+              (
+                pending.input !== typeaheadInput ||
+                pending.saved !== savedPlace ||
+                pending.fieldFingerprint !== request.fieldFingerprint
+              )
+            ) return failed("UNEXPECTED_ACTIVITY");
+
+            if (pending === null) {
+              if (
+                nativeApply(nativeInputReadOnlyGet, typeaheadInput, []) ||
+                nativeApply(nativeInputDisabledGet, typeaheadInput, []) ||
+                nativeApply(nativeMatches, typeaheadInput, [":disabled"])
+              ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              const leftover = unconfirmedTypeahead.get(typeaheadInput);
+              // An earlier Fill already sent an activation for this field (to this input, or to one
+              // the page has since replaced) and never saw it confirmed. Another could undo that
+              // pick: the field is the applicant's.
+              if (
+                (leftover !== undefined && leftover.phase === "ACTIVATED") ||
+                activatedTypeaheadFields.has(target.normalizedFieldKey)
+              ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              if (currentValue().length > 0) {
+                if (leftover === undefined) return plain([["status", "PRESERVED_EXISTING"]]);
+                if (currentValue() !== leftover.typed || leftover.trustedEpoch !== trustedApplicantEpoch) {
+                  return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+                }
+                // Only Fill's own unconfirmed city is in the input: undo it first.
+                mutationStarted = true;
+                if (!typeaheadSetValue(typeaheadInput, "")) return failed("UNEXPECTED_ACTIVITY");
+                unconfirmedTypeahead.delete(typeaheadInput);
+                if (currentValue().length > 0) return failed("UNEXPECTED_ACTIVITY");
+              } else if (leftover !== undefined) {
+                unconfirmedTypeahead.delete(typeaheadInput);
+              }
+              // Before anything is typed, every element the input names as its list must be empty
+              // (see typeaheadNamedLists), and the page must be small enough to record. Otherwise
+              // the field is the applicant's, and nothing is typed.
+              const namedBeforeTyping = typeaheadNamedLists(context, typeaheadInput);
+              if (namedBeforeTyping === null) {
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              }
+              // Type the saved city: the first part of the saved location line.
+              const savedParts = placeParts(context, savedPlace);
+              const typed = savedPlace.split(",")[0].trim();
+              if (savedParts.length === 0 || typed.length === 0) {
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "NO_MATCHING_OPTION"]]));
+              }
+              // Every element already on the page, recorded before typing.
+              const existingElements = typeaheadPageElements(context);
+              if (existingElements === null) {
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              }
+              pending = {
+                candidateId: candidate.id,
+                normalizedFieldKey: target.normalizedFieldKey,
+                fieldFingerprint: target.fieldFingerprint,
+                input: typeaheadInput,
+                saved: savedPlace,
+                savedParts,
+                typed,
+                trustedEpoch: trustedApplicantEpoch,
+                existingElements,
+                namedBeforeTyping,
+                phase: "TYPED",
+                deadline: nativeNow() + limits.typeaheadOptionWaitMs,
+                chosenParts: null
+              };
+              pendingTypeahead = pending;
+              mutationStarted = true;
+              unconfirmedTypeahead.set(typeaheadInput, { typed, trustedEpoch: trustedApplicantEpoch, phase: "TYPED" });
+              if (!typeaheadSetValue(typeaheadInput, typed)) return failed("UNEXPECTED_ACTIVITY");
+              drainRecords(context);
+              const typedGraph = extractGraph(context);
+              const typedFields = flattened(context, typedGraph);
+              if (
+                !typedFields ||
+                !sameGraph(context, candidate, typedGraph, typedFields) ||
+                typedFields[target.fieldIndex]?.control !== typeaheadInput ||
+                currentValue() !== typed
+              ) return failed("UNEXPECTED_ACTIVITY");
+              candidate.semanticReferenceIds = typedGraph.references.semanticReferenceIds;
+              candidate.nativeLabelControls = typedGraph.references.nativeLabelControls;
+              candidate.nativeLabels = typedGraph.references.nativeLabels;
+              refreshObservation(context);
+            }
+
+            if (pending.phase === "TYPED") {
+              // Someone else changed the input while Fill waited: it is theirs now, untouched.
+              if (currentValue() !== pending.typed) {
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              }
+              // The wait for suggestions ends at its deadline: nothing is activated after it.
+              if (nativeNow() >= pending.deadline) {
+                abandonTypeahead();
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "NO_MATCHING_OPTION"]]));
+              }
+              // Fill picks only from a list the input named before it typed, or one the page made
+              // since; any other list the input names now is no list at all.
+              const namedList = typeaheadListbox(context, typeaheadInput);
+              const listbox = namedList !== null && isTypeaheadListTrusted(pending, namedList) ? namedList : null;
+              // Anything in that list that was on the page before Fill typed was not made for the
+              // typed city (the page moved it in): the list is not trusted, and the field is the
+              // applicant's.
+              if (listbox !== null && typeaheadListHoldsExisting(context, listbox, pending.existingElements)) {
+                abandonTypeahead();
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              }
+              const options = listbox === null ? [] : typeaheadOptions(context, listbox);
+              const match = options === null ? null : matchTypeaheadOption(context, options, pending.savedParts);
+              if (listbox === null || match === null) return stillPending();
+              if (!isSafeTypeaheadActivation(context, match.option, listbox)) {
+                abandonTypeahead();
+                return settleTypeahead(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              }
+              // The one new page action: activate the one matching option in the input's own list,
+              // with the fewest untrusted events a widget needs. Before each, the option must still
+              // be in that list and safe to click; if it isn't (a widget that chooses on mousedown
+              // and closes its list), nothing more is sent and the input is checked below.
+              pending.phase = "ACTIVATED";
+              pending.chosenParts = match.parts;
+              pending.deadline = nativeNow() + limits.typeaheadConfirmWaitMs;
+              // From here on, a later Fill never tries this field again (see unconfirmedTypeahead).
+              unconfirmedTypeahead.set(typeaheadInput, {
+                typed: pending.typed,
+                trustedEpoch: pending.trustedEpoch,
+                phase: "ACTIVATED"
+              });
+              activatedTypeaheadFields.add(pending.normalizedFieldKey);
+              const typeaheadOption = match.option;
+              const optionBox = typeaheadOption.getBoundingClientRect();
+              const typeaheadActivationTypes = ["pointerdown", "mousedown", "mouseup", "click"] as const;
+              for (const activationType of typeaheadActivationTypes) {
+                charge(context);
+                if (
+                  !typeaheadInput.isConnected ||
+                  typeaheadListbox(context, typeaheadInput) !== listbox ||
+                  !listbox.contains(typeaheadOption) ||
+                  !isSafeTypeaheadActivation(context, typeaheadOption, listbox)
+                ) break;
+                const activationInit = {
+                  bubbles: true,
+                  cancelable: true,
+                  composed: false,
+                  view: protectedWindow,
+                  detail: 1,
+                  button: 0,
+                  buttons: activationType === "pointerdown" || activationType === "mousedown" ? 1 : 0,
+                  clientX: optionBox.left + optionBox.width / 2,
+                  clientY: optionBox.top + optionBox.height / 2
+                };
+                const activationEvent = activationType === "pointerdown"
+                  ? new NativePointerEvent(activationType, {
+                    ...activationInit,
+                    pointerId: 1,
+                    pointerType: "mouse",
+                    isPrimary: true
+                  })
+                  : new NativeMouseEvent(activationType, activationInit);
+                // A click's activation behaviour (a link, label or button the option sits in, even
+                // one inside a closed shadow root) runs only for a click nobody cancelled. Fill's
+                // click is cancelled before it is sent; the widget's own listeners still see it.
+                if (activationType === "click") nativeApply(nativePreventDefault, activationEvent, []);
+                nativeApply(nativeDispatchEvent, typeaheadOption, [activationEvent]);
+              }
+            }
+
+            // ACTIVATED: the input must show the chosen option. Nothing else is touched again.
+            if (!typeaheadInput.isConnected) return settleTypeahead(failed("WRITE_FAILED"));
+            drainRecords(context);
+            const chosenGraph = extractGraph(context);
+            const chosenFields = flattened(context, chosenGraph);
+            if (
+              !chosenFields ||
+              !sameGraph(context, candidate, chosenGraph, chosenFields) ||
+              chosenFields[target.fieldIndex]?.control !== typeaheadInput
+            ) return settleTypeahead(failed("WRITE_FAILED"));
+            if (pending.chosenParts !== null && samePlaceParts(placeParts(context, currentValue()), pending.chosenParts)) {
+              candidate.semanticReferenceIds = chosenGraph.references.semanticReferenceIds;
+              candidate.nativeLabelControls = chosenGraph.references.nativeLabelControls;
+              candidate.nativeLabels = chosenGraph.references.nativeLabels;
+              refreshObservation(context);
+              unconfirmedTypeahead.delete(typeaheadInput);
+              activatedTypeaheadFields.delete(pending.normalizedFieldKey);
+              return settleTypeahead(plain([["status", "FILLED"]]));
+            }
+            if (nativeNow() < pending.deadline) return stillPending();
+            return settleTypeahead(failed("WRITE_FAILED"));
+          }
 
           if (isCheckable) {
             const ownerForm = currentFields[target.fieldIndex].ownerForm;
@@ -3270,6 +4056,7 @@ function installProtectedBrowserWorld(input: Readonly<{
           return existed ? "DISPOSED" : "MISSING";
         }
         if (!candidates.delete(value.candidateId as number)) return "MISSING";
+        if (pendingTypeahead !== null && pendingTypeahead.candidateId === value.candidateId) pendingTypeahead = null;
         refreshAfterCandidateRemoval(context);
         return "DISPOSED";
       },
@@ -3322,6 +4109,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         disposed = true;
         candidates.clear();
+        pendingTypeahead = null;
         for (const observer of rootObservers.values()) {
           nativeApply(nativeDisconnect, observer, []);
         }
@@ -3329,6 +4117,9 @@ function installProtectedBrowserWorld(input: Readonly<{
         nativeApply(nativeRemoveEventListener, protectedWindow, ["input", onApplicantState, true]);
         nativeApply(nativeRemoveEventListener, protectedWindow, ["change", onApplicantState, true]);
         nativeApply(nativeRemoveEventListener, protectedWindow, ["drop", onApplicantDrop, true]);
+        for (const eventName of applicantGestureEvents) {
+          nativeApply(nativeRemoveEventListener, protectedWindow, [eventName, onApplicantGesture, true]);
+        }
         nativeApply(nativeRemoveEventListener, document, ["load", onStyleRisk, true]);
         for (const eventName of styleRiskEvents) {
           nativeApply(nativeRemoveEventListener, protectedWindow, [eventName, onStyleRisk, true]);

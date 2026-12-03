@@ -7,6 +7,7 @@ import {
   PROTECTED_ATTACHMENT_MEDIA_TYPE,
   PROTECTED_BROWSER_CAPABILITY_METHODS,
   PROTECTED_MAX_ATTACHMENT_BYTES,
+  PROTECTED_TYPEAHEAD_MAX_MS,
   PROTECTED_WRITABLE_FIELD_TYPES,
   protectedBrowserCapabilityExpression,
   protectedBrowserWorldBootstrapSource
@@ -144,6 +145,9 @@ export type ProtectedCandidateFieldWriteResult =
   | Readonly<{ status: "FILLED" }>
   | Readonly<{ status: "PRESERVED_EXISTING" }>
   | Readonly<{ status: "MANUAL"; reason: "UNWRITABLE" }>
+  // The location typeahead: no single suggestion matched the saved location, so the typed city
+  // was undone and the field is the user's.
+  | Readonly<{ status: "MANUAL"; reason: "NO_MATCHING_OPTION" }>
   | Readonly<{
       status: "FAILED";
       reason: "CANDIDATE_INVALID" | "TARGET_INVALID" | "UNEXPECTED_ACTIVITY" | "WRITE_FAILED";
@@ -564,6 +568,14 @@ function parseCandidateFieldWriteRequest(value: unknown): ProtectedCandidateFiel
   });
 }
 
+// The world's in-between answer for a location typeahead. It never leaves this session.
+function isPendingWriteResult(value: unknown): boolean {
+  return isRecord(value) && exactKeys(value, ["status"]) && value.status === "PENDING";
+}
+
+// How long one wait between a typeahead's calls lasts when the page changes nothing.
+const TYPEAHEAD_POLL_MS = 200;
+
 function parseCandidateFieldWriteResult(value: unknown): ProtectedCandidateFieldWriteResult | null {
   if (!isRecord(value) || typeof value.status !== "string") return null;
   if (
@@ -573,8 +585,8 @@ function parseCandidateFieldWriteResult(value: unknown): ProtectedCandidateField
   if (
     value.status === "MANUAL" &&
     exactKeys(value, ["status", "reason"]) &&
-    value.reason === "UNWRITABLE"
-  ) return Object.freeze({ status: "MANUAL", reason: "UNWRITABLE" });
+    (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")
+  ) return Object.freeze({ status: "MANUAL", reason: value.reason });
   if (
     value.status === "FAILED" &&
     exactKeys(value, ["status", "reason"]) &&
@@ -1330,12 +1342,59 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
       }
       let value: unknown;
       try {
+        const writeArgument = { candidateId: candidate.browserCandidateId, request: parsedRequest };
+        // Each browser call keeps its own host timeout; only the whole typeahead may run longer.
+        const callDeadline = (): number => Math.min(deadline, Date.now() + HOST_OPERATION_TIMEOUT_MS);
         value = await protectedCapabilityCall(
           captured,
           "function (input) { return this.writeCandidateField(input); }",
-          { candidateId: candidate.browserCandidateId, request: parsedRequest },
-          deadline
+          writeArgument,
+          callDeadline()
         );
+        // The location typeahead answers PENDING while it waits for the form's suggestions, or
+        // for the input to show the chosen one. Wait on the page's own changes (or a short tick)
+        // and ask again; the world bounds its own waits, so this ends within its limit.
+        const typeaheadDeadline = Date.now() + PROTECTED_TYPEAHEAD_MAX_MS;
+        while (isPendingWriteResult(value)) {
+          if (Date.now() >= typeaheadDeadline) {
+            // One last answer: the world's own deadlines have passed by now, so it settles (and
+            // undoes a typed city that found no match) instead of waiting again.
+            value = await protectedCapabilityCall(
+              captured,
+              "function (input) { return this.writeCandidateField(input); }",
+              writeArgument,
+              callDeadline()
+            );
+            if (isPendingWriteResult(value)) throw sessionError("PROTECTED_SESSION_INVALID_RESPONSE");
+            break;
+          }
+          const fence = parseBrowserFence(await protectedCapabilityCall(
+            captured,
+            "function () { return this.snapshot(); }",
+            undefined,
+            callDeadline()
+          ));
+          if (!fence) throw sessionError("PROTECTED_SESSION_INVALID_RESPONSE");
+          await protectedCapabilityCall(
+            captured,
+            "function (input) { return this.waitForChange(input); }",
+            {
+              semanticRevision: fence.semanticRevision,
+              applicantStateEpoch: fence.applicantStateEpoch,
+              timeoutMs: TYPEAHEAD_POLL_MS
+            },
+            callDeadline()
+          );
+          if (!candidate.live || candidate.authority !== authority || candidate.documentEpoch !== documentEpoch) {
+            throw sessionError("PROTECTED_SESSION_STALE_RESPONSE");
+          }
+          value = await protectedCapabilityCall(
+            captured,
+            "function (input) { return this.writeCandidateField(input); }",
+            writeArgument,
+            callDeadline()
+          );
+        }
       } catch (error) {
         invalidateCandidate(candidate);
         await cleanupBrowserCandidate(candidate, deadline).catch(() => undefined);
@@ -1354,7 +1413,7 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
       }
       if (result.status === "FAILED") invalidateCandidate(candidate);
       return result;
-    });
+    }, parsedRequest.fieldType === "TEXT" ? PROTECTED_TYPEAHEAD_MAX_MS : 0);
   };
 
   const snapshot = (): Promise<BrowserDocumentFence> => runExclusive(async (captured, deadline) =>
