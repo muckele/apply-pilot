@@ -34,6 +34,31 @@ test("open, essay-style questions about the applicant are drafted", () => {
   assert.equal(screen("What is your experience with TypeScript?", "TEXT").kind, "draftable");
 });
 
+// From the owner's first one-press Apply on an Ashby form (2026-12-03): a required long-answer
+// question about experience *doing* something was left blank, because only "experience with/in/
+// using/building/leading" counted as open wording.
+test("questions about experience doing something, or the applicant's approach, are drafted", () => {
+  for (const question of [
+    "What is your experience troubleshooting technical issues, including APIs and integration setups?",
+    "What is your experience managing customer escalations?",
+    "Describe your experience supporting enterprise customers.",
+    "What is your approach to debugging a production incident?"
+  ]) {
+    assert.equal(screen(question).kind, "draftable", question);
+  }
+});
+
+test("experience and approach wording does not open a short or closed question", () => {
+  for (const question of [
+    "What is your experience level?",
+    "Do you have experience troubleshooting APIs?",
+    "How many years of experience troubleshooting APIs do you have?",
+    "Years of experience managing teams"
+  ]) {
+    assert.equal(screen(question).kind, "refused", question);
+  }
+});
+
 test("sensitive questions are never drafted, whatever their wording", () => {
   for (const question of [
     "Are you 18 years or older?",

@@ -123,7 +123,7 @@ const CLOSED_QUESTION =
 const SHORT_ANSWER_QUESTION =
   /^(?:when|where|which|who|whom|whose)\b|^how (?:many|much|old|long|soon|far)\b|\byears of\b|\bhow many years\b|\bnumber of years\b|\bhow did you (?:hear|find|learn) (?:about|of)\b|\breferr\w*\b/u;
 const OPEN_WORDING =
-  /\b(?:why|describe|explain|share|elaborate|examples?|proud|motivat\w*)\b|\btell (?:us|me)\b|\bwalk (?:us|me) through\b|\bwhat (?:excites|interests|draws|attracts|motivates|appeals to|inspires|makes you)\b|\bwhat (?:about|is it about)\b|\b(?:what|how) (?:have|did|do|would|will) you\b|\bexperience (?:with|in|using|building|leading)\b|\banything else\b|\badditional information\b|\bcover letter\b/u;
+  /\b(?:why|describe|explain|share|elaborate|examples?|proud|motivat\w*)\b|\btell (?:us|me)\b|\bwalk (?:us|me) through\b|\bwhat (?:excites|interests|draws|attracts|motivates|appeals to|inspires|makes you)\b|\bwhat (?:about|is it about)\b|\b(?:what|how) (?:have|did|do|would|will) you\b|\bexperience (?:with|in|on|[a-z]{3,}ing)\b|\bwhat (?:is|was) your approach\b|\banything else\b|\badditional information\b|\bcover letter\b/u;
 
 function isOpenQuestion(question: string, helpText: string | null) {
   const asked = question.toLocaleLowerCase().replace(/^[^\p{L}]+/u, "");

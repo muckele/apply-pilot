@@ -156,6 +156,7 @@ test("a draft's source fingerprint binds the master résumé revision and the ex
 const WHY = "Why do you want to work at Synthetic Co?";
 const PROJECT = "Describe a project you're proud of.";
 const TYPESCRIPT = "What is your experience with TypeScript?";
+const TROUBLESHOOTING = "What is your experience troubleshooting technical issues, including APIs and integration setups?";
 const BOOK = "What's your favorite book?";
 const GENDER = "What is your gender?";
 const AUTHORIZED = "Are you legally authorized to work in the United States?";
@@ -185,6 +186,7 @@ function inspected() {
             field(WHY, "TEXTAREA"),
             field(PROJECT, "TEXTAREA"),
             field(TYPESCRIPT, "TEXT"),
+            field(TROUBLESHOOTING, "TEXTAREA"),
             field(BOOK, "TEXTAREA"),
             field(GENDER, "TEXT"),
             field(AUTHORIZED, "TEXT")
@@ -251,6 +253,20 @@ test("each written question the drafter answered becomes a marked proposal from 
     draftedPacketAnswer(field(WHY), other)?.sourceFingerprint,
     draftedPacketAnswer(field(WHY), drafts)?.sourceFingerprint
   );
+});
+
+// The owner's first one-press Apply on an Ashby form (2026-12-03) left this required question blank.
+test("a long-answer question about experience doing something takes its draft", () => {
+  const { normalized, byQuestion } = fieldsByQuestion();
+  const field = byQuestion.get(TROUBLESHOOTING) as NormalizedApplicationFormField;
+  assert.equal(field.classification, "EXPERIENCE");
+  const text = "I wrote bug reports with clear reproduction steps for the engineering team.";
+  const answer = draftedPacketAnswer(field, writtenAnswerDraftsFor(normalized.snapshot, SOURCE, [drafted(field.normalizedFieldKey, text)]));
+  assert.ok(answer);
+  assert.equal(answer.disposition, "PROPOSABLE");
+  assert.deepEqual(answer.proposal, { kind: "SCALAR", value: text });
+  assert.equal(answer.sourceType, WRITTEN_ANSWER_SOURCE_TYPE);
+  canonicalizeApplicationAnswerPacketProjection(packet(answer));
 });
 
 test("no draft ever lands on a sensitive, unanswered, saved-answer or unmarked question", () => {
