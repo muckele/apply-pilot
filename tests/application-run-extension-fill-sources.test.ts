@@ -88,3 +88,17 @@ test("any other source waits for the user's OK", () => {
     assert.equal(extensionUnreviewedFillKind(answer({ sourceType }), RUN), null, String(sourceType));
   }
 });
+
+// The location typeahead: Fill picks the applicant's saved Location from the form's suggestions,
+// like any other saved answer, with no separate OK for an extension run.
+test("the saved Location, picked from a typeahead's suggestions, fills like any other saved answer", () => {
+  assert.equal(
+    extensionUnreviewedFillKind(answer({ classification: "CONTACT", fieldType: "TEXT", proposal: { kind: "SCALAR", value: "Fontana, CA" } }), RUN),
+    "SAVED_ANSWER"
+  );
+  // Only from the Answer Vault: a written answer never goes into a typeahead.
+  assert.equal(
+    extensionUnreviewedFillKind(answer({ sourceType: "GENERATED_WITH_EVIDENCE", classification: "CONTACT", proposal: { kind: "SCALAR", value: "Fontana, CA" } }), RUN),
+    null
+  );
+});

@@ -1140,3 +1140,95 @@ test("canonical JSON handles object descriptors and Unicode keys without hidden 
   assert.throws(() => canonicalJson(Object.assign(Object.create({ inherited: true }), { own: true })));
   assert.equal(canonicalJson({ "😀": 3, "é": 2, a: 1 }), "{\"a\":1,\"é\":2,\"😀\":3}");
 });
+
+// The location typeahead: the reader marks a combobox text input that names its suggestion list
+// (`constraints.typeahead`). Only the applicant's own location may be one; any other typeahead
+// is normalized exactly as an unsupported custom combobox, so nothing proposes for it.
+test("a Location typeahead keeps its marker; any other typeahead is an unsupported combobox", () => {
+  const location = build(report([
+    field({
+      question: "Location",
+      helpText: "City, State, Country",
+      fieldType: "TEXT",
+      autocomplete: null,
+      required: true,
+      constraints: { ...EMPTY_CONSTRAINTS, typeahead: true }
+    })
+  ])).snapshot.forms[0].sections[0].fields[0];
+  assert.equal(location.fieldType, "TEXT");
+  assert.equal(location.semanticFieldKey, "contact.location");
+  assert.equal(location.permittedDisposition, "PROPOSABLE");
+  assert.equal(location.unsupportedReason, null);
+  assert.equal(location.constraints.typeahead, true);
+
+  // A plain text Location field has no marker, so fields without one keep their identities.
+  const plain = build(report([
+    field({ question: "Location", helpText: "City, State, Country", fieldType: "TEXT", autocomplete: null })
+  ])).snapshot.forms[0].sections[0].fields[0];
+  assert.equal("typeahead" in plain.constraints, false);
+  assert.notEqual(plain.fieldFingerprint, location.fieldFingerprint);
+  assert.equal(plain.normalizedFieldKey, location.normalizedFieldKey);
+
+  for (const question of ["School", "Email address", "Country", "City", null]) {
+    const other = build(report([
+      field({
+        question,
+        fieldType: "TEXT",
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, maxLength: 100, typeahead: true }
+      })
+    ])).snapshot.forms[0].sections[0].fields[0];
+    assert.equal(other.fieldType, "UNSUPPORTED", String(question));
+    assert.equal(other.unsupportedReason, "CUSTOM_COMBOBOX", String(question));
+    assert.equal(other.permittedDisposition, "UNSUPPORTED", String(question));
+    assert.equal(other.dispositionReason, "UNSUPPORTED_CONTROL", String(question));
+    assert.deepEqual(other.constraints, { ...EMPTY_CONSTRAINTS }, String(question));
+  }
+});
+
+test("the typeahead marker is only ever true, only on a text input, and survives verification", () => {
+  for (const constraints of [
+    { ...EMPTY_CONSTRAINTS, typeahead: false },
+    { ...EMPTY_CONSTRAINTS, typeahead: "yes" }
+  ]) {
+    assert.equal(
+      applicationFormInspectionReportSchema.safeParse(report([field({ question: "Location", fieldType: "TEXT", autocomplete: null, constraints })])).success,
+      false,
+      JSON.stringify(constraints)
+    );
+  }
+  for (const fieldType of ["EMAIL", "URL", "TEXTAREA", "UNSUPPORTED"]) {
+    assert.equal(
+      applicationFormInspectionReportSchema.safeParse(report([field({
+        question: "Location",
+        fieldType,
+        unsupportedReason: fieldType === "UNSUPPORTED" ? "CUSTOM_COMBOBOX" : null,
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, typeahead: true }
+      })])).success,
+      false,
+      fieldType
+    );
+  }
+
+  const built = build(report([
+    field({ question: "Location", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, typeahead: true } }),
+    field({ question: "School", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, typeahead: true } })
+  ]));
+  assert.deepEqual(parseNormalizedApplicationFormSnapshot(structuredClone(built.snapshot)), built.snapshot);
+  assert.deepEqual(verifyNormalizedApplicationFormSnapshot({
+    authoritativeApplyHost: "jobs.example.com",
+    snapshot: structuredClone(built.snapshot),
+    expectedFormFingerprint: built.formFingerprint
+  }), built.snapshot);
+
+  // A stored snapshot cannot move the marker onto another field, or drop it from the location.
+  const fields = built.snapshot.forms[0].sections[0].fields;
+  const locationIndex = fields.findIndex((candidate) => candidate.semanticFieldKey === "contact.location");
+  const dropped = structuredClone(built.snapshot) as unknown as { forms: Array<{ sections: Array<{ fields: Array<{ constraints: Record<string, unknown> }> }> }> };
+  delete dropped.forms[0].sections[0].fields[locationIndex].constraints.typeahead;
+  assert.throws(() => parseNormalizedApplicationFormSnapshot(dropped));
+  const moved = structuredClone(built.snapshot) as unknown as { forms: Array<{ sections: Array<{ fields: Array<{ constraints: Record<string, unknown> }> }> }> };
+  moved.forms[0].sections[0].fields[1 - locationIndex].constraints.typeahead = true;
+  assert.throws(() => parseNormalizedApplicationFormSnapshot(moved));
+});

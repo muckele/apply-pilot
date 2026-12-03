@@ -251,6 +251,9 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
    - no CAPTCHA, login or email-code handling;
    - sensitive answers never inferred, generated or sent to AI;
    - the budget ledger and user isolation.
+6. **Amendment, 2026-12-03 ("Fix all three", after the owner's first one-press Apply on Linear/Ashby):**
+   - **The location typeahead (one custom widget).** Fill may choose the applicant's own saved location from a form's suggestion list. It types the saved city into an ARIA combobox text input that names its list, then activates the one option in that list whose text matches the saved location (pointerdown, mousedown, mouseup, click on that option only). Nothing else gains a page action: buttons, links, Submit, other widgets and everything outside that list keep the no-click policy. No match, or more than one, undoes the typed city and leaves the field to the user.
+   - **Attached files are named after the applicant** (`<First>-<Last>-Resume.docx`, `<First>-<Last>-Cover-Letter.docx`), from their confirmed name, checked everywhere against one strict pattern.
 
 ## 3. Still requires an explicit decision
 

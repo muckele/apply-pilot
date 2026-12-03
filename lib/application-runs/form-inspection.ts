@@ -431,7 +431,10 @@ const inspectionConstraintSchema = z
     max: decimalConstraintSchema,
     step: decimalConstraintSchema,
     acceptedFileTypes: z.array(acceptedFileTypeSchema).max(APPLICATION_FORM_ACCEPTED_FILE_TYPES.length),
-    multiple: z.boolean()
+    multiple: z.boolean(),
+    // A text input that is an ARIA combobox naming its suggestion list (the location typeahead).
+    // Present only when true, so every other field keeps its identity.
+    typeahead: z.literal(true).optional()
   })
   .strict();
 
@@ -497,6 +500,9 @@ const inspectionFieldSchema = z
     if (field.fieldType !== "FILE_UPLOAD" && (acceptedFileTypes.length > 0 || multiple)) {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["constraints"], message: "File bounds are incompatible." });
     }
+    if (field.constraints.typeahead === true && field.fieldType !== "TEXT") {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["constraints"], message: "Only a text input can be a typeahead." });
+    }
   });
 
 const inspectionSectionSchema = z
@@ -546,7 +552,13 @@ export type NormalizedApplicationFormConstraints = Readonly<{
   step: string | null;
   acceptedFileTypes: readonly ApplicationFormAcceptedFileType[];
   multiple: boolean;
+  // The applicant's location typeahead only (see LOCATION_TYPEAHEAD_SEMANTIC_KEY).
+  typeahead?: true;
 }>;
+
+// The one meaning a typeahead may have: the applicant's own location, chosen from the form's
+// suggestion list. Any other typeahead is normalized as an unsupported custom combobox.
+export const LOCATION_TYPEAHEAD_SEMANTIC_KEY = "contact.location";
 
 export type NormalizedApplicationFormChoice = Readonly<{
   key: string;
@@ -615,7 +627,8 @@ const normalizedConstraintSchema = z
     max: z.string().max(64).nullable(),
     step: z.string().max(64).nullable(),
     acceptedFileTypes: z.array(acceptedFileTypeSchema).max(APPLICATION_FORM_ACCEPTED_FILE_TYPES.length),
-    multiple: z.boolean()
+    multiple: z.boolean(),
+    typeahead: z.literal(true).optional()
   })
   .strict();
 const normalizedChoiceSchema = z
@@ -813,9 +826,20 @@ function normalizeConstraints(
     max,
     step,
     acceptedFileTypes: [...new Set(constraints.acceptedFileTypes)].sort(compareCodeUnits),
-    multiple: constraints.multiple
+    multiple: constraints.multiple,
+    ...(fieldType === "TEXT" && constraints.typeahead === true ? { typeahead: true as const } : {})
   };
 }
+
+const UNSUPPORTED_COMBOBOX_CONSTRAINTS: NormalizedApplicationFormConstraints = Object.freeze({
+  minLength: null,
+  maxLength: null,
+  min: null,
+  max: null,
+  step: null,
+  acceptedFileTypes: Object.freeze([]),
+  multiple: false
+});
 
 function normalizeApplyHost(value: string): string {
   const normalized = value.toLowerCase();
@@ -967,7 +991,7 @@ export function buildNormalizedApplicationFormInspection(input: {
         const normalizedQuestion = canonicalizeFormComparisonText(question ?? "");
         const helpText = sanitizedNullable(field.helpText);
         const normalizedHelpText = canonicalizeFormComparisonText(helpText ?? "");
-        const normalizedConstraints = normalizeConstraints(field.fieldType, field.constraints);
+        let normalizedConstraints = normalizeConstraints(field.fieldType, field.constraints);
 
         const canonicalChoices = field.choices.map((choice) => {
           const label = sanitizeFormDisplayText(choice.label);
@@ -990,13 +1014,30 @@ export function buildNormalizedApplicationFormInspection(input: {
           unsupportedReason = "AMBIGUOUS_CHOICES";
         }
 
-        const classification = classifyApplicationQuestion({
+        let classification = classifyApplicationQuestion({
           question: normalizedQuestion,
           sectionHeading: normalizedSectionHeading,
           helpText: normalizedHelpText,
           autocomplete: field.autocomplete,
           fieldType
         });
+        // A typeahead is writable only as the applicant's own location. Any other one is exactly
+        // what the reader reported before it knew typeaheads: an unsupported custom combobox.
+        if (
+          normalizedConstraints.typeahead === true &&
+          classification.semanticFieldKey !== LOCATION_TYPEAHEAD_SEMANTIC_KEY
+        ) {
+          fieldType = "UNSUPPORTED";
+          unsupportedReason = "CUSTOM_COMBOBOX";
+          normalizedConstraints = UNSUPPORTED_COMBOBOX_CONSTRAINTS;
+          classification = classifyApplicationQuestion({
+            question: normalizedQuestion,
+            sectionHeading: normalizedSectionHeading,
+            helpText: normalizedHelpText,
+            autocomplete: field.autocomplete,
+            fieldType
+          });
+        }
 
         const normalizedFieldKey = deriveNormalizedFieldKey({
           semanticFieldKey: classification.semanticFieldKey,
@@ -1250,6 +1291,17 @@ function assertNormalizedConstraintsCanonical(field: NormalizedApplicationFormFi
   }
   if (multipleFile ? !constraints.multiple : field.fieldType === "UNSUPPORTED" && constraints.multiple) {
     rejectNonCanonicalSnapshot("Snapshot file multiplicity does not match its unsupported reason.");
+  }
+  if (
+    constraints.typeahead !== undefined &&
+    (
+      constraints.typeahead !== true ||
+      field.fieldType !== "TEXT" ||
+      field.classification !== "CONTACT" ||
+      field.semanticFieldKey !== LOCATION_TYPEAHEAD_SEMANTIC_KEY
+    )
+  ) {
+    rejectNonCanonicalSnapshot("Only the applicant's location may be a typeahead.");
   }
 }
 

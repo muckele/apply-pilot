@@ -26,8 +26,8 @@ function proposable(classification: string, semanticFieldKey: string) {
   return { classification, semanticFieldKey, permittedDisposition: "PROPOSABLE", dispositionReason: null };
 }
 
-test("QA-1 (3) and QA-2c (4) bump the classifier version so older inspections go stale", () => {
-  assert.equal(CLASSIFIER_VERSION, 4);
+test("QA-1 (3), QA-2c (4) and the location typeahead (5) bump the classifier version so older inspections go stale", () => {
+  assert.equal(CLASSIFIER_VERSION, 5);
 });
 
 test("a plain Name label asks for the applicant's full name", () => {
@@ -135,6 +135,36 @@ test("location fields about someone or something else stay unproposable", () => 
     assert.notEqual(classify(question, overrides).permittedDisposition, "PROPOSABLE", `${question} ${JSON.stringify(overrides)}`);
   }
   assert.equal(classify("Country of citizenship", { fieldType: "SELECT_ONE" }).permittedDisposition, "EXCLUDED");
+});
+
+// The owner's live Ashby form (2026-12-03): a required "Location" typeahead whose help text is
+// the format "City, State, Country". Greenhouse labels its location autocomplete "Location (City)".
+test("a Location field whose help text only names the location's parts is the applicant's location", () => {
+  // A "/" in help text stays a security boundary ("State/Province" there is still ambiguous).
+  for (const helpText of ["City, State, Country", "City, State or Province, Country", "City, Country", "City and country", "City, state or region, country"]) {
+    assert.deepEqual(classify("Location", { helpText }), proposable("CONTACT", "contact.location"), helpText);
+  }
+  for (const question of ["City, State, Country", "City, State/Province, Country", "Location (City)", "Location (city, country)"]) {
+    assert.deepEqual(classify(question), proposable("CONTACT", "contact.location"), question);
+  }
+});
+
+test("help text that says more than the location's parts keeps a Location field ambiguous or someone else's", () => {
+  const cases: ReadonlyArray<readonly [string, Partial<ClassificationInput>]> = [
+    ["Location", { helpText: "City of the office you want to work in" }],
+    ["Location", { helpText: "Your manager's city, state, country" }],
+    ["Location", { helpText: "City, State, Country of your reference" }],
+    ["Office location", { helpText: "City, State, Country" }],
+    ["Preferred location", { helpText: "City, State, Country" }],
+    ["Location", { helpText: "City, State, Country", sectionHeading: "Emergency contact" }],
+    ["City, State, Country", { sectionHeading: "Reference 1" }],
+    ["Company location (City)", {}]
+  ];
+  for (const [question, overrides] of cases) {
+    assert.notEqual(classify(question, overrides).permittedDisposition, "PROPOSABLE", `${question} ${JSON.stringify(overrides)}`);
+  }
+  // The plain parts keep their own meanings.
+  assert.deepEqual(classify("City", { helpText: "City, State, Country" }).semanticFieldKey === "contact.location", false);
 });
 
 const EEO_SECTION = "Voluntary Self-Identification";

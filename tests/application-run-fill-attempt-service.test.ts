@@ -2716,3 +2716,82 @@ test("two inputs asking for the same document get neither: one document per type
   });
   assert.deepEqual(result.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
 });
+
+// The location typeahead waits up to five seconds for the form's suggestions, and if the widget
+// won't show the pick, its FAILED stops the Fill. So it goes after everything else, documents too.
+const LOCATION_FIELD_KEY = "f".repeat(64);
+const LOCATION_FINGERPRINT = "9".repeat(64);
+
+function createTypeaheadPacket(): VerifiedCurrentAnswerPacket {
+  const base = createDocumentPacket() as unknown as {
+    packet: { answers: Array<Record<string, unknown>> };
+    answerRows: Array<Record<string, unknown>>;
+    fieldsByKey: Map<string, Record<string, unknown>>;
+    summary: Record<string, unknown>;
+  };
+  const textField = base.fieldsByKey.get(FIELD_KEY)!;
+  const proposal = { kind: "SCALAR", value: "Fontana, CA" } as const;
+  const locationField = {
+    ...textField,
+    normalizedFieldKey: LOCATION_FIELD_KEY,
+    semanticFieldKey: "contact.location",
+    question: "Location",
+    normalizedQuestion: "location",
+    fieldType: "TEXT",
+    classification: "CONTACT",
+    fieldFingerprint: LOCATION_FINGERPRINT,
+    constraints: { ...(textField.constraints as Record<string, unknown>), typeahead: true }
+  };
+  const textAnswer = base.packet.answers.find((answer) => answer.normalizedFieldKey === FIELD_KEY)!;
+  const textRow = base.answerRows.find((row) => row.normalizedFieldKey === FIELD_KEY)!;
+  const locationAnswer = {
+    ...textAnswer,
+    normalizedFieldKey: LOCATION_FIELD_KEY,
+    normalizedQuestion: "location",
+    semanticFieldKey: "contact.location",
+    fieldFingerprint: LOCATION_FINGERPRINT,
+    fieldType: "TEXT",
+    classification: "CONTACT",
+    proposal
+  };
+  const locationRow = {
+    ...textRow,
+    ...locationAnswer,
+    id: "answer-location",
+    originalQuestion: "Location",
+    finalValueHash: computeApplicationAnswerProposalHash(proposal)
+  };
+  // The location comes first in packet order; Fill must still write it last.
+  return {
+    ...base,
+    packet: { ...base.packet, answers: [locationAnswer, ...base.packet.answers] },
+    answerRows: [locationRow, ...base.answerRows],
+    fieldsByKey: new Map([[LOCATION_FIELD_KEY, locationField], ...base.fieldsByKey]),
+    summary: { ...base.summary, fieldCount: 3, proposableCount: 3, approvedCount: 3 }
+  } as unknown as VerifiedCurrentAnswerPacket;
+}
+
+test("a location typeahead is acquired last, after the attachments", async () => {
+  const state = createFakeState({ run: documentRun(), verified: createTypeaheadPacket() });
+  const result = await serviceFor(state).acquireFillAttempt({
+    userId: USER_ID,
+    runId: RUN_ID,
+    expectedStateVersion: 7,
+    attachDocuments: true
+  });
+  assert.deepEqual(result.eligibleFields.map((field) => [field.normalizedFieldKey, field.fieldType, field.proposal]), [
+    [FIELD_KEY, "TEXT", { kind: "SCALAR", value: "Reviewed exact value" }],
+    [RESUME_FIELD_KEY, "FILE_UPLOAD", RESUME_PROPOSAL],
+    [LOCATION_FIELD_KEY, "TEXT", { kind: "SCALAR", value: "Fontana, CA" }]
+  ]);
+  assert.deepEqual(state.stepRows.map((step) => [step.stepKey, step.sequence]), [
+    [`fill:${ATTEMPT_ID}:${FIELD_KEY}`, 0],
+    [`fill:${ATTEMPT_ID}:${RESUME_FIELD_KEY}`, 1],
+    [`fill:${ATTEMPT_ID}:${LOCATION_FIELD_KEY}`, 2]
+  ]);
+
+  // Without documents the typeahead is still last.
+  const textOnly = createFakeState({ run: documentRun(), verified: createTypeaheadPacket() });
+  const textResult = await serviceFor(textOnly).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 });
+  assert.deepEqual(textResult.eligibleFields.map((field) => field.normalizedFieldKey), [FIELD_KEY, LOCATION_FIELD_KEY]);
+});
