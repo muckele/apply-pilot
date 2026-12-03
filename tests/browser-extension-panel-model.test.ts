@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
-import { AI_WRITTEN_LABEL, buildPanelModel, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
+import { AI_WRITTEN_LABEL, buildPanelModel, LOCATION_NOT_MATCHED_NOTE, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
 
 const RUN = {
   id: "clz8w7m9a0002qwer1234tyui",
@@ -181,4 +181,19 @@ test("wrong pages, failures, completion and no run at all", () => {
   const none = buildPanelModel(null);
   assert.match(none.message, /press Apply/);
   assert.equal(none.rows.length, 0);
+});
+
+test("a location the form's suggestions didn't match is left for the user, with the plain reason", () => {
+  const state = filled({ [key("a")]: "MANUAL", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED" });
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = { ...state.outcome, fieldNotes: { [key("a")]: "NO_MATCHING_OPTION" } };
+  const model = buildPanelModel(state);
+  const name = model.leftForYou.find((entry) => entry.question === "Name");
+  assert.ok(name);
+  assert.equal(name.note, LOCATION_NOT_MATCHED_NOTE);
+  assert.match(LOCATION_NOT_MATCHED_NOTE, /suggestions/);
+  // Every other row has no note.
+  for (const entry of model.rows) if (entry !== name) assert.equal(entry.note, null);
+  // Before a Fill there is no note.
+  for (const entry of buildPanelModel({ ...state, phase: "ARMED", outcome: null }).rows) assert.equal(entry.note, null);
 });

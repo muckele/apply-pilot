@@ -40,6 +40,7 @@ function renderRow(row: PanelRow): HTMLLIElement {
   const item = element("li", `row${row.state === "LEFT_FOR_YOU" ? " left" : ""}${row.aiWritten ? " ai" : ""}`);
   item.append(element("p", "question", `${row.question}${row.required ? " *" : ""}`));
   if (row.value) item.append(element("p", "value", row.value));
+  if (row.note) item.append(element("p", "note", row.note));
   const meta = element("div", "meta");
   meta.append(element("span", `chip state-${row.state}`, STATE_LABELS[row.state]));
   meta.append(element("span", row.aiWritten ? "chip ai" : "chip", row.source));

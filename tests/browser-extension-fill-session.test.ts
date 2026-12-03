@@ -357,3 +357,28 @@ test("the form read carries the Apply press's ticket, so the server may draft th
   await runExtensionFill({ api: h.api, tab: h.tab, run: { ...RUN, applyTicket: "1767225600.pressed" } });
   assert.deepEqual(h.log.slice(0, 3), ["read", `publish:${RUN.id}:4`, "ticket:1767225600.pressed"]);
 });
+
+// The location typeahead: when no single suggestion matched the saved location, the world says
+// so, and the panel tells the user in plain words.
+test("a location the form's suggestions didn't match is noted for the panel", async () => {
+  const h = harness();
+  h.tab.write = async (writes) => {
+    h.log.push(`write:${writes.length}`);
+    return { verified: true, results: [{ status: "MANUAL", reason: "NO_MATCHING_OPTION" }] };
+  };
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.equal(outcome.phase, "FILLED");
+  if (outcome.phase !== "FILLED") return;
+  assert.deepEqual(outcome.fieldResults, { [KEY_NAME]: "MANUAL" });
+  assert.deepEqual(outcome.fieldNotes, { [KEY_NAME]: "NO_MATCHING_OPTION" });
+  assert.equal(h.finalized().outcome, "COMPLETED");
+  assert.deepEqual(h.finalized().steps.map((step) => step.result), ["MANUAL"]);
+});
+
+test("a filled field carries no note", async () => {
+  const h = harness();
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.equal(outcome.phase, "FILLED");
+  if (outcome.phase !== "FILLED") return;
+  assert.deepEqual(outcome.fieldNotes, {});
+});

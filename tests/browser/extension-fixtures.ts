@@ -100,6 +100,9 @@ export const SYNTHETIC_ANSWERS: Readonly<Record<string, Readonly<{ value: string
   "LinkedIn Profile": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
   "LinkedIn URL": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
   "LinkedIn": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
+  // The applicant's saved Location line, picked from a location typeahead's suggestions.
+  "Location": { value: "Fontana, CA", source: "Your application details" },
+  "Location (City)": { value: "Fontana, CA", source: "Your application details" },
   "Are you legally authorized to work in the United States?": { value: "Yes", source: "Your saved answer" },
   "Will you now or in the future require visa sponsorship?": { value: "No", source: "Your saved answer" },
   "Why this team?": {

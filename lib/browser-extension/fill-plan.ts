@@ -304,7 +304,10 @@ function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; 
   if (isRecord(value)) {
     if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
     if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
-    if (value.status === "MANUAL" && value.reason === "UNWRITABLE") return { result: "MANUAL", errorCode: null };
+    // NO_MATCHING_OPTION: the location typeahead found no single suggestion for the saved location.
+    if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
+      return { result: "MANUAL", errorCode: null };
+    }
     if (value.status === "FAILED") {
       if (value.reason === "CANDIDATE_INVALID" || value.reason === "TARGET_INVALID") {
         return { result: "FAILED", errorCode: "FILL_TARGET_TRUST_LOST" };
