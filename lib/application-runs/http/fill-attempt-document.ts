@@ -3,7 +3,10 @@ import { z } from "zod";
 
 import { PublicApiError } from "@/lib/api-errors";
 import { issueFillAttemptDocument } from "@/lib/application-runs/fill-attempt-document";
-import { isFillDocumentFileName } from "@/lib/application-runs/fill-document-delivery";
+import {
+  isFillDocumentArtifactType,
+  isFillDocumentFileName
+} from "@/lib/application-runs/fill-document-delivery";
 import {
   requireApplicationRunActor,
   type ApplicationRunActor
@@ -55,8 +58,12 @@ export function createFillAttemptDocumentRouteHandlers(dependencies: FillAttempt
           actorKind: actor.kind,
           tokenId: actor.tokenId
         });
-        // The applicant-named file must pass the one strict pattern before it leaves the server.
-        if (!isFillDocumentFileName(document?.fileName, document?.artifactType)) {
+        // Redundant defence: the service already checked the name inside its transaction. The
+        // applicant-named file must pass the one strict pattern for its own document type.
+        if (
+          !isFillDocumentArtifactType(document?.artifactType) ||
+          !isFillDocumentFileName(document.fileName, document.artifactType)
+        ) {
           throw new PublicApiError("The document is unavailable.", 500, { code: "FILL_INTERNAL" });
         }
         return NextResponse.json(document, { headers: NO_STORE });

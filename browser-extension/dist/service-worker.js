@@ -221,7 +221,7 @@
     const actual = Object.keys(value).sort();
     return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
   }
-  function isArtifactType(value) {
+  function isFillDocumentArtifactType(value) {
     return value === "RESUME" || value === "COVER_LETTER";
   }
   function isByteLength(value) {
@@ -249,13 +249,12 @@
     "Ħ": "H",
     "ŋ": "ng",
     "Ŋ": "Ng",
-    "ĸ": "k",
-    "ſ": "s"
+    "ĸ": "k"
   });
   function isFillDocumentFileName(value, artifactType) {
     if (typeof value !== "string" || value.length > FILL_DOCUMENT_FILE_NAME_MAX_LENGTH || !FILL_DOCUMENT_FILE_NAME_PATTERN.test(value)) return false;
     if (artifactType === void 0) return true;
-    if (!isArtifactType(artifactType)) return false;
+    if (!isFillDocumentArtifactType(artifactType)) return false;
     const suffix = FILL_DOCUMENT_FILE_SUFFIXES[artifactType];
     return value === suffix || value.endsWith(`-${suffix}`);
   }
@@ -265,7 +264,7 @@
   function parseFillDocumentDelivery(value) {
     if (!isRecord(value) || !exactKeys(value, DELIVERY_KEYS)) refuse("shape");
     const { artifactType, documentId, contentHash, fileName, mediaType, byteLength, sha256, base64 } = value;
-    if (!isArtifactType(artifactType)) refuse("artifact type");
+    if (!isFillDocumentArtifactType(artifactType)) refuse("artifact type");
     if (typeof documentId !== "string" || !DOCUMENT_ID.test(documentId)) refuse("document id");
     if (typeof contentHash !== "string" || !SHA2562.test(contentHash)) refuse("content hash");
     if (!isFillDocumentFileName(fileName, artifactType)) refuse("file name");

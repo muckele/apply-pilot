@@ -20,7 +20,10 @@ export const FILL_DOCUMENT_FILE_SUFFIXES = Object.freeze({
 export const FILL_DOCUMENT_NAME_PREFIX_MAX_LENGTH = 80;
 export const FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE =
   "^(?:[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,79}-)?(?:Resume|Cover-Letter)\\.docx$";
-export const FILL_DOCUMENT_FILE_NAME_PATTERN = new RegExp(FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE, "u");
+// Module-private, so no importer can recompile or shadow the instance the checks use (freezing
+// would not stop RegExp.prototype.compile, which replaces the matcher before it fails).
+// Importers get the source text and isFillDocumentFileName.
+const FILL_DOCUMENT_FILE_NAME_PATTERN = new RegExp(FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE, "u");
 // The longest name the pattern can match: an 80-character name, a hyphen and the longer suffix.
 export const FILL_DOCUMENT_FILE_NAME_MAX_LENGTH =
   FILL_DOCUMENT_NAME_PREFIX_MAX_LENGTH + 1 + FILL_DOCUMENT_FILE_SUFFIXES.COVER_LETTER.length;
@@ -33,8 +36,11 @@ const LEGACY_FILL_DOCUMENT_FILE_NAMES = Object.freeze({
 export const FILL_SENT_DOCUMENT_SCHEMA = "apply-pilot/fill-sent-document/v1";
 
 export type FillDocumentArtifactType = keyof typeof FILL_DOCUMENT_FILE_SUFFIXES;
-// A name that passed isFillDocumentFileName.
-export type FillDocumentFileName = string;
+// A name that passed isFillDocumentFileName: the only names issued, sent or attached.
+export type FillDocumentFileName = string & { readonly __fillDocumentFileName: true };
+// A name read back from a stored sent-document record: an issued name, or one of the fixed
+// names issued before applicant names.
+export type StoredFillDocumentFileName = FillDocumentFileName | (typeof LEGACY_FILL_DOCUMENT_FILE_NAMES)[FillDocumentArtifactType];
 
 // The applicant's own confirmed name, from their application details. Unconfirmed parts are null.
 export type FillDocumentApplicantName = Readonly<{
@@ -70,12 +76,13 @@ export type FillFileWriteProposal = Readonly<{
 }>;
 
 // "What I sent": stored in the Fill step's existing artifactReference column when the server
-// issues the bytes. No bytes, no text: ids and hashes only.
+// issues the bytes. Ids, hashes and the issued file name, which carries the applicant's own
+// name; never the bytes or the document text. No API returns this column.
 export type FillSentDocumentReference = Readonly<FillDocumentReference & {
   schema: typeof FILL_SENT_DOCUMENT_SCHEMA;
   fileSha256: string;
   byteLength: number;
-  fileName: FillDocumentFileName;
+  fileName: StoredFillDocumentFileName;
 }>;
 
 export class FillDocumentDeliveryError extends Error {
@@ -125,7 +132,7 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return actual.length === keys.length && actual.every((key, index) => key === keys[index]);
 }
 
-function isArtifactType(value: unknown): value is FillDocumentArtifactType {
+export function isFillDocumentArtifactType(value: unknown): value is FillDocumentArtifactType {
   return value === "RESUME" || value === "COVER_LETTER";
 }
 
@@ -137,8 +144,11 @@ function isByteLength(value: unknown): value is number {
 const LATIN_LETTER_FOLDS: Readonly<Record<string, string>> = Object.freeze({
   "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "AE", "œ": "oe", "Œ": "OE", "ø": "o", "Ø": "O",
   "đ": "d", "Đ": "D", "ð": "d", "Ð": "D", "þ": "th", "Þ": "Th", "ł": "l", "Ł": "L",
-  "ı": "i", "ħ": "h", "Ħ": "H", "ŋ": "ng", "Ŋ": "Ng", "ĸ": "k", "ſ": "s"
+  "ı": "i", "ħ": "h", "Ħ": "H", "ŋ": "ng", "Ŋ": "Ng", "ĸ": "k"
 });
+// An apostrophe joins a name ("O'Brien" is "OBrien"). Stripped before NFKD, which would turn
+// the acute accent U+00B4 into a space and a combining mark.
+const APOSTROPHES = /['’ʼ‘`´]/gu;
 // Generous for any real name, and bounds the work done on a stored value.
 const NAME_INPUT_MAX_LENGTH = 400;
 
@@ -146,12 +156,12 @@ function nameSegment(value: string | null): string {
   if (typeof value !== "string") return "";
   return value
     .slice(0, NAME_INPUT_MAX_LENGTH)
+    .replace(APOSTROPHES, "")
     .normalize("NFKD")
     .replace(/\p{M}+/gu, "")
-    .replace(/[ßẞæÆœŒøØđĐðÐþÞłŁıħĦŋŊĸſ]/gu, (letter) => LATIN_LETTER_FOLDS[letter] ?? "")
-    // An apostrophe joins a name ("O'Brien" is "OBrien"); anything else outside A-Z, a-z
-    // and 0-9 becomes one hyphen.
-    .replace(/['’ʼ‘`´]/gu, "")
+    .replace(/[ßẞæÆœŒøØđĐðÐþÞłŁıħĦŋŊĸ]/gu, (letter) => LATIN_LETTER_FOLDS[letter] ?? "")
+    .replace(APOSTROPHES, "")
+    // Anything else outside A-Z, a-z and 0-9 becomes one hyphen.
     .replace(/[^A-Za-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
 }
@@ -174,7 +184,7 @@ export function fillDocumentFileName(
 ): FillDocumentFileName {
   const prefix = fillDocumentNamePrefix(name);
   const suffix = FILL_DOCUMENT_FILE_SUFFIXES[artifactType];
-  const fileName = prefix ? `${prefix}-${suffix}` : suffix;
+  const fileName: string = prefix ? `${prefix}-${suffix}` : suffix;
   if (!isFillDocumentFileName(fileName, artifactType)) refuse("file name");
   return fileName;
 }
@@ -190,7 +200,7 @@ export function isFillDocumentFileName(
     !FILL_DOCUMENT_FILE_NAME_PATTERN.test(value)
   ) return false;
   if (artifactType === undefined) return true;
-  if (!isArtifactType(artifactType)) return false;
+  if (!isFillDocumentArtifactType(artifactType)) return false;
   const suffix = FILL_DOCUMENT_FILE_SUFFIXES[artifactType];
   return value === suffix || value.endsWith(`-${suffix}`);
 }
@@ -203,7 +213,7 @@ export function expectedBase64Length(byteLength: number): number {
 export function parseFillDocumentDelivery(value: unknown): FillDocumentDelivery {
   if (!isRecord(value) || !exactKeys(value, DELIVERY_KEYS)) refuse("shape");
   const { artifactType, documentId, contentHash, fileName, mediaType, byteLength, sha256, base64 } = value;
-  if (!isArtifactType(artifactType)) refuse("artifact type");
+  if (!isFillDocumentArtifactType(artifactType)) refuse("artifact type");
   if (typeof documentId !== "string" || !DOCUMENT_ID.test(documentId)) refuse("document id");
   if (typeof contentHash !== "string" || !SHA256.test(contentHash)) refuse("content hash");
   if (!isFillDocumentFileName(fileName, artifactType)) refuse("file name");
@@ -272,11 +282,17 @@ export async function verifyFillDocumentDelivery(
 }
 
 // A stored record may hold a name issued before applicant names; a new record never does.
-function isStoredFillDocumentFileName(value: unknown, artifactType: FillDocumentArtifactType): value is string {
+function isStoredFillDocumentFileName(
+  value: unknown,
+  artifactType: FillDocumentArtifactType
+): value is StoredFillDocumentFileName {
   return isFillDocumentFileName(value, artifactType) || value === LEGACY_FILL_DOCUMENT_FILE_NAMES[artifactType];
 }
 
-export function serializeFillSentDocumentReference(input: Omit<FillSentDocumentReference, "schema">): string {
+export function serializeFillSentDocumentReference(
+  // Validating boundary: the name must pass the one strict pattern for its document.
+  input: Omit<FillSentDocumentReference, "schema" | "fileName"> & { fileName: string }
+): string {
   if (!isFillDocumentFileName(input.fileName, input.artifactType)) refuse("sent record");
   const parsed = parseFillSentDocumentReference(JSON.stringify({ schema: FILL_SENT_DOCUMENT_SCHEMA, ...input }));
   // Fixed key order, so equal records are equal strings.
@@ -303,7 +319,7 @@ export function parseFillSentDocumentReference(value: unknown): FillSentDocument
   const { schema, artifactType, documentId, contentHash, fileSha256, byteLength, fileName } = raw;
   if (
     schema !== FILL_SENT_DOCUMENT_SCHEMA ||
-    !isArtifactType(artifactType) ||
+    !isFillDocumentArtifactType(artifactType) ||
     typeof documentId !== "string" ||
     !DOCUMENT_ID.test(documentId) ||
     typeof contentHash !== "string" ||
@@ -320,7 +336,7 @@ export function parseFillSentDocumentReference(value: unknown): FillSentDocument
     contentHash,
     fileSha256,
     byteLength,
-    fileName: fileName as FillDocumentFileName
+    fileName
   });
 }
 

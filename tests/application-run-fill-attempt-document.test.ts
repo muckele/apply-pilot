@@ -266,7 +266,7 @@ function fakeState(options: {
     audits: [] as Array<Record<string, unknown>>,
     operations: [] as string[],
     contactRows: options.contactRows ?? SAM_SYNTHETIC,
-    contactQueries: [] as Array<{ sql: string; values: unknown[] }>
+    contactQueries: [] as Array<{ where: Record<string, unknown>; take: number }>
   };
   const tx = {
     $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -285,11 +285,6 @@ function fakeState(options: {
         return values.includes(RESUME_ID)
           ? [{ id: RESUME_ID, userId: USER_ID, jobPostingId: JOB_ID, fullText: state.resumeText }]
           : [];
-      }
-      if (sql.includes("FROM \"ApplicationAnswer\"")) {
-        state.operations.push("read-name");
-        state.contactQueries.push({ sql, values });
-        return values.includes(USER_ID) && sql.includes("'CONTACT'") ? state.contactRows : [];
       }
       if (sql.includes("FROM \"GeneratedDocument\"")) {
         state.operations.push("lock-cover");
@@ -316,6 +311,20 @@ function fakeState(options: {
             finalReviewRequired: true
           }
         : options.policy
+    },
+    applicationAnswer: {
+      findMany: async (args: { where: Record<string, unknown>; take: number }) => {
+        state.operations.push("read-name");
+        state.contactQueries.push(args);
+        const { userId, category, isActive, sensitive } = args.where;
+        return state.contactRows
+          .filter((row) =>
+            userId === USER_ID &&
+            row.category === category &&
+            (isActive === undefined || row.isActive === isActive) &&
+            (sensitive === undefined || row.sensitive === sensitive))
+          .slice(0, args.take);
+      }
     },
     applicationRunStep: {
       updateMany: async (args: { where: Record<string, unknown>; data: Record<string, unknown> }) => {
@@ -448,11 +457,11 @@ test("the file is named after the applicant's own confirmed name, read for that 
   const step = fake.state.steps.find((candidate) => candidate.stepKey === `fill:${ATTEMPT_ID}:${RESUME_KEY}`)!;
   assert.equal(parseFillSentDocumentReference(step.artifactReference).fileName, "Zoe-Odegard-Lee-Resume.docx");
 
+  // Read for this user only, and only rows that can count: active and unmasked.
   assert.equal(fake.state.contactQueries.length, 2);
   for (const query of fake.state.contactQueries) {
-    assert.ok(query.values.includes(USER_ID));
-    assert.match(query.sql, /"userId" = \?/);
-    assert.match(query.sql, /'CONTACT'/);
+    assert.deepEqual(query.where, { userId: USER_ID, category: "CONTACT", isActive: true, sensitive: false });
+    assert.equal(query.take, 257);
   }
   // The name is never written to the audit record.
   assert.ok(!JSON.stringify(fake.state.audits).includes("Zo"));

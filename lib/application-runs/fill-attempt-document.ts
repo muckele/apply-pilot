@@ -340,14 +340,22 @@ async function readConfirmedApplicantName(
   tx: ApplicationRunAnswerPacketTransaction,
   userId: string
 ): Promise<FillDocumentApplicantName | null> {
-  const rows = await tx.$queryRaw<ApplicationDetailRow[]>`
-    SELECT "id", "category", "question", "normalizedQuestion", "answer", "sensitive", "isActive", "updatedAt"
-    FROM "ApplicationAnswer"
-    WHERE "userId" = ${userId}
-      AND "category" = 'CONTACT'
-    ORDER BY "id" ASC
-    LIMIT ${CONTACT_ROW_LIMIT + 1}
-  `;
+  // Only rows that can count: active and unmasked (a masked row stays out of Fill).
+  const rows: ApplicationDetailRow[] = await tx.applicationAnswer.findMany({
+    where: { userId, category: "CONTACT", isActive: true, sensitive: false },
+    select: {
+      id: true,
+      category: true,
+      question: true,
+      normalizedQuestion: true,
+      answer: true,
+      sensitive: true,
+      isActive: true,
+      updatedAt: true
+    },
+    orderBy: { id: "asc" },
+    take: CONTACT_ROW_LIMIT + 1
+  });
   if (!Array.isArray(rows) || rows.length > CONTACT_ROW_LIMIT) return null;
   const view = buildApplicationDetailsView({ contactInfo: null, rows });
   const confirmed = (key: "firstName" | "lastName" | "fullName"): string | null => {

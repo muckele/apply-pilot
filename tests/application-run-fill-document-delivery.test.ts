@@ -8,7 +8,6 @@ import {
   PROTECTED_MAX_ATTACHMENT_BYTES
 } from "@/lib/application-browser/protected-browser-world";
 import {
-  FILL_DOCUMENT_FILE_NAME_PATTERN,
   FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE,
   FILL_DOCUMENT_MAX_BYTES,
   FILL_DOCUMENT_MEDIA_TYPE,
@@ -48,12 +47,19 @@ async function refused(promise: Promise<unknown>, reason: string) {
     error instanceof FillDocumentDeliveryError && error.reason === reason && error.code === "FILL_TARGET_TRUST_LOST");
 }
 
+const PATTERN = new RegExp(FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE, "u");
+
+test("the compiled pattern the checks use is not exported, so no importer can loosen it", async () => {
+  const exported = await import("@/lib/application-runs/fill-document-delivery");
+  for (const value of Object.values(exported)) assert.equal(value instanceof RegExp, false);
+});
+
 test("the delivery contract matches the protected world's attachment limits exactly", () => {
   assert.equal(FILL_DOCUMENT_MAX_BYTES, PROTECTED_MAX_ATTACHMENT_BYTES);
   assert.equal(FILL_DOCUMENT_MEDIA_TYPE, PROTECTED_ATTACHMENT_MEDIA_TYPE);
   // One strict pattern: the route, the companion, the extension and the world all check this one.
   assert.equal(PROTECTED_ATTACHMENT_FILE_NAME_PATTERN, FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE);
-  assert.equal(FILL_DOCUMENT_FILE_NAME_PATTERN.source, FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE);
+  assert.equal(PATTERN.source, FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE);
   assert.ok(FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE.startsWith("^"));
   assert.ok(FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE.endsWith("$"));
 });
@@ -107,6 +113,9 @@ test("accents become plain ASCII letters", () => {
   }
   assert.equal(fillDocumentNamePrefix({ firstName: "Seán", lastName: "O'Brien", fullName: null }), "Sean-OBrien");
   assert.equal(fillDocumentNamePrefix({ firstName: "D’Arcy", lastName: "Smith", fullName: null }), "DArcy-Smith");
+  // An acute accent typed as an apostrophe is stripped too, before NFKD splits it.
+  assert.equal(fillDocumentNamePrefix({ firstName: "Liam", lastName: "O´Brien", fullName: null }), "Liam-OBrien");
+  assert.equal(fillDocumentNamePrefix({ firstName: "Ana", lastName: "Dʼaz", fullName: null }), "Ana-Daz");
 });
 
 test("a name can never put a path, a dot, a control character or a header into the file name", () => {
@@ -197,7 +206,7 @@ test("the one strict pattern accepts only applicant-named DOCX files of the righ
   ];
   for (const name of refusedNames) {
     assert.equal(isFillDocumentFileName(name), false, JSON.stringify(name));
-    assert.equal(FILL_DOCUMENT_FILE_NAME_PATTERN.test(name), false, JSON.stringify(name));
+    assert.equal(PATTERN.test(name), false, JSON.stringify(name));
   }
   for (const value of [null, undefined, 1, {}, ["Resume.docx"]]) {
     assert.equal(isFillDocumentFileName(value), false);
@@ -290,7 +299,7 @@ test("an oversized base64 string is refused by length before its content is read
   );
 });
 
-test("the sent-document record holds ids and hashes only, in one canonical form", () => {
+test("the sent-document record holds ids, hashes and the issued name, in one canonical form", () => {
   const serialized = serializeFillSentDocumentReference({
     artifactType: "RESUME",
     documentId: DOCUMENT_ID,

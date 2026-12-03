@@ -136,7 +136,10 @@ test("the route sends only a file name that passes the one strict pattern for it
     { artifactType: "RESUME", fileName: "Ada.Example-Resume.docx", base64: "UEsDBA==" },
     { artifactType: "RESUME", fileName: "Ada-Example-Cover-Letter.docx", base64: "UEsDBA==" },
     { artifactType: "RESUME", fileName: "apply-pilot-resume.docx", base64: "UEsDBA==" },
-    { artifactType: "RESUME", base64: "UEsDBA==" }
+    { artifactType: "RESUME", base64: "UEsDBA==" },
+    // A name is only ever checked against its own document type.
+    { fileName: "Ada-Example-Resume.docx", base64: "UEsDBA==" },
+    { artifactType: "PORTFOLIO", fileName: "Ada-Example-Resume.docx", base64: "UEsDBA==" }
   ]) {
     const handlers = createFillAttemptDocumentRouteHandlers(dependencies({ issueFillAttemptDocument: async () => issued as never }));
     const response = await handlers.GET(request(), context());
