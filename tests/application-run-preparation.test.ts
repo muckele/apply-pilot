@@ -10,14 +10,17 @@ import {
   classifyPreparationAcquisition,
   dailyCapWindowStart,
   evaluatePreparationGates,
+  FILL_MINIMUM_FIT_SCORE,
   isDailyCapReached,
   isExpiredPrepareLease,
   isLivePrepareLease,
+  PREPARATION_GATE_BLOCKERS,
   PREPARE_LEASE_MS,
   type PreparationCommitInput,
   type PreparationRunFence
 } from "@/lib/application-runs/preparation";
 import { buildCancelRunData } from "@/lib/application-runs/state-machine";
+import { gradeLetter } from "@/lib/jobs/grade";
 
 const NOW = new Date("2026-08-16T12:00:00.000Z");
 
@@ -294,25 +297,18 @@ test("lifecycle fields are authoritatively produced and cannot be overridden by 
   assert.deepEqual(commit.reviewReasons, ["evidence_gaps_present"]);
 });
 
-test("gate evaluation uses stable order and fails closed on null scores", () => {
+test("gate evaluation uses stable order and fails closed on a null fit", () => {
   const base = {
     hostBlocked: false,
     fitScore: 90,
-    matchConfidence: 90,
-    minimumFitScore: 85,
-    minimumConfidenceScore: 85,
     resumeSelectable: true,
     coverLetterRequired: true,
     coverLetterSelectable: true
   };
   assert.equal(evaluatePreparationGates(base), null);
-  assert.equal(evaluatePreparationGates({ ...base, fitScore: 85 }), null); // threshold is inclusive
 
   assert.equal(evaluatePreparationGates({ ...base, hostBlocked: true, fitScore: null }), "host_blocked");
-  assert.equal(evaluatePreparationGates({ ...base, fitScore: 84 }), "fit_below_threshold");
   assert.equal(evaluatePreparationGates({ ...base, fitScore: null }), "fit_below_threshold");
-  assert.equal(evaluatePreparationGates({ ...base, matchConfidence: null }), "match_confidence_below_threshold");
-  assert.equal(evaluatePreparationGates({ ...base, matchConfidence: 84 }), "match_confidence_below_threshold");
   assert.equal(evaluatePreparationGates({ ...base, resumeSelectable: false }), "resume_required");
   assert.equal(evaluatePreparationGates({ ...base, coverLetterSelectable: false }), "cover_letter_required");
   assert.equal(
@@ -321,13 +317,43 @@ test("gate evaluation uses stable order and fails closed on null scores", () => 
   );
 });
 
+// D040 (owner, 2026-12-03): Fill works on A and B matches, so Prepare needs a fit of 70 or more
+// (the grade scale's B boundary) on the current reviewed match. Match confidence is never a gate.
+test("D040: the fit gate is the grade scale's B boundary, 70, inclusive", () => {
+  assert.equal(FILL_MINIMUM_FIT_SCORE, 70);
+  assert.equal(gradeLetter(FILL_MINIMUM_FIT_SCORE), "B");
+  assert.equal(gradeLetter(FILL_MINIMUM_FIT_SCORE - 1), "C");
+
+  const base = {
+    hostBlocked: false,
+    fitScore: 90,
+    resumeSelectable: true,
+    coverLetterRequired: true,
+    coverLetterSelectable: true
+  };
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 69 }), "fit_below_threshold", "the highest C");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 54 }), "fit_below_threshold", "a D");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 0 }), "fit_below_threshold");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 70 }), null, "the lowest B");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 84 }), null, "the highest B");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 85 }), null, "the lowest A");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 100 }), null);
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: null }), "fit_below_threshold", "no fit");
+});
+
+test("D040: match confidence is not one of the gate's blockers", () => {
+  assert.deepEqual([...PREPARATION_GATE_BLOCKERS], [
+    "host_blocked",
+    "fit_below_threshold",
+    "resume_required",
+    "cover_letter_required"
+  ]);
+});
+
 test("resume is checked before cover letter and blocks even when cover letter is optional", () => {
   const base = {
     hostBlocked: false,
     fitScore: 90,
-    matchConfidence: 90,
-    minimumFitScore: 85,
-    minimumConfidenceScore: 85,
     resumeSelectable: true,
     coverLetterRequired: false,
     coverLetterSelectable: false
@@ -340,9 +366,6 @@ test("missing resume still blocks when a required cover letter is also missing",
   const base = {
     hostBlocked: false,
     fitScore: 90,
-    matchConfidence: 90,
-    minimumFitScore: 85,
-    minimumConfidenceScore: 85,
     resumeSelectable: false,
     coverLetterRequired: true,
     coverLetterSelectable: false
@@ -350,17 +373,14 @@ test("missing resume still blocks when a required cover letter is also missing",
   assert.equal(evaluatePreparationGates(base), "resume_required");
 });
 
-test("null scores fail closed before document prerequisite gates", () => {
+test("a null or C fit fails closed before document prerequisite gates", () => {
   const base = {
     hostBlocked: false,
     fitScore: 90,
-    matchConfidence: 90,
-    minimumFitScore: 85,
-    minimumConfidenceScore: 85,
     resumeSelectable: false,
     coverLetterRequired: true,
     coverLetterSelectable: false
   };
   assert.equal(evaluatePreparationGates({ ...base, fitScore: null }), "fit_below_threshold");
-  assert.equal(evaluatePreparationGates({ ...base, matchConfidence: null }), "match_confidence_below_threshold");
+  assert.equal(evaluatePreparationGates({ ...base, fitScore: 69 }), "fit_below_threshold");
 });

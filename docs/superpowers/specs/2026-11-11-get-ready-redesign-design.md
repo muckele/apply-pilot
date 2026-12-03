@@ -1,6 +1,7 @@
 # Get ready to apply: one Apply page and an A–D grade on every job
 
 Status: **owner-approved 2026-11-11 as D036.**
+Amended 2026-12-03 by D040: this spec's "Assisted Fill needs an A" and Prepare's 85 fit and confidence rule are superseded. Fill now works on A and B matches (fit 70 or more on the current reviewed match), and match confidence is shown, never a gate. See `docs/APPLY_PILOT_DECISIONS.md`.
 Builds on D035 (the assisted-apply redesign). D035 fixed the Fill half of the journey (the control page). This design fixes the half before it: choosing a job, grading it, adding experience, writing documents and preparing.
 
 ## 1. Why

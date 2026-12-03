@@ -19,7 +19,7 @@ const QUESTION = "Prepare sends this job, your résumé, your job preferences fr
 const KEY = `application-run-create:${APPLICATION_ID}`;
 
 const READY_INPUT: ReadyListInput = {
-  fitScore: 90, confidenceScore: 88, hasCurrentMatch: true, resume: "ready", cover: "ready",
+  fitScore: 90, hasCurrentMatch: true, resume: "ready", cover: "ready",
   coverRequired: true, fillMode: "PREPARE_ONLY", hostBlocked: false,
   details: { confirmed: 6, total: 10, missing: [] }
 };
@@ -180,10 +180,10 @@ test("Cancel sends nothing", async () => {
 
 test("fit_below_threshold shows its copy and Go to step 1", async () => {
   const recorded = recorder();
-  await withStep(props({ readyList: buildReadyList({ ...READY_INPUT, fitScore: 84 }) }), recorded.fetchImpl, async (harness) => {
+  await withStep(props({ readyList: buildReadyList({ ...READY_INPUT, hasCurrentMatch: false }) }), recorded.fetchImpl, async (harness) => {
     const line = harness.container.querySelector('[data-ready-line="fit_below_threshold"]');
     assert.equal(line?.getAttribute("data-ok"), "false");
-    assert.match(line?.textContent ?? "", /The job's current fit score does not meet the existing policy threshold\./u);
+    assert.match(line?.textContent ?? "", /Fill works on A and B matches\. Check your match in step 1\./u);
     const fix = line?.querySelector("a");
     assert.equal(fix?.textContent, "Go to step 1");
     assert.equal(fix?.getAttribute("href"), "#step-1");
@@ -191,6 +191,23 @@ test("fit_below_threshold shows its copy and Go to step 1", async () => {
     await harness.click(mainButton(harness));
     assert.equal(harness.maybeButton("Confirm") === undefined, true);
     assert.deepEqual(recorded.calls, []);
+  });
+
+  // D040: a reviewed B is ready; a reviewed C keeps D037's message and points to Jobs.
+  await withStep(props({ readyList: buildReadyList({ ...READY_INPUT, fitScore: 72 }) }), recorder().fetchImpl, async (harness) => {
+    const line = harness.container.querySelector('[data-ready-line="fit_below_threshold"]');
+    assert.equal(line?.getAttribute("data-ok"), "true");
+    assert.match(line?.textContent ?? "", /Fit 72 \(needs 70\)/u);
+    assert.equal(mainButton(harness).disabled, false, "a B can be prepared");
+  });
+  await withStep(props({ readyList: buildReadyList({ ...READY_INPUT, fitScore: 60 }) }), recorder().fetchImpl, async (harness) => {
+    const line = harness.container.querySelector('[data-ready-line="fit_below_threshold"]');
+    assert.equal(line?.getAttribute("data-ok"), "false");
+    assert.match(line?.textContent ?? "", /This may not be a good fit\. Let's look at other jobs\./u);
+    const fix = line?.querySelector("a");
+    assert.equal(fix?.textContent, "Go to Jobs");
+    assert.equal(fix?.getAttribute("href"), "/jobs");
+    assert.equal(mainButton(harness).disabled, true, "a C can't be prepared");
   });
 
   // The server is the authority: its block shows the same copy and fix, even when the list looked ready.
@@ -203,7 +220,7 @@ test("fit_below_threshold shows its copy and Go to step 1", async () => {
     await harness.click(harness.button("Confirm"));
     await settle();
     const outcome = harness.container.querySelector("[data-prepare-outcome]");
-    assert.match(outcome?.textContent ?? "", /The job's current fit score does not meet the existing policy threshold\./u);
+    assert.match(outcome?.textContent ?? "", /Fill works on A and B matches\. Check your match in step 1\./u);
     assert.equal(outcome?.querySelector('a[href="#step-1"]')?.textContent, "Go to step 1");
     assert.equal(blocked.calls.some((call) => call.url === "/api/application-runs"), false, "an existing run is reused");
   });

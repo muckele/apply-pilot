@@ -7,12 +7,14 @@ import { buildReadyList, type ReadyListInput } from "@/lib/apply-page/ready-list
 
 const ALL_REASONS: PreparationBlockingReason[] = [
   ...PREPARATION_GATE_BLOCKERS,
+  // Retired by D040; runs blocked before it may still carry it.
+  "match_confidence_below_threshold",
   "automation_disabled", "automation_disabled_during_preparation", "daily_application_cap_reached",
   "ai_budget_exceeded", "ai_request_cost_limit", "ai_cost_confirmation_required", "ai_duplicate_in_progress"
 ];
 
 const base: ReadyListInput = {
-  fitScore: 88, confidenceScore: 90, hasCurrentMatch: true, resume: "ready",
+  fitScore: 88, hasCurrentMatch: true, resume: "ready",
   cover: "ready", coverRequired: true, fillMode: "PREPARE_ONLY", hostBlocked: false,
   details: { confirmed: 5, total: 5, missing: [] }
 };
@@ -23,26 +25,53 @@ test("every blocking reason has copy", () => {
   for (const reason of ALL_REASONS) assert.ok(PREPARE_BLOCKER_COPY[reason].text.length > 0);
 });
 
-test("everything in order is ready", () => {
+test("everything in order is ready, and confidence is not on the list (D040)", () => {
   const lines = buildReadyList(base);
   assert.deepEqual(lines.map((l) => l.key), [
-    "fit_below_threshold", "match_confidence_below_threshold", "resume_required",
+    "fit_below_threshold", "resume_required",
     "cover_letter_required", "host_blocked", "application_details"
   ]);
   assert.ok(lines.every((l) => l.ok && !l.blocking));
-  assert.equal(lines[0].text, "Fit 88 (needs 85)");
+  assert.equal(lines[0].text, "Fit 88 (needs 70)");
 });
 
-test("fit 84 blocks with a step-1 fix", () => {
-  const line = buildReadyList({ ...base, fitScore: 84 })[0];
-  assert.equal(line.ok, false);
-  assert.equal(line.blocking, true);
-  assert.equal(line.fix?.target, "step-1");
+// D040: Fill works on A and B matches (fit 70 or more on the current reviewed match).
+test("an A or a B is ready; a C or D blocks with D037's message and a way back to Jobs", () => {
+  const fit = (fitScore: number) => buildReadyList({ ...base, fitScore })[0];
+  for (const [score, text] of [[88, "Fit 88 (needs 70)"], [85, "Fit 85 (needs 70)"], [84, "Fit 84 (needs 70)"], [72, "Fit 72 (needs 70)"], [70, "Fit 70 (needs 70)"]] as const) {
+    const line = fit(score);
+    assert.deepEqual([line.ok, line.blocking, line.text, line.fix], [true, false, text, null], String(score));
+  }
+  for (const score of [69, 55, 54, 0]) {
+    const line = fit(score);
+    assert.deepEqual(
+      [line.ok, line.blocking, line.text, line.fix],
+      [false, true, "This may not be a good fit. Let's look at other jobs.", { label: "Go to Jobs", target: "jobs" }],
+      String(score)
+    );
+  }
 });
 
-test("no current match blocks fit and confidence", () => {
-  const lines = buildReadyList({ ...base, hasCurrentMatch: false });
-  assert.deepEqual(lines.slice(0, 2).map((l) => [l.ok, l.fix?.target]), [[false, "step-1"], [false, "step-1"]]);
+test("no current reviewed match blocks the fit line, however high the score, with a step-1 fix", () => {
+  for (const fitScore of [95, 72, null]) {
+    const line = buildReadyList({ ...base, fitScore, hasCurrentMatch: false })[0];
+    assert.equal(line.key, "fit_below_threshold");
+    assert.deepEqual([line.ok, line.blocking, line.text, line.fix], [
+      false, true, PREPARE_BLOCKER_COPY.fit_below_threshold.text, { label: "Go to step 1", target: "step-1" }
+    ], String(fitScore));
+  }
+  const noFit = buildReadyList({ ...base, fitScore: null })[0];
+  assert.deepEqual([noFit.ok, noFit.text], [false, PREPARE_BLOCKER_COPY.fit_below_threshold.text]);
+});
+
+test("the fit copy speaks plainly about A and B, and the retired confidence copy says it no longer applies", () => {
+  assert.equal(PREPARE_BLOCKER_COPY.fit_below_threshold.text, "Fill works on A and B matches. Check your match in step 1.");
+  assert.doesNotMatch(PREPARE_BLOCKER_COPY.fit_below_threshold.text, /threshold|policy|85/u);
+  assert.equal(
+    PREPARE_BLOCKER_COPY.match_confidence_below_threshold.text,
+    "An older rule on match confidence stopped this. It no longer applies, so you can prepare again."
+  );
+  assert.equal(PREPARE_BLOCKER_COPY.match_confidence_below_threshold.fix, null);
 });
 
 test("cover letter line only when required; missing sends to step 3", () => {

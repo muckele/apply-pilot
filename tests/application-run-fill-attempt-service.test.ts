@@ -2210,6 +2210,27 @@ test("QA-5 re-approval: an extension run doesn't wait for the review confirmatio
   assert.equal(unread.writes.length, 0);
 });
 
+test("D040: low plan confidence never stops an extension Fill; a session Fill keeps its review", async () => {
+  // Prepare still records planner_confidence_below_threshold against the stored minimum. Under D040
+  // confidence is never a gate for the extension: its run fills straight from REVIEW_REQUIRED.
+  const reviewReasons = ["planner_confidence_below_threshold"];
+  const extension = createFakeState({
+    policy: switchOffPolicy(),
+    run: createRun({ state: "REVIEW_REQUIRED", reviewReasons, reviewAcknowledgedAt: null }),
+    verified: savedAnswerPacket()
+  });
+  assert.equal((await extensionAcquire(extension)).attemptId, ATTEMPT_ID);
+  assert.equal(extension.run.state, "FILLING");
+
+  // The companion is unchanged: the user still confirms the review first.
+  const session = createFakeState({
+    run: createRun({ state: "REVIEW_REQUIRED", reviewReasons, reviewAcknowledgedAt: null }),
+    verified: savedAnswerPacket()
+  });
+  await assert.rejects(sessionAcquire(session), (error) => assertFillError(error, "FILL_REVIEW_REQUIRED", 409));
+  assert.equal(session.writes.length, 0);
+});
+
 test("QA-5 re-approval: a saved answer the user said no to anywhere in this run is left for them", async () => {
   const keys = ["1", "2"].map((digit) => digit.repeat(64));
   const verified = extensionPacket([
