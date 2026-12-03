@@ -8,6 +8,8 @@ import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
 import {
+  PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH,
+  PROTECTED_ATTACHMENT_FILE_NAME_PATTERN,
   PROTECTED_BROWSER_CAPABILITY_METHODS,
   protectedBrowserWorldBootstrapSource
 } from "@/lib/application-browser/protected-browser-world";
@@ -36,8 +38,8 @@ const BASELINE_MISMATCH_MESSAGE =
  * included in that reviewed change. Manual editing is intentional friction.
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
-  [SESSION_PATH]: "2578e9eda260f391488e78a8539f2c5ca5677184b4c0b6a90da83cf64e6b4bcf",
-  [WORLD_PATH]: "f748ef27298349edcbf49929da4f0badb16a8baa6d1df19fe8a543a97f18dcb5"
+  [SESSION_PATH]: "3c91f4377f1db80f76c03b2c039e5435b269a35cdcc439c5d6c207632ad22eab",
+  [WORLD_PATH]: "e26a8e8f9716340b8f6fce36cea5258c996c5ce892e2947d2b321ef8f56328a5"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [
@@ -1398,6 +1400,32 @@ test("the protected capability bootstrap exposes exactly the reviewed V2 methods
     ),
     "The generated protected-world bootstrap must receive the exact reviewed capability method list."
   );
+});
+
+// The world names attachments only by this exact anchored pattern: ASCII letters and digits in
+// hyphen-separated runs of at most 80 characters, then one of the two fixed suffixes. The
+// pattern lives in fill-document-delivery.ts so the route, the companion and the extension
+// share it; pinning its text here gives it the same friction as the sealed sources.
+const REVIEWED_ATTACHMENT_FILE_NAME_PATTERN =
+  "^(?:[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,79}-)?(?:Resume|Cover-Letter)\\.docx$";
+
+test("the world accepts attachment names only by the one reviewed strict pattern", () => {
+  assert.equal(PROTECTED_ATTACHMENT_FILE_NAME_PATTERN, REVIEWED_ATTACHMENT_FILE_NAME_PATTERN);
+  assert.equal(PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH, 98);
+  const bootstrap = protectedBrowserWorldBootstrapSource();
+  assert.ok(
+    bootstrap.includes('"attachmentFileNamePattern":' + JSON.stringify(REVIEWED_ATTACHMENT_FILE_NAME_PATTERN)),
+    "The generated protected-world bootstrap must receive the exact reviewed attachment-name pattern."
+  );
+  assert.ok(bootstrap.includes('"attachmentFileNameMaxLength":98'));
+  assert.equal(bootstrap.includes("attachmentFileNames"), false);
+  const pattern = new RegExp(REVIEWED_ATTACHMENT_FILE_NAME_PATTERN, "u");
+  for (const name of ["Resume.docx", "Cover-Letter.docx", "Ada-Example-Resume.docx", "Ada-Example-Cover-Letter.docx"]) {
+    assert.ok(pattern.test(name), name);
+  }
+  for (const name of ["../Resume.docx", "a.b-Resume.docx", "a b-Resume.docx", "a--b-Resume.docx", "Resume.docx\n", "a\\b-Resume.docx"]) {
+    assert.equal(pattern.test(name), false, JSON.stringify(name));
+  }
 });
 
 test("an extra protected capability method is rejected", () => {

@@ -217,7 +217,7 @@ test("fill writer proposals are frozen to the exact shape each writable type acc
     [{ kind: "SCALAR", value: "resume.docx" }, "FILE_UPLOAD"],
     [{ ...document, extra: true }, "FILE_UPLOAD"],
     [document, "TEXT"],
-    [{ kind: "FILE", fileName: "apply-pilot-resume.docx" }, "FILE_UPLOAD"]
+    [{ kind: "FILE", fileName: "Ada-Example-Resume.docx" }, "FILE_UPLOAD"]
   ] as const) {
     assertDomainRejects(() => parseFillWriterProposal(proposal, fieldType));
   }
@@ -226,7 +226,7 @@ test("fill writer proposals are frozen to the exact shape each writable type acc
 test("the companion's write request for a file upload is the verified FILE proposal, shape-checked", () => {
   const file = {
     kind: "FILE",
-    fileName: "apply-pilot-resume.docx",
+    fileName: "Ada-Example-Resume.docx",
     mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     byteLength: 3,
     sha256: "a".repeat(64),

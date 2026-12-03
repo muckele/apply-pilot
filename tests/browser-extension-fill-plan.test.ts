@@ -247,7 +247,7 @@ function delivery(overrides: Record<string, unknown> = {}) {
     artifactType: "RESUME",
     documentId: RESUME_REFERENCE.documentId,
     contentHash: RESUME_REFERENCE.contentHash,
-    fileName: "apply-pilot-resume.docx",
+    fileName: "Ada-Example-Resume.docx",
     mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     byteLength: DOCX.length,
     sha256: DOCX_SHA,
@@ -279,7 +279,7 @@ test("a résumé field is planned as its approved reference, and becomes the FIL
     fieldType: "FILE_UPLOAD",
     proposal: {
       kind: "FILE",
-      fileName: "apply-pilot-resume.docx",
+      fileName: "Ada-Example-Resume.docx",
       mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
       byteLength: DOCX.length,
       sha256: DOCX_SHA,
@@ -298,6 +298,30 @@ test("a wrong hash, a wrong size or another document is refused before any write
     delivery({ fileName: "resume.docx" })
   ]) {
     await assert.rejects(resolveDocumentWrites(plan.writes, async () => bad), FillDocumentDeliveryError);
+  }
+});
+
+test("the service worker checks the applicant-named file against the one strict pattern before any write", async () => {
+  const plan = planFillWrites(acquisition({ eligibleFields: [fileField] }), fileBindings);
+  for (const fileName of ["Resume.docx", "Zoe-Odegard-Lee-Resume.docx"]) {
+    const { writes } = await resolveDocumentWrites(plan.writes, async () => delivery({ fileName }));
+    assert.equal((writes[0].proposal as { fileName: string }).fileName, fileName);
+  }
+  for (const fileName of [
+    "../Ada-Resume.docx",
+    "Ada.Example-Resume.docx",
+    "Ada/Example-Resume.docx",
+    "Ada Example-Resume.docx",
+    "Ada\u0000-Resume.docx",
+    "Ada-Example-Cover-Letter.docx",
+    "apply-pilot-resume.docx",
+    `${"A".repeat(81)}-Resume.docx`
+  ]) {
+    await assert.rejects(
+      resolveDocumentWrites(plan.writes, async () => delivery({ fileName })),
+      (error: unknown) => error instanceof FillDocumentDeliveryError && error.reason === "file name",
+      JSON.stringify(fileName)
+    );
   }
 });
 

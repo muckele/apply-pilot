@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { z } from "zod";
 
 import { PublicApiError } from "@/lib/api-errors";
+import { buildApplicationDetailsView, type ApplicationDetailRow } from "@/lib/application-details";
 import {
   computeApplicationAnswerProposalHash,
   parseCompatibleApplicationAnswerProposal
@@ -21,6 +22,7 @@ import {
   FILL_DOCUMENT_MAX_BYTES,
   FILL_DOCUMENT_MEDIA_TYPE,
   serializeFillSentDocumentReference,
+  type FillDocumentApplicantName,
   type FillDocumentArtifactType,
   type FillDocumentDelivery
 } from "@/lib/application-runs/fill-document-delivery";
@@ -329,6 +331,40 @@ async function lockDocumentText(
   return rows[0].content;
 }
 
+// The applicant's own confirmed name, read the way their application details show it: a name
+// counts only when exactly one active, unmasked saved row gives it. It names the file and
+// nothing else; with no confirmed name the file is plain "Resume.docx".
+const CONTACT_ROW_LIMIT = 256;
+
+async function readConfirmedApplicantName(
+  tx: ApplicationRunAnswerPacketTransaction,
+  userId: string
+): Promise<FillDocumentApplicantName | null> {
+  // Only rows that can count: active and unmasked (a masked row stays out of Fill).
+  const rows: ApplicationDetailRow[] = await tx.applicationAnswer.findMany({
+    where: { userId, category: "CONTACT", isActive: true, sensitive: false },
+    select: {
+      id: true,
+      category: true,
+      question: true,
+      normalizedQuestion: true,
+      answer: true,
+      sensitive: true,
+      isActive: true,
+      updatedAt: true
+    },
+    orderBy: { id: "asc" },
+    take: CONTACT_ROW_LIMIT + 1
+  });
+  if (!Array.isArray(rows) || rows.length > CONTACT_ROW_LIMIT) return null;
+  const view = buildApplicationDetailsView({ contactInfo: null, rows });
+  const confirmed = (key: "firstName" | "lastName" | "fullName"): string | null => {
+    const field = view.fields.find((candidate) => candidate.key === key);
+    return field?.status === "CONFIRMED" && field.value ? field.value : null;
+  };
+  return { firstName: confirmed("firstName"), lastName: confirmed("lastName"), fullName: confirmed("fullName") };
+}
+
 export function createFillAttemptDocumentService(dependencies: FillAttemptDocumentServiceDependencies = {}) {
   const prismaClient = dependencies.prismaClient ?? prisma;
   const env = dependencies.env ?? process.env;
@@ -409,7 +445,8 @@ export function createFillAttemptDocumentService(dependencies: FillAttemptDocume
         }
 
         const fileSha256 = sha256Hex(bytes);
-        const fileName = fillDocumentFileName(document.artifactType);
+        // Named after the applicant, so the employer sees "<First>-<Last>-Resume.docx".
+        const fileName = fillDocumentFileName(document.artifactType, await readConfirmedApplicantName(tx, run.userId));
         const artifactReference = serializeFillSentDocumentReference({
           artifactType: document.artifactType,
           documentId: document.documentId,

@@ -8,6 +8,10 @@ import {
   MAX_FORMS,
   MAX_SECTIONS_PER_FORM
 } from "@/lib/application-runs/form-inspection";
+import {
+  FILL_DOCUMENT_FILE_NAME_MAX_LENGTH,
+  FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE
+} from "@/lib/application-runs/fill-document-delivery";
 
 export const PROTECTED_BROWSER_CAPABILITY_PROPERTY = "__applyPilotProtectedBrowserCapabilityV2";
 
@@ -45,11 +49,13 @@ const PROTECTED_MAX_CHECKBOX_GROUP_OPTION_KEYS = 20;
 export const PROTECTED_MAX_ATTACHMENT_BYTES = 2 * 1_024 * 1_024;
 export const PROTECTED_ATTACHMENT_MEDIA_TYPE =
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-// The only names the server's document export issues (lib/application-runs/document-export.ts).
-export const PROTECTED_ATTACHMENT_FILE_NAMES = [
-  "apply-pilot-resume.docx",
-  "apply-pilot-cover-letter.docx"
-] as const;
+// Attachments are named after the applicant: "<First>-<Last>-Resume.docx",
+// "<First>-<Last>-Cover-Letter.docx", or the plain suffix with no confirmed name. The world
+// checks the one strict pattern the server, the companion and the extension share (anchored,
+// ASCII letters and digits in hyphen-separated runs of at most 80 characters, then one of the
+// two fixed suffixes). The no-submit policy test pins its exact text.
+export const PROTECTED_ATTACHMENT_FILE_NAME_PATTERN = FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE;
+export const PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH = FILL_DOCUMENT_FILE_NAME_MAX_LENGTH;
 
 const PROTECTED_WORLD_LIMITS = {
   schemaVersion: FORM_INSPECTION_SCHEMA_VERSION,
@@ -64,7 +70,8 @@ const PROTECTED_WORLD_LIMITS = {
   maxCheckboxGroupOptionKeys: PROTECTED_MAX_CHECKBOX_GROUP_OPTION_KEYS,
   maxAttachmentBytes: PROTECTED_MAX_ATTACHMENT_BYTES,
   attachmentMediaType: PROTECTED_ATTACHMENT_MEDIA_TYPE,
-  attachmentFileNames: PROTECTED_ATTACHMENT_FILE_NAMES,
+  attachmentFileNamePattern: PROTECTED_ATTACHMENT_FILE_NAME_PATTERN,
+  attachmentFileNameMaxLength: PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH,
   operationWorkLimit: PROTECTED_BROWSER_OPERATION_WORK_LIMIT
 } as const;
 
@@ -190,6 +197,8 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeOptionValueGet = optionValueDescriptor.get;
     const nativeOptionDisabledGet = optionDisabledDescriptor.get;
     const limits = input.limits;
+    // Compiled once at install; a pattern that does not compile exposes no capability.
+    const attachmentFileNamePattern = new RegExp(limits.attachmentFileNamePattern, "u");
     type ProtectedWriterFieldType = (typeof limits.writableFieldTypes)[number];
     const classifyNativeWriterFieldType = [(
       control: Element,
@@ -2748,7 +2757,8 @@ function installProtectedBrowserWorld(input: Readonly<{
               proposal.kind === "FILE" &&
               proposal.mediaType === limits.attachmentMediaType &&
               typeof proposal.fileName === "string" &&
-              (limits.attachmentFileNames as readonly string[]).includes(proposal.fileName) &&
+              proposal.fileName.length <= limits.attachmentFileNameMaxLength &&
+              attachmentFileNamePattern.test(proposal.fileName) &&
               Number.isSafeInteger(proposal.byteLength) &&
               (proposal.byteLength as number) >= 1 &&
               (proposal.byteLength as number) <= limits.maxAttachmentBytes &&

@@ -1448,7 +1448,7 @@ function resumeAuthority(inspectionReport: ApplicationFormInspectionReport, prop
 
 const VERIFIED_FILE = {
   kind: "FILE",
-  fileName: "apply-pilot-resume.docx",
+  fileName: "Ada-Example-Resume.docx",
   mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   byteLength: 3,
   sha256: "a".repeat(64),

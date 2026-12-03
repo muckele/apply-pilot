@@ -24,11 +24,13 @@ function context(id = RUN_ID, fieldKey = FIELD_KEY) {
   return { params: Promise.resolve({ id, fieldKey }) };
 }
 
+const ISSUED = { artifactType: "RESUME", fileName: "Ada-Example-Resume.docx", base64: "UEsDBA==" };
+
 function dependencies(overrides: Record<string, unknown> = {}) {
   return {
     requireActor: async () => ({ userId: USER_ID, kind: "SESSION" as const, tokenId: null }),
     checkRateLimit: async () => undefined,
-    issueFillAttemptDocument: async () => ({ issued: true }) as never,
+    issueFillAttemptDocument: async () => ISSUED as never,
     ...overrides
   };
 }
@@ -40,7 +42,7 @@ test("the document route exposes GET only", () => {
 
 test("GET authenticates, validates, rate limits and returns the issued document uncached", async () => {
   const calls: unknown[] = [];
-  const issued = { artifactType: "RESUME", base64: "UEsDBA==" };
+  const issued = ISSUED;
   const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
     requireActor: async () => { calls.push("auth"); return { userId: USER_ID, kind: "SESSION" as const, tokenId: null }; },
     checkRateLimit: async (key: string, limit: number, windowMs: number) => { calls.push(["rate", key, limit, windowMs]); },
@@ -104,7 +106,7 @@ test("the signed-in session (the companion) and the extension's own token both f
     const calls: unknown[] = [];
     const handlers = createFillAttemptDocumentRouteHandlers(dependencies({
       requireActor: async () => actor,
-      issueFillAttemptDocument: async (input: unknown) => { calls.push(input); return { issued: true } as never; }
+      issueFillAttemptDocument: async (input: unknown) => { calls.push(input); return ISSUED as never; }
     }));
     const response = await handlers.GET(request(), context());
     assert.equal(response.status, 200, actor.kind);
@@ -116,5 +118,35 @@ test("the signed-in session (the companion) and the extension's own token both f
       actorKind: actor.kind,
       tokenId: actor.tokenId
     }]);
+  }
+});
+
+test("the route sends only a file name that passes the one strict pattern for its document", async () => {
+  for (const issued of [
+    { artifactType: "RESUME", fileName: "Resume.docx", base64: "UEsDBA==" },
+    { artifactType: "COVER_LETTER", fileName: "Ada-Example-Cover-Letter.docx", base64: "UEsDBA==" }
+  ]) {
+    const handlers = createFillAttemptDocumentRouteHandlers(dependencies({ issueFillAttemptDocument: async () => issued as never }));
+    const response = await handlers.GET(request(), context());
+    assert.equal(response.status, 200, issued.fileName);
+    assert.equal((await response.json()).fileName, issued.fileName);
+  }
+  for (const issued of [
+    { artifactType: "RESUME", fileName: "../Ada-Resume.docx", base64: "UEsDBA==" },
+    { artifactType: "RESUME", fileName: "Ada.Example-Resume.docx", base64: "UEsDBA==" },
+    { artifactType: "RESUME", fileName: "Ada-Example-Cover-Letter.docx", base64: "UEsDBA==" },
+    { artifactType: "RESUME", fileName: "apply-pilot-resume.docx", base64: "UEsDBA==" },
+    { artifactType: "RESUME", base64: "UEsDBA==" },
+    // A name is only ever checked against its own document type.
+    { fileName: "Ada-Example-Resume.docx", base64: "UEsDBA==" },
+    { artifactType: "PORTFOLIO", fileName: "Ada-Example-Resume.docx", base64: "UEsDBA==" }
+  ]) {
+    const handlers = createFillAttemptDocumentRouteHandlers(dependencies({ issueFillAttemptDocument: async () => issued as never }));
+    const response = await handlers.GET(request(), context());
+    assert.equal(response.status, 500, JSON.stringify(issued));
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    const body = await response.json();
+    assert.equal(body.code, "FILL_INTERNAL");
+    assert.equal(JSON.stringify(body).includes("UEsDBA"), false);
   }
 });
