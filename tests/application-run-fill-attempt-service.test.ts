@@ -2472,7 +2472,7 @@ const SENT_RESUME = JSON.stringify({
   contentHash: RESUME_HASH,
   fileSha256: "a".repeat(64),
   byteLength: 7_571,
-  fileName: "apply-pilot-resume.docx"
+  fileName: "Ada-Example-Resume.docx"
 });
 
 function createDocumentPacket(options: { acceptedFileTypes?: string[]; proposal?: unknown } = {}): VerifiedCurrentAnswerPacket {

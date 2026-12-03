@@ -23,6 +23,7 @@ import {
   protectedWriterTrapScript,
   type FormFillTrapSnapshot
 } from "./form-fill-fixtures";
+import { installDirectProtectedWorld } from "./protected-world-direct";
 
 // QA-2 (D-J): the protected writer attaches the exact approved résumé or cover letter to an
 // empty single-file input. Synthetic data: page only; nothing reaches the network.
@@ -41,7 +42,7 @@ function fileProposal(
 ): ProtectedCandidateFieldWriteRequest["proposal"] {
   return {
     kind: "FILE",
-    fileName: "apply-pilot-resume.docx",
+    fileName: "Ada-Example-Resume.docx",
     mediaType: DOCX,
     byteLength: bytes.byteLength,
     sha256: sha256(bytes),
@@ -185,7 +186,7 @@ test("the exact approved document is attached to an empty single-file input with
       { status: "FILLED" }
     );
     assert.deepEqual(await attachedFiles(value.page, "resume"), [{
-      name: "apply-pilot-resume.docx",
+      name: "Ada-Example-Resume.docx",
       type: DOCX,
       size: SYNTHETIC_DOCX.byteLength,
       base64: SYNTHETIC_DOCX.toString("base64")
@@ -217,7 +218,7 @@ test("an input that already holds a file is preserved", async () => {
     const before = await value.traps();
     const result = await value.session.writeCandidateField(
       value.correlated.candidate,
-      requestFor(fieldFor(value, "Cover letter"), fileProposal(SYNTHETIC_DOCX, { fileName: "apply-pilot-cover-letter.docx" }))
+      requestFor(fieldFor(value, "Cover letter"), fileProposal(SYNTHETIC_DOCX, { fileName: "Ada-Example-Cover-Letter.docx" }))
     );
     assert.deepEqual(result, { status: "PRESERVED_EXISTING" });
     assert.equal(JSON.stringify(result).includes("SECRET"), false);
@@ -337,9 +338,14 @@ test("oversized, mistyped or misnamed files are refused before they reach the pa
     fileProposal(SYNTHETIC_DOCX, { mediaType: "text/html" }),
     fileProposal(SYNTHETIC_DOCX, { fileName: "../resume.docx" }),
     fileProposal(SYNTHETIC_DOCX, { fileName: "resume.exe" }),
-    // Only the server's two fixed export names are accepted.
+    // Only applicant-named DOCX files that pass the one strict pattern are accepted.
     fileProposal(SYNTHETIC_DOCX, { fileName: "resume.pdf.docx" }),
     fileProposal(SYNTHETIC_DOCX, { fileName: "CON.docx" }),
+    fileProposal(SYNTHETIC_DOCX, { fileName: "apply-pilot-resume.docx" }),
+    fileProposal(SYNTHETIC_DOCX, { fileName: "Ada.Example-Resume.docx" }),
+    fileProposal(SYNTHETIC_DOCX, { fileName: "Ada/Example-Resume.docx" }),
+    fileProposal(SYNTHETIC_DOCX, { fileName: "Ada--Example-Resume.docx" }),
+    fileProposal(SYNTHETIC_DOCX, { fileName: `${"A".repeat(81)}-Resume.docx` }),
     fileProposal(SYNTHETIC_DOCX, { base64: "not base64!" }),
     fileProposal(SYNTHETIC_DOCX, { extra: true })
   ]) {
@@ -370,5 +376,73 @@ test("a directory picker stays manual and nothing is attached", async () => {
     assertNoInteractionAuthority(await value.traps());
   } finally {
     await cleanup(value);
+  }
+});
+
+test("the isolated world itself refuses any file name outside the one strict pattern", async () => {
+  // No session check in front: the world's own pattern is the last boundary.
+  const fixture = await createFormFillFixturePage(browser, undefined, fileWriterFixture());
+  const world = await installDirectProtectedWorld(fixture.page);
+  try {
+    for (const fileName of [
+      "../Ada-Resume.docx",
+      "..\\Ada-Resume.docx",
+      "Ada/Example-Resume.docx",
+      "Ada.Example-Resume.docx",
+      "Ada Example-Resume.docx",
+      "Ada\u0000-Resume.docx",
+      "Ada\r\n-Resume.docx",
+      "José-Resume.docx",
+      "Ada-Example-Resume.docx.exe",
+      "Ada-Example-resume.docx",
+      "-Resume.docx",
+      "Ada--Example-Resume.docx",
+      "apply-pilot-resume.docx",
+      `${"A".repeat(81)}-Resume.docx`,
+      `${"A".repeat(5_000)}-Resume.docx`,
+      ""
+    ]) {
+      const sealed = await world.readAndSeal("fixture.invalid");
+      const binding = sealed.bindingFor("Resume");
+      assert.deepEqual(
+        await world.call("writeCandidateField", {
+          candidateId: sealed.candidateId,
+          request: {
+            normalizedFieldKey: binding.normalizedFieldKey,
+            fieldFingerprint: binding.fieldFingerprint,
+            fieldType: "FILE_UPLOAD",
+            proposal: fileProposal(SYNTHETIC_DOCX, { fileName })
+          }
+        }),
+        { status: "FAILED", reason: "TARGET_INVALID" },
+        JSON.stringify(fileName)
+      );
+      assert.deepEqual(await attachedFiles(fixture.page, "resume"), []);
+    }
+    // The applicant-named file, and the plain name with no confirmed name, are attached.
+    for (const [question, id, fileName] of [
+      ["Resume", "resume", "Zoe-Odegard-Lee-Resume.docx"],
+      ["Cover letter", "cover", "Cover-Letter.docx"]
+    ] as const) {
+      const sealed = await world.readAndSeal("fixture.invalid");
+      const binding = sealed.bindingFor(question);
+      assert.deepEqual(
+        await world.call("writeCandidateField", {
+          candidateId: sealed.candidateId,
+          request: {
+            normalizedFieldKey: binding.normalizedFieldKey,
+            fieldFingerprint: binding.fieldFingerprint,
+            fieldType: "FILE_UPLOAD",
+            proposal: fileProposal(SYNTHETIC_DOCX, { fileName })
+          }
+        }),
+        { status: "FILLED" }
+      );
+      assert.deepEqual((await attachedFiles(fixture.page, id)).map((file) => file.name), [fileName]);
+    }
+    assertNoInteractionAuthority(await fixture.traps());
+  } finally {
+    await world.detach();
+    await fixture.page.context().close();
   }
 });

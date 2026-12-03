@@ -8,7 +8,7 @@ import {
 } from "@/lib/application-runs/fill-attempt-domain";
 import {
   expectedBase64Length,
-  FILL_DOCUMENT_FILE_NAMES,
+  isFillDocumentFileName,
   FILL_DOCUMENT_MAX_BYTES,
   FILL_DOCUMENT_MEDIA_TYPE,
   type FillDocumentArtifactType,
@@ -105,7 +105,6 @@ export function parseFillWriterProposal(value: unknown, fieldType: string): Fill
 
 const SHA256 = /^[a-f0-9]{64}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
-const documentFileNames = new Set<string>(Object.values(FILL_DOCUMENT_FILE_NAMES));
 
 // Shape and bounds of a write request's proposal. For FILE_UPLOAD the bytes were verified
 // against the acquired reference before this request was built; the world hashes them again.
@@ -119,8 +118,7 @@ export function parseFillWriteRequestProposal(value: unknown, fieldType: string)
     !isRecord(value) ||
     !hasExactKeys(value, ["kind", "fileName", "mediaType", "byteLength", "sha256", "base64"]) ||
     value.kind !== "FILE" ||
-    typeof value.fileName !== "string" ||
-    !documentFileNames.has(value.fileName) ||
+    !isFillDocumentFileName(value.fileName) ||
     value.mediaType !== FILL_DOCUMENT_MEDIA_TYPE ||
     typeof value.byteLength !== "number" ||
     !Number.isSafeInteger(value.byteLength) ||

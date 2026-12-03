@@ -147,7 +147,7 @@ function delivery(artifactType: "RESUME" | "COVER_LETTER", overrides: Partial<Re
     artifactType,
     documentId: artifactType === "RESUME" ? RESUME_ID : COVER_ID,
     contentHash: sha256(artifactType === "RESUME" ? RESUME_TEXT : COVER_TEXT),
-    fileName: artifactType === "RESUME" ? "apply-pilot-resume.docx" : "apply-pilot-cover-letter.docx",
+    fileName: artifactType === "RESUME" ? "Ada-Example-Resume.docx" : "Ada-Example-Cover-Letter.docx",
     mediaType: FILL_DOCUMENT_MEDIA_TYPE,
     byteLength: bytes.length,
     sha256: sha256(bytes),
@@ -366,7 +366,7 @@ function expectedFile(artifactType: "RESUME" | "COVER_LETTER") {
   const bytes = artifactType === "RESUME" ? resumeBytes : coverBytes;
   return {
     count: 1,
-    name: artifactType === "RESUME" ? "apply-pilot-resume.docx" : "apply-pilot-cover-letter.docx",
+    name: artifactType === "RESUME" ? "Ada-Example-Resume.docx" : "Ada-Example-Cover-Letter.docx",
     type: FILL_DOCUMENT_MEDIA_TYPE,
     size: bytes.length,
     sha: sha256(bytes)

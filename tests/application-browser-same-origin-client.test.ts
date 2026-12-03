@@ -1183,7 +1183,7 @@ function documentResponse(overrides: Record<string, unknown> = {}) {
     artifactType: "RESUME",
     documentId: "clw0000000000000000000009",
     contentHash: "c".repeat(64),
-    fileName: "apply-pilot-resume.docx",
+    fileName: "Ada-Example-Resume.docx",
     mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     byteLength: DOCX_BYTES.length,
     sha256: "a".repeat(64),

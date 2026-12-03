@@ -176,7 +176,15 @@
   // lib/application-runs/fill-document-delivery.ts
   var FILL_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
   var FILL_DOCUMENT_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-  var FILL_DOCUMENT_FILE_NAMES = Object.freeze({
+  var FILL_DOCUMENT_FILE_SUFFIXES = Object.freeze({
+    RESUME: "Resume.docx",
+    COVER_LETTER: "Cover-Letter.docx"
+  });
+  var FILL_DOCUMENT_NAME_PREFIX_MAX_LENGTH = 80;
+  var FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE = "^(?:[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,79}-)?(?:Resume|Cover-Letter)\\.docx$";
+  var FILL_DOCUMENT_FILE_NAME_PATTERN = new RegExp(FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE, "u");
+  var FILL_DOCUMENT_FILE_NAME_MAX_LENGTH = FILL_DOCUMENT_NAME_PREFIX_MAX_LENGTH + 1 + FILL_DOCUMENT_FILE_SUFFIXES.COVER_LETTER.length;
+  var LEGACY_FILL_DOCUMENT_FILE_NAMES = Object.freeze({
     RESUME: "apply-pilot-resume.docx",
     COVER_LETTER: "apply-pilot-cover-letter.docx"
   });
@@ -219,8 +227,37 @@
   function isByteLength(value) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= FILL_DOCUMENT_MAX_BYTES;
   }
-  function fillDocumentFileName(artifactType) {
-    return FILL_DOCUMENT_FILE_NAMES[artifactType];
+  var LATIN_LETTER_FOLDS = Object.freeze({
+    "ß": "ss",
+    "ẞ": "SS",
+    "æ": "ae",
+    "Æ": "AE",
+    "œ": "oe",
+    "Œ": "OE",
+    "ø": "o",
+    "Ø": "O",
+    "đ": "d",
+    "Đ": "D",
+    "ð": "d",
+    "Ð": "D",
+    "þ": "th",
+    "Þ": "Th",
+    "ł": "l",
+    "Ł": "L",
+    "ı": "i",
+    "ħ": "h",
+    "Ħ": "H",
+    "ŋ": "ng",
+    "Ŋ": "Ng",
+    "ĸ": "k",
+    "ſ": "s"
+  });
+  function isFillDocumentFileName(value, artifactType) {
+    if (typeof value !== "string" || value.length > FILL_DOCUMENT_FILE_NAME_MAX_LENGTH || !FILL_DOCUMENT_FILE_NAME_PATTERN.test(value)) return false;
+    if (artifactType === void 0) return true;
+    if (!isArtifactType(artifactType)) return false;
+    const suffix = FILL_DOCUMENT_FILE_SUFFIXES[artifactType];
+    return value === suffix || value.endsWith(`-${suffix}`);
   }
   function expectedBase64Length(byteLength) {
     return 4 * Math.ceil(byteLength / 3);
@@ -231,7 +268,7 @@
     if (!isArtifactType(artifactType)) refuse("artifact type");
     if (typeof documentId !== "string" || !DOCUMENT_ID.test(documentId)) refuse("document id");
     if (typeof contentHash !== "string" || !SHA2562.test(contentHash)) refuse("content hash");
-    if (fileName !== fillDocumentFileName(artifactType)) refuse("file name");
+    if (!isFillDocumentFileName(fileName, artifactType)) refuse("file name");
     if (mediaType !== FILL_DOCUMENT_MEDIA_TYPE) refuse("media type");
     if (!isByteLength(byteLength)) refuse("size");
     if (typeof sha256 !== "string" || !SHA2562.test(sha256)) refuse("file hash");

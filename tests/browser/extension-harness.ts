@@ -454,7 +454,7 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
         artifactType: "RESUME",
         documentId: SYNTHETIC_RESUME.id,
         contentHash: createHash("sha256").update(SYNTHETIC_RESUME.text).digest("hex"),
-        fileName: "apply-pilot-resume.docx",
+        fileName: "Ada-Example-Resume.docx",
         mediaType: FILL_DOCUMENT_MEDIA_TYPE,
         byteLength: resumeBytes.length,
         sha256: createHash("sha256").update(resumeBytes).digest("hex"),

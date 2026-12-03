@@ -2,7 +2,8 @@ import { randomBytes } from "node:crypto";
 import type { CDPSession, Page } from "playwright";
 
 import {
-  PROTECTED_ATTACHMENT_FILE_NAMES,
+  PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH,
+  PROTECTED_ATTACHMENT_FILE_NAME_PATTERN,
   PROTECTED_ATTACHMENT_MEDIA_TYPE,
   PROTECTED_BROWSER_CAPABILITY_METHODS,
   PROTECTED_MAX_ATTACHMENT_BYTES,
@@ -124,7 +125,8 @@ export type ProtectedCandidateFieldWriteRequest = Readonly<{
     // checks its size and SHA-256 itself before attaching anything.
     | Readonly<{
       kind: "FILE";
-      fileName: (typeof PROTECTED_ATTACHMENT_FILE_NAMES)[number];
+      // The applicant-named DOCX: PROTECTED_ATTACHMENT_FILE_NAME_PATTERN.
+      fileName: string;
       mediaType: typeof PROTECTED_ATTACHMENT_MEDIA_TYPE;
       byteLength: number;
       sha256: string;
@@ -338,7 +340,7 @@ const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
 const protectedWritableFieldTypes = new Set<string>(PROTECTED_WRITABLE_FIELD_TYPES);
 const protectedChoiceFieldTypes = new Set<string>(["SELECT_ONE", "RADIO_GROUP", "CHECKBOX_GROUP"]);
 const MAX_ATTACHMENT_BASE64_LENGTH = 4 * Math.ceil(PROTECTED_MAX_ATTACHMENT_BYTES / 3);
-const attachmentFileNames = new Set<string>(PROTECTED_ATTACHMENT_FILE_NAMES);
+const ATTACHMENT_FILE_NAME_PATTERN = new RegExp(PROTECTED_ATTACHMENT_FILE_NAME_PATTERN, "u");
 const BASE64_PATTERN = /^[A-Za-z0-9+/]*={0,2}$/u;
 
 // Shape and bounds only: the base64 length is checked before anything reads its content,
@@ -358,7 +360,8 @@ function parseAttachmentProposal(value: unknown): Extract<
     !BASE64_PATTERN.test(value.base64) ||
     value.mediaType !== PROTECTED_ATTACHMENT_MEDIA_TYPE ||
     typeof value.fileName !== "string" ||
-    !attachmentFileNames.has(value.fileName) ||
+    value.fileName.length > PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH ||
+    !ATTACHMENT_FILE_NAME_PATTERN.test(value.fileName) ||
     !Number.isSafeInteger(value.byteLength) ||
     (value.byteLength as number) < 1 ||
     (value.byteLength as number) > PROTECTED_MAX_ATTACHMENT_BYTES ||
@@ -367,7 +370,7 @@ function parseAttachmentProposal(value: unknown): Extract<
   ) return null;
   return Object.freeze({
     kind: "FILE" as const,
-    fileName: value.fileName as (typeof PROTECTED_ATTACHMENT_FILE_NAMES)[number],
+    fileName: value.fileName,
     mediaType: PROTECTED_ATTACHMENT_MEDIA_TYPE,
     byteLength: value.byteLength as number,
     sha256: value.sha256,

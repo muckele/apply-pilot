@@ -1095,7 +1095,7 @@ function delivery(overrides: Record<string, unknown> = {}) {
     artifactType: "RESUME",
     documentId: RESUME_REFERENCE.documentId,
     contentHash: RESUME_REFERENCE.contentHash,
-    fileName: "apply-pilot-resume.docx",
+    fileName: "Ada-Example-Resume.docx",
     mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     byteLength: DOCX.length,
     sha256: DOCX_SHA,
@@ -1106,7 +1106,7 @@ function delivery(overrides: Record<string, unknown> = {}) {
 
 const FILE_WRITE = {
   kind: "FILE",
-  fileName: "apply-pilot-resume.docx",
+  fileName: "Ada-Example-Resume.docx",
   mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   byteLength: DOCX.length,
   sha256: DOCX_SHA,
@@ -1148,7 +1148,12 @@ test("a wrong hash, a wrong size or another document attaches nothing and stops 
     ["wrong size", delivery({ byteLength: tampered.length, base64: tampered.toString("base64") })],
     ["other document", delivery({ documentId: "clw0000000000000000000010" })],
     ["other text", delivery({ contentHash: "d".repeat(64) })],
-    ["malformed", { ...delivery(), extra: true }]
+    ["malformed", { ...delivery(), extra: true }],
+    // The companion checks the applicant-named file against the one strict pattern too.
+    ["path in name", delivery({ fileName: "../Ada-Resume.docx" })],
+    ["dot in name", delivery({ fileName: "Ada.Example-Resume.docx" })],
+    ["cover-letter name", delivery({ fileName: "Ada-Example-Cover-Letter.docx" })],
+    ["old fixed name", delivery({ fileName: "apply-pilot-resume.docx" })]
   ] as const) {
     const value = harness({ acquired: documentAcquisition(), documents: [bad] });
     const result = await value.execute();

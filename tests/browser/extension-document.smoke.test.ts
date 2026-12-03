@@ -65,7 +65,7 @@ async function attached(page: Page, id: string) {
 function approvedResume() {
   return {
     count: 1,
-    name: "apply-pilot-resume.docx",
+    name: "Ada-Example-Resume.docx",
     type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     size: harness.resumeBytes.length,
     sha: sha256(harness.resumeBytes)

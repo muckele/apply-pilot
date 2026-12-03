@@ -214,7 +214,40 @@ function pendingStep(key: string, overrides: Record<string, unknown> = {}) {
   };
 }
 
+type ContactRow = {
+  id: string;
+  category: string;
+  question: string;
+  normalizedQuestion: string;
+  answer: string;
+  sensitive: boolean;
+  isActive: boolean;
+  updatedAt: Date;
+};
+
+function contactRow(id: string, question: string, answer: string, overrides: Partial<ContactRow> = {}): ContactRow {
+  return {
+    id,
+    category: "CONTACT",
+    question,
+    normalizedQuestion: question.toLowerCase(),
+    answer,
+    sensitive: false,
+    isActive: true,
+    updatedAt: DB_NOW,
+    ...overrides
+  };
+}
+
+// The applicant's own confirmed name (application details), as saved Answer Vault rows.
+const SAM_SYNTHETIC = [
+  contactRow("contact-first", "First name", "Sam"),
+  contactRow("contact-last", "Last name", "Synthetic"),
+  contactRow("contact-email", "Email address", "sam@example.test")
+];
+
 function fakeState(options: {
+  contactRows?: ContactRow[];
   run?: Record<string, unknown>;
   specs?: FieldSpec[];
   steps?: Array<Record<string, unknown>>;
@@ -231,7 +264,9 @@ function fakeState(options: {
     coverText: options.coverText ?? COVER_TEXT,
     stepUpdates: [] as Array<{ where: Record<string, unknown>; data: Record<string, unknown> }>,
     audits: [] as Array<Record<string, unknown>>,
-    operations: [] as string[]
+    operations: [] as string[],
+    contactRows: options.contactRows ?? SAM_SYNTHETIC,
+    contactQueries: [] as Array<{ sql: string; values: unknown[] }>
   };
   const tx = {
     $queryRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
@@ -250,6 +285,11 @@ function fakeState(options: {
         return values.includes(RESUME_ID)
           ? [{ id: RESUME_ID, userId: USER_ID, jobPostingId: JOB_ID, fullText: state.resumeText }]
           : [];
+      }
+      if (sql.includes("FROM \"ApplicationAnswer\"")) {
+        state.operations.push("read-name");
+        state.contactQueries.push({ sql, values });
+        return values.includes(USER_ID) && sql.includes("'CONTACT'") ? state.contactRows : [];
       }
       if (sql.includes("FROM \"GeneratedDocument\"")) {
         state.operations.push("lock-cover");
@@ -351,7 +391,7 @@ test("during a live attempt the approved résumé is issued once, with its exact
     artifactType: "RESUME",
     documentId: RESUME_ID,
     contentHash: RESUME_HASH,
-    fileName: "apply-pilot-resume.docx",
+    fileName: "Sam-Synthetic-Resume.docx",
     mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     byteLength: SAFE_DOCX.length,
     sha256: sha(SAFE_DOCX),
@@ -366,7 +406,7 @@ test("during a live attempt the approved résumé is issued once, with its exact
     contentHash: RESUME_HASH,
     fileSha256: sha(SAFE_DOCX),
     byteLength: SAFE_DOCX.length,
-    fileName: "apply-pilot-resume.docx"
+    fileName: "Sam-Synthetic-Resume.docx"
   });
   assert.equal(step.status, "PENDING");
   assert.deepEqual(fake.state.stepUpdates[0].where.artifactReference, null);
@@ -386,8 +426,83 @@ test("a cover-letter field is issued the run's selected cover letter", async () 
   const { service, rendered } = serviceFor(fake);
   const delivery = await service.issueFillAttemptDocument(input(COVER_KEY));
   assert.equal(delivery.artifactType, "COVER_LETTER");
-  assert.equal(delivery.fileName, "apply-pilot-cover-letter.docx");
+  assert.equal(delivery.fileName, "Sam-Synthetic-Cover-Letter.docx");
   assert.deepEqual(rendered, [{ artifactType: "COVER_LETTER", content: COVER_TEXT }]);
+});
+
+test("the file is named after the applicant's own confirmed name, read for that user only", async () => {
+  const fake = fakeState({
+    contactRows: [
+      contactRow("contact-first", "First name", "Zoë"),
+      contactRow("contact-last", "Last name", "Ødegård-Lee"),
+      contactRow("contact-full", "Full name", "Zoë Ann Ødegård-Lee")
+    ]
+  });
+  const { service } = serviceFor(fake);
+  const resume = await service.issueFillAttemptDocument(input());
+  assert.equal(resume.fileName, "Zoe-Odegard-Lee-Resume.docx");
+  const cover = await service.issueFillAttemptDocument(input(COVER_KEY));
+  assert.equal(cover.fileName, "Zoe-Odegard-Lee-Cover-Letter.docx");
+
+  // What was sent records the same name.
+  const step = fake.state.steps.find((candidate) => candidate.stepKey === `fill:${ATTEMPT_ID}:${RESUME_KEY}`)!;
+  assert.equal(parseFillSentDocumentReference(step.artifactReference).fileName, "Zoe-Odegard-Lee-Resume.docx");
+
+  assert.equal(fake.state.contactQueries.length, 2);
+  for (const query of fake.state.contactQueries) {
+    assert.ok(query.values.includes(USER_ID));
+    assert.match(query.sql, /"userId" = \?/);
+    assert.match(query.sql, /'CONTACT'/);
+  }
+  // The name is never written to the audit record.
+  assert.ok(!JSON.stringify(fake.state.audits).includes("Zo"));
+});
+
+test("with no confirmed name the file is plain Resume.docx or Cover-Letter.docx", async () => {
+  const cases: Array<[string, ContactRow[]]> = [
+    ["no saved name", []],
+    ["a masked name", [
+      contactRow("contact-first", "First name", "Sam", { sensitive: true }),
+      contactRow("contact-last", "Last name", "Synthetic", { sensitive: true })
+    ]],
+    ["a turned-off name", [
+      contactRow("contact-first", "First name", "Sam", { isActive: false }),
+      contactRow("contact-last", "Last name", "Synthetic", { isActive: false })
+    ]],
+    // Two saved first names and two saved last names: neither is the confirmed one.
+    ["duplicate names", [
+      contactRow("contact-first-a", "First name", "Sam"),
+      contactRow("contact-first-b", "Given name", "Samuel"),
+      contactRow("contact-last-a", "Last name", "Synthetic"),
+      contactRow("contact-last-b", "Surname", "Example")
+    ]],
+    ["only other details", [contactRow("contact-email", "Email address", "sam@example.test")]],
+    ["a name with nothing to keep", [contactRow("contact-full", "Full name", "李雷")]]
+  ];
+  for (const [label, contactRows] of cases) {
+    const fake = fakeState({ contactRows });
+    const { service } = serviceFor(fake);
+    assert.equal((await service.issueFillAttemptDocument(input())).fileName, "Resume.docx", label);
+    assert.equal((await service.issueFillAttemptDocument(input(COVER_KEY))).fileName, "Cover-Letter.docx", label);
+  }
+});
+
+test("a confirmed full name is used when first and last are not both confirmed", async () => {
+  const fake = fakeState({ contactRows: [contactRow("contact-full", "Full name", "Mary Jane Watson")] });
+  const { service } = serviceFor(fake);
+  assert.equal((await service.issueFillAttemptDocument(input())).fileName, "Mary-Jane-Watson-Resume.docx");
+});
+
+test("a hostile saved name cannot put a path or a dot into the issued file name", async () => {
+  const fake = fakeState({
+    contactRows: [
+      contactRow("contact-first", "First name", "../../etc"),
+      contactRow("contact-last", "Last name", "passwd.docx\r\nX-Evil: 1")
+    ]
+  });
+  const { service } = serviceFor(fake);
+  const delivery = await service.issueFillAttemptDocument(input());
+  assert.equal(delivery.fileName, "etc-passwd-docx-X-Evil-1-Resume.docx");
 });
 
 test("nothing is issued outside the run's own live attempt", async () => {
