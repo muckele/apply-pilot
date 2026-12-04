@@ -47,13 +47,54 @@ test("a work-authorization or sponsorship question asked the other way round is 
       assert.notEqual(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
     }
   }
+  // Help can turn it around too.
+  for (const [question, helpText] of [
+    ["Visa sponsorship required?", "Answer Yes if you do not require sponsorship"],
+    ["Visa sponsorship", "Answer Yes if you do not require sponsorship"],
+    ["Will you require visa sponsorship to work in the United States?", "Select No if you can't work without it"],
+    ["Are you legally authorized to work in the United States?", "Answer No if you are not"]
+  ] as const) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.notEqual(classify(question, { helpText, fieldType }).permittedDisposition, "PROPOSABLE", `${question} | ${helpText}`);
+    }
+  }
+  // Re-check R2: wordings that turn it around with no "not" at all.
+  for (const question of [
+    "Are you exempt from needing visa sponsorship?",
+    "Is visa sponsorship unnecessary for you?",
+    "Are you free from any requirement for visa sponsorship?",
+    "Are you independent of any visa sponsorship requirement?",
+    "Is your right to work in the United States free of sponsorship?"
+  ]) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.notEqual(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
+    }
+  }
   for (const question of [
     "Will you now or in the future require visa sponsorship to work in the United States?",
     "Will you now or in the future require sponsorship to work in the country for which you applied?",
     "Are you legally authorized to work in the United States?",
-    "Are you authorized to work in the country for which you applied?"
+    "Are you authorized to work in the country for which you applied?",
+    // Re-check R7: a trailing list of the answers is not the question asked the other way round.
+    "Are you authorized to work in the United States? (Yes/No)",
+    "Are you authorized to work in the United States? (Yes or No)",
+    "Will you now or in the future require visa sponsorship to work in the United States? (Y/N)",
+    "Will you now or in the future require visa sponsorship to work in the United States? Yes / No"
   ]) {
-    assert.equal(classify(question).permittedDisposition, "PROPOSABLE", question);
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.equal(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
+    }
+  }
+  assert.equal(
+    classify("Are you authorized to work in the United States?", { helpText: "(Yes/No)" }).permittedDisposition,
+    "PROPOSABLE"
+  );
+  // Only a trailing list of the two answers is set aside: a "no" anywhere else still counts.
+  for (const question of [
+    "Are you authorized to work in the United States with no restrictions? (Yes/No)",
+    "No sponsorship needed? (Yes/No)"
+  ]) {
+    assert.notEqual(classify(question).permittedDisposition, "PROPOSABLE", question);
   }
 });
 

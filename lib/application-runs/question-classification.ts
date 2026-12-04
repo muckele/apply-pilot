@@ -4543,6 +4543,44 @@ const SAVED_ANSWER_NEGATION_TOKENS = [
   "not", "no", "never", "nor", "neither", "without", "unable", "cannot", "cant", "dont", "doesnt",
   "isnt", "arent", "wont", "wouldnt", "t", "nt"
 ] as const;
+// And words that do it with no negation at all (re-check R2): "Are you exempt from needing
+// sponsorship?", "Is sponsorship unnecessary for you?", "free from", "independent of".
+const SAVED_ANSWER_REVERSING_TOKENS = [
+  "exempt", "exempted", "exemption", "exemptions", "unnecessary", "unneeded", "needless"
+] as const;
+const SAVED_ANSWER_REVERSING_PHRASES: readonly Tokens[] = [
+  ["free", "from"],
+  ["free", "of"],
+  ["independent", "of"],
+  ["independently", "of"]
+];
+// A trailing list of the two answers ("(Yes/No)", "Yes or No", "Y/N") names the choices; it is
+// not the question asked the other way round (re-check R7).
+const SAVED_ANSWER_TRAILING_ANSWER_LISTS: readonly Tokens[] = [
+  ["yes", "no"],
+  ["yes", "or", "no"],
+  ["no", "yes"],
+  ["no", "or", "yes"],
+  ["y", "n"]
+];
+
+function withoutTrailingAnswerList(tokens: Tokens): Tokens {
+  for (const list of SAVED_ANSWER_TRAILING_ANSWER_LISTS) {
+    const start = tokens.length - list.length;
+    if (start >= 0 && list.every((token, offset) => tokens[start + offset] === token)) return tokens.slice(0, start);
+  }
+  return tokens;
+}
+
+// Whether wording asks a work-authorization or sponsorship question the other way round.
+function turnsSavedAnswerAround(tokens: Tokens): boolean {
+  const asked = withoutTrailingAnswerList(tokens);
+  return (
+    containsAnyToken(asked, SAVED_ANSWER_NEGATION_TOKENS) ||
+    containsAnyToken(asked, SAVED_ANSWER_REVERSING_TOKENS) ||
+    containsAnyPhrase(asked, SAVED_ANSWER_REVERSING_PHRASES)
+  );
+}
 
 // Returns whether this reading's meaning lanes ask only the saved-answer question, and whether
 // they ask it at all.
@@ -4553,6 +4591,12 @@ function savedAnswerMeaning(
   const lanes = savedAnswerMeaningLanes(evidence);
   let found = false;
   const conflicting = { conflicting: true, found: false } as const;
+  // Help can turn the question around too ("Visa sponsorship required?" with "Answer Yes if you do
+  // not require sponsorship"): any negation in it keeps these two for the applicant (re-check R2).
+  if (
+    (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+    turnsSavedAnswerAround(evidence.help)
+  ) return conflicting;
   for (const tokens of lanes) {
     if (namesAnotherProtectedTopic(result.semanticFieldKey ?? "", tokens)) return conflicting;
     const sponsoredVisaStatus =
@@ -4571,7 +4615,7 @@ function savedAnswerMeaning(
     // require…?") would take the opposite of the truth, so any negation keeps it for the applicant.
     if (
       (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
-      containsAnyToken(tokens, SAVED_ANSWER_NEGATION_TOKENS)
+      turnsSavedAnswerAround(tokens)
     ) return conflicting;
     switch (result.classification) {
       case "WORK_AUTHORIZATION":
