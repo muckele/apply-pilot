@@ -70,7 +70,10 @@ export const WORK_AUTH_COUNTRIES = [
 // citizenship are never asked or stored (QA-1's Fill contract).
 export const WORK_AUTH_OPTIONS = ["Yes", "No"] as const;
 
-export const SPONSORSHIP_OPTIONS = ["No", "Yes"] as const;
+// Yes, then No, as WORK_AUTH_OPTIONS: the two questions sit together on the application details
+// page, and with opposite orders a click on the first option of each meant different answers
+// (2026-12-04). Validation is z.enum, so the order changes no saved answer.
+export const SPONSORSHIP_OPTIONS = ["Yes", "No"] as const;
 export const RELOCATE_OPTIONS = ["Yes", "No", "For the right role"] as const;
 export const START_OPTIONS = ["Immediately", "In 2 weeks", "In a month", "In 2 months or more"] as const;
 export const PREFER_NOT_TO_SAY = "Prefer not to say";

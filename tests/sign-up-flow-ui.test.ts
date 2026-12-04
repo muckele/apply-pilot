@@ -429,6 +429,8 @@ test("work authorization is a Yes or No for the chosen country, saved exactly as
 test("sponsorship, relocation and start date are saved exactly as given", async () => {
   const { harness, requests } = await mountFlow(signedInAt("sponsorship"));
   assert.equal(question(harness), "Will you now or in the future need visa sponsorship to work in the United States?");
+  // Yes, then No, as on the work-authorization screen before it (2026-12-04: it was No, Yes).
+  assert.deepEqual([...harness.container.querySelectorAll(".signup-option")].map((option) => option.textContent), ["Yes", "No"]);
   await harness.click(harness.button("No"));
   await harness.waitForText(/Would you relocate\?/u);
   await harness.click(harness.button("For the right role"));
