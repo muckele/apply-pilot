@@ -2818,8 +2818,8 @@ function detailsPageVault(input: Record<string, unknown>) {
     category: create.category,
     question: create.question,
     answer: create.answer,
-    sensitive: create.sensitive,
-    isActive: create.isActive,
+    sensitive: create.sensitive as boolean,
+    isActive: create.isActive as boolean,
     updatedAt: new Date("2026-12-04T10:00:00.000Z")
   }));
 }
