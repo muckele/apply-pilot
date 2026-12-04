@@ -39,7 +39,7 @@ const BASELINE_MISMATCH_MESSAGE =
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
   [SESSION_PATH]: "0226e120f459a5107b845ff63e90037e585eedc70e4996df2b756d8271794068",
-  [WORLD_PATH]: "0842941c7d312e35240e31bc1ee406c5a06d5640948d083ccc200f57f9c25a00"
+  [WORLD_PATH]: "e6b7648b9bfcf3ea646f0bbb179b9842d21a4a7136c2a675d4e6c76fba51ac2c"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [
@@ -1186,7 +1186,12 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
 // - (focused review, finding 4) no key send and no leaveSelect call inside a loop or a callback;
 //   leaveSelect called at its four places only; Escape only under "not sent yet, and the list is
 //   open", with the flag set right before it; the key loop is sendSelectKeys' own and the only
-//   loop around the key event; and `request`, `liveSelect`, `selectParts` and `pending` pinned too.
+//   loop around the key event; and `request`, `liveSelect`, `selectParts` and `pending` pinned too;
+// - (its fix check, N1-N7) a pending state is created only as one of the two reviewed objects and
+//   changed only by the reviewed property writes (the Escape flag only right before Escape); the
+//   caller's request is never written; `savedParts`, `selectOpen` and `selectValue` are pinned, and
+//   both matches use `pending.savedParts`; sendSelectKeys and leaveSelect are only called, straight
+//   from the writer (sendSelectKeys also from leaveSelect), never passed around.
 //
 // These rules are a best-effort syntax scan of one file, not a proof. They catch the plain forms
 // and the indirect forms listed below (security reviews, finding 5 and re-check R3), but
@@ -1345,7 +1350,76 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
       count: 3,
       allowLet: true,
       detail: "pending may only be the dropdown's or the typeahead's own pending state"
+    },
+    // The focused review's fix check (N3, N5).
+    savedParts: {
+      initializers: ["placeParts(context, savedPlace)", "placeParts(context, savedAnswer)"],
+      count: 2,
+      detail: "savedParts may only be the saved answer's parts"
+    },
+    selectOpen: {
+      initializers: ['[(): boolean => ariaTokenFor(context, selectInput, "aria-expanded") === "true"][0]'],
+      count: 1,
+      detail: "selectOpen may only read the dropdown's own aria-expanded"
+    },
+    selectValue: {
+      initializers: ["[(): string => nativeApply(nativeInputValueGet, selectInput, []) as string][0]"],
+      count: 1,
+      detail: "selectValue may only read the dropdown's own value"
     }
+  };
+  // A fresh pending state is exactly one of the two reviewed creations, property by property (N7).
+  const PENDING_CREATIONS = [
+    [
+      "candidateId: candidate.id", "normalizedFieldKey: target.normalizedFieldKey", "fieldFingerprint: target.fieldFingerprint",
+      "input: typeaheadInput", "saved: savedPlace", "savedParts", "typed", "trustedEpoch: trustedApplicantEpoch",
+      "existingElements", "namedBeforeTyping", 'phase: "TYPED"', "deadline: nativeNow() + limits.typeaheadOptionWaitMs",
+      "chosenParts: null"
+    ],
+    [
+      "candidateId: candidate.id", "normalizedFieldKey: target.normalizedFieldKey", "fieldFingerprint: target.fieldFingerprint",
+      "input: selectInput", "mode: selectParts.mode", "saved: savedAnswer", "savedParts", "typed",
+      "trustedEpoch: trustedApplicantEpoch", "startedAt: nativeNow()", "existingElements", 'phase: "OPENING"',
+      "deadline: nativeNow() + limits.typeaheadOptionWaitMs", "chosen: null", "closeKeysSent: false", "leaving: null"
+    ]
+  ].map((properties) => JSON.stringify([...properties].sort()));
+  // The only changes to a pending state, as `property=value` with all whitespace removed (N1).
+  const PENDING_WRITES = new Set([
+    'phase="ACTIVATED"', "chosenParts=match.parts", "deadline=nativeNow()+limits.typeaheadConfirmWaitMs",
+    'phase="CLOSING"', "leaving=leaving",
+    "deadline=Math.min(nativeNow()+limits.selectCloseWaitMs,pending.startedAt+limits.typeaheadOptionWaitMs+limits.typeaheadConfirmWaitMs+limits.selectCloseWaitMs)",
+    'phase="CHOSEN"', "chosen=selectMatch", "closeKeysSent=true"
+  ]);
+  // The identifier an expression is rooted at ("request" for `(request.proposal as X).value`).
+  const rootIdentifier = (expression: ts.Expression): string | null => {
+    let current: ts.Expression = expression;
+    for (;;) {
+      if (ts.isIdentifier(current)) return current.text;
+      if (ts.isPropertyAccessExpression(current) || ts.isElementAccessExpression(current)) current = current.expression;
+      else if (ts.isParenthesizedExpression(current) || ts.isAsExpression(current) || ts.isNonNullExpression(current) || ts.isTypeAssertionExpression(current)) current = current.expression;
+      else return null;
+    }
+  };
+  // The nearest function around a node.
+  const nearestFunction = (node: ts.Node): ts.Node | undefined => {
+    for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+      if (ts.isFunctionLike(current)) return current;
+    }
+    return undefined;
+  };
+  const isWriterMethod = (node: ts.Node | undefined): boolean =>
+    node !== undefined && ts.isMethodDeclaration(node) && staticName(node.name) === "writeCandidateField";
+  const isDeclaredArrow = (node: ts.Node | undefined, name: string): boolean => {
+    const list = node?.parent;
+    const access = list?.parent;
+    const declaration = access?.parent;
+    return (
+      node !== undefined && ts.isArrowFunction(node) &&
+      list !== undefined && ts.isArrayLiteralExpression(list) &&
+      access !== undefined && ts.isElementAccessExpression(access) &&
+      declaration !== undefined && ts.isVariableDeclaration(declaration) &&
+      ts.isIdentifier(declaration.name) && declaration.name.text === name
+    );
   };
   let leaveSelectCalls = 0;
   // Whether a call sits in a loop, or in a function passed to another call, inside the writer.
@@ -2018,14 +2092,82 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
           pinnedWriterBindingCounts.set(node.text, seen);
         }
       }
-      // A `let` pin (the pending state) is only ever set to a fresh state object.
+      // A `let` pin (the pending state) is only ever set to a fresh state object, exactly one of
+      // the reviewed creations.
       if (
         ts.isBinaryExpression(parent) &&
         parent.left === node &&
         parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
         parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
-        !(pin.allowLet === true && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(parent.right))
+        !(
+          pin.allowLet === true &&
+          parent.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+          ts.isObjectLiteralExpression(parent.right) &&
+          PENDING_CREATIONS.includes(JSON.stringify(
+            parent.right.properties.map((property) => property.getText(source).replace(/\s+/gu, " ")).sort()
+          ))
+        )
       ) addViolation(node, pin.detail);
+    }
+    // A pending state changes only at its reviewed places (N1), and the caller's request never
+    // changes (N2).
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+      node.operatorToken.kind <= ts.SyntaxKind.LastAssignment && enclosingWriter(node)) {
+      const root = rootIdentifier(node.left);
+      if (root === "request" || root === "value") addViolation(node, "the caller's request may not be changed");
+      if (root === "pending" && !ts.isIdentifier(node.left)) {
+        const write = ts.isPropertyAccessExpression(node.left) && ts.isIdentifier(node.left.expression)
+          ? `${node.left.name.text}=${node.right.getText(source)}`.replace(/\s+/gu, "")
+          : "<other>";
+        let allowed = node.operatorToken.kind === ts.SyntaxKind.EqualsToken && PENDING_WRITES.has(write);
+        if (allowed && write === "closeKeysSent=true") {
+          // Only right before Escape, under its guard.
+          const statement = node.parent;
+          const block = statement?.parent;
+          const guard = block?.parent;
+          allowed = statement !== undefined && ts.isExpressionStatement(statement) &&
+            block !== undefined && ts.isBlock(block) && block.statements[0] === statement &&
+            guard !== undefined && ts.isIfStatement(guard) && guard.thenStatement === block &&
+            JSON.stringify([...conjuncts(guard.expression)].sort()) === JSON.stringify(["!pending.closeKeysSent", "selectOpen()"]);
+        }
+        if (!allowed) addViolation(node, "pending's state may only change at its reviewed places");
+      }
+    }
+    if ((ts.isPrefixUnaryExpression(node) || ts.isPostfixUnaryExpression(node)) && enclosingWriter(node) &&
+      (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)) {
+      const root = rootIdentifier(node.operand);
+      if (root === "pending") addViolation(node, "pending's state may only change at its reviewed places");
+      if (root === "request" || root === "value") addViolation(node, "the caller's request may not be changed");
+    }
+    if (ts.isDeleteExpression(node) && enclosingWriter(node)) {
+      const root = rootIdentifier(node.expression);
+      if (root === "pending") addViolation(node, "pending's state may only change at its reviewed places");
+      if (root === "request" || root === "value") addViolation(node, "the caller's request may not be changed");
+    }
+    // The matches use the saved answer's own parts (N4).
+    if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && enclosingWriter(node)) {
+      const args = node.arguments.map((argument) => argument.getText(source)).join(", ");
+      if (node.expression.text === "matchSelectOption" && args !== "context, listed, pending.savedParts") {
+        addViolation(node, "the dropdown's match must use the saved answer's parts");
+      }
+      if (node.expression.text === "matchTypeaheadOption" && args !== "context, options, pending.savedParts") {
+        addViolation(node, "the typeahead's match must use the saved place's parts");
+      }
+    }
+    // sendSelectKeys and leaveSelect are only called, never passed around; leaveSelect only straight
+    // from the writer, sendSelectKeys from the writer or leaveSelect (N6).
+    if (ts.isIdentifier(node) && (node.text === "leaveSelect" || node.text === "sendSelectKeys") && enclosingWriter(node)) {
+      const parent = node.parent;
+      const declared = ts.isVariableDeclaration(parent) && parent.name === node;
+      const called = ts.isCallExpression(parent) && parent.expression === node;
+      if (!declared && !called) addViolation(node, `${node.text} may only be called`);
+      if (called) {
+        const owner = nearestFunction(parent);
+        const direct = node.text === "leaveSelect"
+          ? isWriterMethod(owner)
+          : isWriterMethod(owner) || isDeclaredArrow(owner, "leaveSelect");
+        if (!direct) addViolation(node, `${node.text} may only be called directly in the writer${node.text === "sendSelectKeys" ? " or leaveSelect" : ""}`);
+      }
     }
     // Leaving the field (which may send Escape) happens at its four reviewed places only, never in
     // a loop or a callback (focused review, finding 4).
@@ -2627,6 +2769,42 @@ test("representative widened activations, other page actions and other events ar
       "a shadowed pending",
       "              if (!selectOpen()) sendSelectKeys(false);",
       /pending may only be the dropdown's or the typeahead's own pending state/u
+    ],
+    // The focused review's fix check (N1-N7).
+    [
+      "the Escape flag reset",
+      "              if (!pending.closeKeysSent && selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+      /pending's state may only change at its reviewed places/u
+    ],
+    [
+      "the approved answer changed in place",
+      "            const savedAnswer = (request.proposal as Readonly<{ value: string }>).value;",
+      /the caller's request may not be changed/u
+    ],
+    [
+      "other parts to match",
+      "              const savedParts = placeParts(context, savedAnswer);",
+      /savedParts may only be the saved answer's parts/u
+    ],
+    [
+      "a match against other parts",
+      "matchSelectOption(context, listed, pending.savedParts)",
+      /the dropdown's match must use the saved answer's parts/u
+    ],
+    [
+      "a list always open",
+      'const selectOpen = [(): boolean => ariaTokenFor(context, selectInput, "aria-expanded") === "true"][0];',
+      /selectOpen may only read the dropdown's own aria-expanded/u
+    ],
+    [
+      "leaving through a wrapper",
+      '              if (nativeNow() >= pending.deadline) return leaveSelect("NO_MATCHING_OPTION");',
+      /leaveSelect may only be called directly in the writer/u
+    ],
+    [
+      "a pending state rebuilt",
+      "              const openList = reactSelectListbox(context, selectInput, selectParts);",
+      /pending may only be the dropdown's or the typeahead's own pending state/u
     ]
   ];
   const replacements: Record<string, string> = {
@@ -2675,7 +2853,18 @@ test("representative widened activations, other page actions and other events ar
       "              if (selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
     "a dropdown read as another kind": '            const selectParts = { ...liveSelect, mode: "SEARCHABLE" as const };',
     "a shadowed pending":
-      "              if (!selectOpen()) sendSelectKeys(false);\n              { const pending = null; if (pending === null) { if (!selectOpen()) sendSelectKeys(false); } }"
+      "              if (!selectOpen()) sendSelectKeys(false);\n              { const pending = null; if (pending === null) { if (!selectOpen()) sendSelectKeys(false); } }",
+    "the Escape flag reset":
+      "              pending.closeKeysSent = false;\n              if (!pending.closeKeysSent && selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+    "the approved answer changed in place":
+      '            (request.proposal as { value: string }).value = "No";\n            const savedAnswer = (request.proposal as Readonly<{ value: string }>).value;',
+    "other parts to match": '              const savedParts = placeParts(context, "No");',
+    "a match against other parts": 'matchSelectOption(context, listed, placeParts(context, "No"))',
+    "a list always open": "const selectOpen = [(): boolean => true][0];",
+    "leaving through a wrapper":
+      '              const leaveOnce = [() => leaveSelect("NO_MATCHING_OPTION")][0];\n              if (nativeNow() >= pending.deadline) { leaveOnce(); return leaveOnce(); }',
+    "a pending state rebuilt":
+      '              pending = { ...pending, savedParts: placeParts(context, "No") };\n              const openList = reactSelectListbox(context, selectInput, selectParts);'
   };
   for (const [label, original, expected] of variants) {
     assert.ok(source.includes(original.replaceAll("\\n", "\n")), `${label}: fixture anchor exists`);
