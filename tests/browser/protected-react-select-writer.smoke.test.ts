@@ -380,21 +380,42 @@ test("the phone's Country, already set by the phone widget, is kept; Fill sends 
   }
 });
 
-test("an empty phone Country takes the saved Country: the one option that is it with its dialling code", async () => {
+// Security review 2: choosing a Country in Greenhouse's phone fieldset makes the page move the
+// cursor into the phone box. So Fill never picks the phone's own Country: it is kept when the phone
+// widget set it, and otherwise left for the applicant.
+test("an empty phone Country is left for the applicant: Fill sends it nothing, so the cursor never moves", async () => {
   const fixture = await openForm(greenhouseForm());
   try {
+    await fixture.page.focus("#first_name");
+    const before = await traps(fixture);
     const { result } = await writeSelect(fixture, "Country*", "United States");
-    assert.deepEqual(result, { status: "FILLED" });
-    // Greenhouse shows the chosen country as its flag and dialling code.
-    assert.equal((await shown(fixture, "country")).value, "+1");
+    assert.deepEqual(result, { status: "MANUAL", reason: "UNWRITABLE" });
+    assert.deepEqual(await shown(fixture, "country"), { value: null, typed: "", open: false });
     const snapshot = await traps(fixture);
-    assert.deepEqual(snapshot.selections, [{ id: "country", value: "us" }], "never the Minor Outlying Islands");
-    assertOnlyFillKeys(snapshot, "country", OPEN_KEYS);
-    // Greenhouse's own reaction to a chosen Country moves the cursor to the phone box; Fill itself
-    // never focuses anything.
-    assert.equal(snapshot.pageFocusCalls, 1);
-    assert.deepEqual(snapshot.focusTargets, ["phone"]);
-    assertNothingElse(snapshot, fixture, { focus: 1 });
+    assert.deepEqual(snapshot.keys, []);
+    assert.deepEqual(snapshot.clicks, []);
+    assert.deepEqual(snapshot.selections, []);
+    assert.equal(snapshot.pageFocusCalls, 0);
+    assert.equal(snapshot.focus, before.focus, "focus never moved");
+    assert.equal(await fixture.page.evaluate(() => document.activeElement?.id), "first_name");
+  } finally {
+    await close(fixture);
+  }
+});
+
+// Security review 7: a dropdown that can't be typed into, outside the application form, stays as
+// unseen as it always was; the page still reads.
+test("a hidden dropdown input outside the form doesn't stop the form from being read", async () => {
+  const fixture = await openForm({
+    fields: [
+      workAuthField(),
+      { kind: "select", label: "Sort jobs by", field: { id: "outside_sort", kind: "fixed", searchable: false, options: [{ label: "Newest", value: "n" }] } }
+    ],
+    script: `document.body.prepend(document.querySelector('[data-react-select="outside_sort"]').closest(".field-wrapper"));`
+  });
+  try {
+    const fields = await readFields(fixture);
+    assert.deepEqual(fields.questions, [WORK_AUTH_READ]);
   } finally {
     await close(fixture);
   }

@@ -54,8 +54,8 @@ import {
   type ApplicationQuestionClassification
 } from "@/lib/application-runs/question-classification";
 import {
+  extractQuestionJurisdictions,
   jobLocationCountry,
-  refersToJobCountry,
   selectJurisdictionMatches
 } from "@/lib/application-runs/saved-answer-jurisdiction";
 import { assertRunTransition } from "@/lib/application-runs/state-machine";
@@ -1106,8 +1106,10 @@ function answerVaultResolution(
   // A contact field the applicant has not confirmed keeps saying so (D034).
   const noSourceReason = expectedCategory === "CONTACT" ? "UNCONFIRMED_APPLICANT_CONTACT" : "NO_ELIGIBLE_SOURCE";
   const { considered, matching } = eligibleSources(field, candidates, expectedCategory, jobCountry);
+  // A work-authorization or sponsorship question that names no country ("the country for which you
+  // applied", or none at all) is answered for the job's own country.
   const asksJobCountry = COUNTRY_SCOPED_CLASSIFICATIONS.has(field.classification) &&
-    refersToJobCountry(field.question ?? field.normalizedQuestion);
+    extractQuestionJurisdictions(field.question ?? field.normalizedQuestion).length === 0;
   // A location typed as "City, ST" also depends on the saved Country rows (Fix 3, re-check R4):
   // a change to them makes the packet stale.
   const countryRows = field.semanticFieldKey === "contact.location" ? savedCountryRows(candidates) : [];

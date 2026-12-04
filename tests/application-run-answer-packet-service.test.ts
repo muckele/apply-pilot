@@ -1993,6 +1993,22 @@ test("'the country for which you applied' stays manual unless the job's location
   assert.equal(answerFor(canadaOnly, canonicalizeFormComparisonText(FOR_WHICH_YOU_APPLIED)).proposal, null);
 });
 
+test("a sponsorship question naming no country, on a job in one country, never takes another country's saved answer", async () => {
+  const question = "Will you now or in the future require visa sponsorship?";
+  const uk = vaultRow("v-sponsor-uk", "WORK_AUTHORIZATION", "Will you now or in the future require visa sponsorship to work in the United Kingdom?", "Yes");
+  const us = vaultRow("v-sponsor-us", "WORK_AUTHORIZATION", "Will you now or in the future require visa sponsorship to work in the United States?", "No");
+  const ukOnly = new FakeAnswerPacketDatabase({ vault: [uk] });
+  ukOnly.state.run.jobPosting = { ...ukOnly.state.run.jobPosting, location: "Remote - US" } as never;
+  await service(ukOnly).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: report([reactSelect(question)]) }));
+  assert.equal(answerFor(ukOnly, canonicalizeFormComparisonText(question)).proposal, null);
+  assert.equal(answerFor(ukOnly, canonicalizeFormComparisonText(question)).dispositionReason, "NO_ELIGIBLE_SOURCE");
+  const both = new FakeAnswerPacketDatabase({ vault: [uk, us] });
+  both.state.run.jobPosting = { ...both.state.run.jobPosting, location: "Remote - US" } as never;
+  await service(both).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: report([reactSelect(question)]) }));
+  assert.deepEqual(answerFor(both, canonicalizeFormComparisonText(question)).proposal, { kind: "SCALAR", value: "No" });
+  assert.deepEqual(answerFor(both, canonicalizeFormComparisonText(question)).sourceIds, ["v-sponsor-us"]);
+});
+
 test("the job's country is part of the packet's input: a job moved to another country rebuilds it", async () => {
   const database = new FakeAnswerPacketDatabase({
     vault: [

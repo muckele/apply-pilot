@@ -234,24 +234,26 @@ function assertNothingElse(traps: ReactSelectTraps): void {
   }
 }
 
-test("the companion fills the text field, then picks the saved location, work authorization and Country from the dropdowns", async () => {
-  const result = await companionFill(await reactSelectFormHtml({ ...form(), countryFocusesPhone: false }), [
+test("the companion fills the text field, then picks the saved location and work authorization, and leaves an empty phone Country", async () => {
+  const result = await companionFill(await reactSelectFormHtml({ ...form(), countryFocusesPhone: true }), [
     { question: "First Name*", value: "Sam" },
     { question: "Location (City)*", value: "Fontana, CA" },
     { question: `${WORK_AUTH}*`, value: "Yes" },
     { question: "Country*", value: "United States" }
   ]);
   assert.equal(result.finalization.outcome, "COMPLETED", JSON.stringify(result.finalization));
-  assert.deepEqual(result.finalization.steps.map((step) => step.result), ["FILLED", "FILLED", "FILLED", "FILLED"]);
+  assert.deepEqual(result.finalization.steps.map((step) => step.result), ["FILLED", "FILLED", "FILLED", "MANUAL"]);
   assert.equal(result.shown["candidate-location"], "Fontana, California, United States");
   assert.equal(result.shown.question_1004, "Yes");
-  assert.equal(result.shown.country, "+1");
+  // No phone was typed here, so the phone widget never set the Country; Fill leaves it (picking it
+  // would make the page move the cursor into the phone box).
+  assert.equal(result.shown.country, null);
   assert.deepEqual(result.traps.selections, [
     { id: "candidate-location", value: "fontana-ca" },
-    { id: "question_1004", value: "yes" },
-    { id: "country", value: "us" }
+    { id: "question_1004", value: "yes" }
   ]);
   assert.equal(result.traps.focus, 0, "focus never moved");
+  assert.equal(result.traps.pageFocusCalls, 0);
   assertNothingElse(result.traps);
 });
 

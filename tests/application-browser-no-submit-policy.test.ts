@@ -1243,6 +1243,54 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
     }
     return null;
   };
+  // Every `if` around a node, inside its function, whose then-branch holds it.
+  const guardingIfs = (node: ts.Node): ts.IfStatement[] => {
+    const found: ts.IfStatement[] = [];
+    let child: ts.Node = node;
+    for (let current: ts.Node | undefined = node.parent; current; child = current, current = current.parent) {
+      if (ts.isFunctionLike(current)) break;
+      if (ts.isIfStatement(current) && current.thenStatement === child) found.push(current);
+    }
+    return found;
+  };
+  // The conjuncts of an `&&` chain, as source text.
+  const conjuncts = (expression: ts.Expression): string[] => {
+    let inner = expression;
+    while (ts.isParenthesizedExpression(inner)) inner = inner.expression;
+    if (ts.isBinaryExpression(inner) && inner.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return [...conjuncts(inner.left), ...conjuncts(inner.right)];
+    }
+    return [inner.getText(source)];
+  };
+  // An object literal's exact properties, as `name=value` source text; "<spread>" or "<other>"
+  // for anything that isn't a plain property.
+  const exactProperties = (node: ts.Expression | undefined): string[] => {
+    if (!node || !ts.isObjectLiteralExpression(node)) return ["<not an object literal>"];
+    return node.properties.map((property) => ts.isPropertyAssignment(property)
+      ? `${staticName(property.name) ?? "<computed>"}=${property.initializer.getText(source)}`
+      : ts.isSpreadAssignment(property) ? "<spread>" : "<other>").sort();
+  };
+  // The new rules' pinned names: each a single `const`, never a parameter, a destructured binding,
+  // or assigned to.
+  const pinnedSelectNames = new Set([
+    "selectInput", "selectOption", "selectMatch", "keyEvent", "selectClick", "selectKeys",
+    "selectOpenKeys", "selectCloseKeys", "sendSelectKeys", "keyType", "keyName"
+  ]);
+  let sendSelectKeysDeclarations = 0;
+  const KEY_EVENT_INIT = [
+    "bubbles=true", "cancelable=true", "code=keyName", "composed=false", "key=keyName", "view=protectedWindow"
+  ].sort();
+  const SELECT_CLICK_INIT = [
+    "bubbles=true", "button=0", "buttons=0", "cancelable=true",
+    "clientX=optionBox.left + optionBox.width / 2", "clientY=optionBox.top + optionBox.height / 2",
+    "composed=false", "detail=1", "view=protectedWindow"
+  ].sort();
+  const SELECT_CLICK_GUARD = [
+    "selectInput.isConnected",
+    "reactSelectListbox(context, selectInput, selectParts) === openList",
+    "openList.contains(selectOption)",
+    "isSafeTypeaheadActivation(context, selectOption, openList)"
+  ];
 
   const pageActionMembers = new Set([
     "click", "dblclick", "focus", "blur", "submit", "requestSubmit", "showPicker", "showModal",
@@ -1724,9 +1772,77 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
           !keyName || !ts.isIdentifier(keyName) || keyName.text !== "keyName" ||
           !codeName || !ts.isIdentifier(codeName) || codeName.text !== "keyName" ||
           !loop || !ts.isIdentifier(loop.expression) || loop.expression.text !== "selectKeys" ||
-          !binding || binding.getText(source) !== "[keyType, keyName]"
+          !binding || binding.getText(source) !== "[keyType, keyName]" ||
+          // Exactly these properties: no keyCode, which, charCode or anything spread in.
+          node.arguments?.length !== 2 ||
+          JSON.stringify(exactProperties(init)) !== JSON.stringify(KEY_EVENT_INIT)
         ) addViolation(node, "NativeKeyboardEvent may only build the dropdown's key events, from selectKeys");
       }
+      if (name === "NativeMouseEvent" && declared === "selectClick") {
+        if (node.arguments?.length !== 2 || JSON.stringify(exactProperties(node.arguments[1])) !== JSON.stringify(SELECT_CLICK_INIT)) {
+          addViolation(node, "the dropdown's click must be built with exactly its reviewed properties");
+        }
+      }
+    }
+    // The pinned names are single consts, never parameters, destructured bindings or assignment
+    // targets (review finding 5).
+    if (ts.isIdentifier(node) && pinnedSelectNames.has(node.text)) {
+      const parent = node.parent;
+      if (ts.isVariableDeclaration(parent) && parent.name === node) {
+        const list = parent.parent;
+        if (!ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const)) {
+          addViolation(node, `${node.text} must be a const`);
+        }
+        if (node.text === "sendSelectKeys") sendSelectKeysDeclarations += 1;
+      }
+      if (ts.isParameter(parent) && parent.name === node) addViolation(node, `${node.text} may not be a parameter`);
+      if (ts.isBindingElement(parent) && parent.name === node) {
+        // The key loop's own `[keyType, keyName]` binding is the one exception.
+        const pattern = parent.parent;
+        const loopList = pattern.parent && ts.isVariableDeclaration(pattern.parent) ? pattern.parent.parent : undefined;
+        const loop = loopList && ts.isVariableDeclarationList(loopList) ? loopList.parent : undefined;
+        const isKeyLoop = (node.text === "keyType" || node.text === "keyName") &&
+          ts.isArrayBindingPattern(pattern) &&
+          loop !== undefined && ts.isForOfStatement(loop) &&
+          ts.isIdentifier(loop.expression) && loop.expression.text === "selectKeys" &&
+          loopList !== undefined && ts.isVariableDeclarationList(loopList) && Boolean(loopList.flags & ts.NodeFlags.Const);
+        if (!isKeyLoop) addViolation(node, `${node.text} may not be a destructured binding`);
+      }
+      if (
+        ts.isBinaryExpression(parent) &&
+        parent.left === node &&
+        parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) addViolation(node, `${node.text} may not be assigned`);
+      // sendSelectKeys is only ever called, with a literal: true (close) only where its list is
+      // open, false (open) only where its list is closed.
+      if (node.text === "sendSelectKeys" && !(ts.isVariableDeclaration(parent) && parent.name === node)) {
+        const call = ts.isCallExpression(parent) && parent.expression === node ? parent : null;
+        const closing = call?.arguments.length === 1 ? call.arguments[0].kind : undefined;
+        const guards = call ? guardingIfs(call).map((guard) => conjuncts(guard.expression)) : [];
+        const guarded = closing === ts.SyntaxKind.TrueKeyword
+          ? guards.some((guard) => guard.includes("selectOpen()"))
+          : closing === ts.SyntaxKind.FalseKeyword
+            ? guards.some((guard) => guard.length === 1 && guard[0] === "!selectOpen()")
+            : false;
+        if (!call || !enclosingWriter(node) || !guarded) {
+          addViolation(node, "sendSelectKeys may only be called with true where the list is open, or false where it is closed");
+        }
+      }
+    }
+    // The typeahead's one value write, shared by the dropdown, types only into its own input.
+    if (
+      ts.isCallExpression(node) &&
+      ts.isIdentifier(node.expression) &&
+      node.expression.text === "typeaheadSetValue"
+    ) {
+      const [writtenTo, written] = node.arguments;
+      if (
+        !writtenTo ||
+        !["pending.input", "typeaheadInput", "selectInput"].includes(writtenTo.getText(source)) ||
+        !written ||
+        !(written.getText(source) === '""' || (ts.isIdentifier(written) && written.text === "typed"))
+      ) addViolation(node, "typeaheadSetValue may only write the saved text, or nothing, into its own input");
     }
     if (
       ts.isVariableDeclaration(node) &&
@@ -1838,8 +1954,12 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
       }
       if (eventName === "selectClick" || (target && ts.isIdentifier(target) && target.text === "selectOption")) {
         selectClickSites += 1;
+        // Its guard is exactly the four re-checks joined by &&: nothing more, nothing less, and no
+        // other operator (review finding 5).
         const guard = enclosingIf(node);
-        const guardText = guard?.expression.getText(source) ?? "";
+        const guardChecks = guard && guard.thenStatement.getStart(source) <= node.getStart(source) && node.getEnd() <= guard.thenStatement.getEnd()
+          ? conjuncts(guard.expression)
+          : [];
         let statement: ts.Node = node;
         while (statement.parent && !ts.isBlock(statement.parent)) statement = statement.parent;
         const siblings = statement.parent && ts.isBlock(statement.parent) ? statement.parent.statements : undefined;
@@ -1847,10 +1967,7 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
         if (
           !target || !ts.isIdentifier(target) || target.text !== "selectOption" ||
           eventName !== "selectClick" ||
-          !guard ||
-          !guardText.includes("reactSelectListbox(context, selectInput, selectParts) === openList") ||
-          !guardText.includes("openList.contains(selectOption)") ||
-          !guardText.includes("isSafeTypeaheadActivation(context, selectOption, openList)") ||
+          JSON.stringify([...guardChecks].sort()) !== JSON.stringify([...SELECT_CLICK_GUARD].sort()) ||
           // Fill's click is cancelled before it is sent: no activation behaviour runs anywhere.
           previous?.getText(source) !== "nativeApply(nativePreventDefault, selectClick, []);"
         ) addViolation(node, "the dropdown's click must be cancelled and dispatched only to the re-checked chosen option");
@@ -1911,6 +2028,7 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
   if (selectClickSites !== 1) violations.add(`${WORLD_PATH}: exactly one dropdown click dispatch site (found ${selectClickSites})`);
   if (selectOptionDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one selectOption`);
   if (selectInputDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one selectInput`);
+  if (sendSelectKeysDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one sendSelectKeys`);
   return [...violations].sort();
 }
 
@@ -2188,6 +2306,42 @@ test("representative widened activations, other page actions and other events ar
       "a mousedown on the dropdown's option",
       'const selectClick = new NativeMouseEvent("click", {',
       /NativeMouseEvent may only build the typeahead's activation event or the dropdown's one click/u
+    ],
+    // The security review's bypasses of the first version of these rules (finding 5).
+    [
+      "a key code added to the dropdown's key",
+      "                  code: keyName,",
+      /NativeKeyboardEvent may only build the dropdown's key events/u
+    ],
+    [
+      "a dropdown click guard that is always true",
+      "                isSafeTypeaheadActivation(context, selectOption, openList)\n              ) {",
+      /the dropdown's click must be cancelled and dispatched only to the re-checked chosen option/u
+    ],
+    [
+      "a negated dropdown click guard",
+      "                isSafeTypeaheadActivation(context, selectOption, openList)\n              ) {",
+      /the dropdown's click must be cancelled and dispatched only to the re-checked chosen option/u
+    ],
+    [
+      "a reassignable dropdown input",
+      "const selectInput = target.control;",
+      /selectInput must be a const/u
+    ],
+    [
+      "a parameter shadowing the dropdown input",
+      "const sendSelectKeys = [(closing: boolean): void => {",
+      /selectInput may not be a parameter/u
+    ],
+    [
+      "Escape sent whatever the list's state",
+      "              if (!selectOpen()) sendSelectKeys(false);",
+      /sendSelectKeys may only be called with true where the list is open/u
+    ],
+    [
+      "typing into another element",
+      'if (!typeaheadSetValue(selectInput, typed)) return failed("UNEXPECTED_ACTIVITY");',
+      /typeaheadSetValue may only write the saved text, or nothing, into its own input/u
     ]
   ];
   const replacements: Record<string, string> = {
@@ -2205,7 +2359,14 @@ test("representative widened activations, other page actions and other events ar
     "a dropdown click on another element": "nativeApply(nativeDispatchEvent, openList, [selectClick]);",
     "dropping the dropdown's safety re-check": "                true\n              ) {",
     "a dropdown option not chosen by the matcher": "const selectOption = openList;",
-    "a mousedown on the dropdown's option": 'const selectClick = new NativeMouseEvent("mousedown", {'
+    "a mousedown on the dropdown's option": 'const selectClick = new NativeMouseEvent("mousedown", {',
+    "a key code added to the dropdown's key": "                  code: keyName,\n                  keyCode: 13,",
+    "a dropdown click guard that is always true": "                isSafeTypeaheadActivation(context, selectOption, openList) || true\n              ) {",
+    "a negated dropdown click guard": "                !isSafeTypeaheadActivation(context, selectOption, openList)\n              ) {",
+    "a reassignable dropdown input": "let selectInput = target.control;",
+    "a parameter shadowing the dropdown input": "const sendSelectKeys = [(closing: boolean, selectInput: Element = document.body): void => {",
+    "Escape sent whatever the list's state": "              sendSelectKeys(true);\n              if (!selectOpen()) sendSelectKeys(false);",
+    "typing into another element": 'if (!typeaheadSetValue(selectInput.form!.lastElementChild as HTMLInputElement, typed)) return failed("UNEXPECTED_ACTIVITY");'
   };
   for (const [label, original, expected] of variants) {
     assert.ok(source.includes(original.replaceAll("\\n", "\n")), `${label}: fixture anchor exists`);

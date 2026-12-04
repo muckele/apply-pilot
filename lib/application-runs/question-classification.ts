@@ -63,8 +63,10 @@ export type ApplicationAnswerDispositionReason =
 //    "Current location (City, State)" and format help with a short place example are the
 //    applicant's own location too. Relocation questions stay relocation.
 // 7: Greenhouse's react-select dropdowns: a "Country" picker under a plain "Phone" heading (its
-//    phone fieldset) is the applicant's saved Country. Older readings go stale and are read again,
-//    now with the react-select marker.
+//    phone fieldset) is the applicant's saved Country, and a work-authorization or sponsorship
+//    question asked the other way round ("Can you work without sponsorship?") is never answered
+//    from the saved yes or no. Older readings go stale and are read again, now with the
+//    react-select marker.
 export const CLASSIFIER_VERSION = 7 as const;
 
 type ClassifierFieldType =
@@ -4536,6 +4538,12 @@ function namesAnotherProtectedTopic(semanticFieldKey: string, tokens: Tokens): b
   );
 }
 
+// Words that turn a yes/no question around ("n't" leaves "t" or "nt" behind).
+const SAVED_ANSWER_NEGATION_TOKENS = [
+  "not", "no", "never", "nor", "neither", "without", "unable", "cannot", "cant", "dont", "doesnt",
+  "isnt", "arent", "wont", "wouldnt", "t", "nt"
+] as const;
+
 // Returns whether this reading's meaning lanes ask only the saved-answer question, and whether
 // they ask it at all.
 function savedAnswerMeaning(
@@ -4557,6 +4565,14 @@ function savedAnswerMeaning(
         return conflicting;
       }
     }
+    // Version 7 (security review 3, now that Greenhouse's yes/no dropdowns are fillable): a saved
+    // yes or no answers "Are you authorized…?" and "Will you require sponsorship…?" as saved. A
+    // question asked the other way round ("Can you work without sponsorship?", "Do you not
+    // require…?") would take the opposite of the truth, so any negation keeps it for the applicant.
+    if (
+      (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+      containsAnyToken(tokens, SAVED_ANSWER_NEGATION_TOKENS)
+    ) return conflicting;
     switch (result.classification) {
       case "WORK_AUTHORIZATION":
         // "Authorized to work ... without sponsorship" depends on more than the saved answer.
@@ -4677,7 +4693,11 @@ function hasLocationContextRisk(input: ClassificationInput): boolean {
 
 function classifyProjectedApplicationQuestion(input: ClassificationInput): ClassificationResult {
   const result = classifyProjectedApplicationQuestionUnchecked(input);
-  return result.semanticFieldKey === "contact.location" && hasLocationContextRisk(input)
+  // Version 7 (security review note): a Country question whose help or heading is about moving or
+  // the job's own place ("Country of the role you are applying for") isn't the applicant's saved
+  // Country either.
+  return (result.semanticFieldKey === "contact.location" || result.semanticFieldKey === "contact.address.country") &&
+    hasLocationContextRisk(input)
     ? ambiguousMatch()
     : result;
 }

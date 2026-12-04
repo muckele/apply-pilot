@@ -744,6 +744,31 @@ function installProtectedBrowserWorld(input: Readonly<{
       }
       return null;
     }][0];
+    // Whether the dropdown is a phone's own Country picker: its nearest fieldset or role=group
+    // inside its form also holds a phone input (Greenhouse's <fieldset class="phone-input">).
+    // Greenhouse moves the cursor into the phone box when a Country is chosen there (security
+    // review 2), so Fill never picks one: the phone widget sets it from the number Fill typed, and
+    // otherwise it is the applicant's. `inputType` is the caller's type read.
+    const isPhoneCountryPicker = [(
+      context: OperationContext,
+      input: HTMLInputElement,
+      form: Element,
+      inputType: (input: HTMLInputElement) => string
+    ): boolean => {
+      for (let current = input.parentElement; current !== null && current !== form; current = current.parentElement) {
+        charge(context);
+        if (!(current instanceof HTMLFieldSetElement || hasRole(context, current, "group") || hasRole(context, current, "radiogroup"))) {
+          continue;
+        }
+        const inputs = current.querySelectorAll("input");
+        charge(context, inputs.length);
+        for (const candidate of inputs) {
+          if (candidate instanceof NativeHTMLInputElement && inputType(candidate).toLowerCase() === "tel") return true;
+        }
+        return false;
+      }
+      return false;
+    }][0];
     // Closed: react-select names no list until it opens.
     const reactSelectClosed = [(context: OperationContext, input: HTMLInputElement): boolean =>
       ariaTokenFor(context, input, "aria-expanded") === "false" &&
@@ -803,20 +828,13 @@ function installProtectedBrowserWorld(input: Readonly<{
       ) return null;
       return listbox;
     }][0];
-    // The list's shown, enabled options, with their text as place parts; for an option that ends in
-    // a phone dialling code ("United States +1", a phone's Country picker), also the parts before it.
-    // A list longer than the limit is not searched at all.
-    type SelectOption = Readonly<{
-      option: Element;
-      parts: readonly string[];
-      nameParts: readonly string[];
-      dialCode: string | null;
-    }>;
+    // The list's shown, enabled options, with their text as place parts. react-select marks a
+    // disabled option only by its class ("…__option--is-disabled"); aria-disabled counts too. A list
+    // longer than the limit is not searched at all.
     const selectDisabledClass = /(?:^|__)option--is-disabled$/u;
-    const dialCodeSuffix = /^(.*\S)\s+(\+[0-9]{1,4})$/u;
-    const selectOptions = [(context: OperationContext, listbox: Element): SelectOption[] | null => {
+    const selectOptions = [(context: OperationContext, listbox: Element): TypeaheadOption[] | null => {
       if (!isRenderedElement(context, listbox)) return [];
-      const options: SelectOption[] = [];
+      const options: TypeaheadOption[] = [];
       const walker = document.createTreeWalker(listbox, NodeFilter.SHOW_ELEMENT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         charge(context);
@@ -828,52 +846,31 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (classes.split(/\s+/u).some((token) => selectDisabledClass.test(token))) continue;
         if (options.length >= limits.typeaheadMaxOptions) return null;
         const text = typeaheadOptionText(context, node);
-        const coded = text === null ? null : dialCodeSuffix.exec(text.trim());
-        options.push(nativeFreeze({
-          option: node,
-          parts: text === null ? [] : placeParts(context, text),
-          nameParts: coded === null ? [] : placeParts(context, coded[1]),
-          dialCode: coded === null ? null : coded[2]
-        }));
+        options.push(nativeFreeze({ option: node, parts: text === null ? [] : placeParts(context, text) }));
       }
       return options;
     }][0];
-    // The one option to pick for a dropdown:
-    // - the only option whose text is the saved answer, as place parts (case, accents and
-    //   punctuation aside; "USA" is "United States");
-    // - or else, for a one-part answer, the only option that is the answer followed by a phone
-    //   dialling code ("United States +1" for a saved "United States": Greenhouse's phone Country);
-    // - or else, for the saved location ("City, Region": the only answer the server lets have more
-    //   than one part), the typeahead's own rule (matchTypeaheadOption).
-    // None, or more than one, means the applicant picks.
-    type SelectMatch = Readonly<{ option: Element; parts: readonly string[]; dialCode: string | null }>;
+    // The one option to pick for a dropdown: the only option whose text is the saved answer, as
+    // place parts (case, accents and punctuation aside; "USA" is "United States"); or else, for the
+    // saved location ("City, Region": the only answer the server lets have more than one part), the
+    // typeahead's own rule (matchTypeaheadOption). None, or more than one, means the applicant picks.
+    type SelectMatch = TypeaheadOption;
     const matchSelectOption = [(
       context: OperationContext,
-      options: readonly SelectOption[],
+      options: readonly TypeaheadOption[],
       savedParts: readonly string[]
     ): SelectMatch | null => {
       if (savedParts.length === 0) return null;
-      const exact: SelectOption[] = [];
-      const coded: SelectOption[] = [];
+      const exact: TypeaheadOption[] = [];
       for (const candidate of options) {
         charge(context);
         if (candidate.parts.length > 0 && samePlaceParts(candidate.parts, savedParts)) exact.push(candidate);
-        if (candidate.dialCode !== null && candidate.nameParts.length > 0 && samePlaceParts(candidate.nameParts, savedParts)) {
-          coded.push(candidate);
-        }
       }
-      if (exact.length === 1) return nativeFreeze({ option: exact[0].option, parts: exact[0].parts, dialCode: null });
-      if (exact.length > 1) return null;
-      if (savedParts.length === 1) {
-        return coded.length === 1
-          ? nativeFreeze({ option: coded[0].option, parts: coded[0].parts, dialCode: coded[0].dialCode })
-          : null;
-      }
-      const place = matchTypeaheadOption(context, options, savedParts);
-      return place === null ? null : nativeFreeze({ option: place.option, parts: place.parts, dialCode: null });
+      if (exact.length === 1) return exact[0];
+      if (exact.length > 1 || savedParts.length < 2) return null;
+      return matchTypeaheadOption(context, options, savedParts);
     }][0];
-    // Whether the dropdown shows Fill's pick: the chosen option's own text; its dialling code alone,
-    // for an option picked by it (Greenhouse shows a chosen phone Country as "+1"); or, for the saved
+    // Whether the dropdown shows Fill's pick: the chosen option's own text, or, for the saved
     // location, a value that is the saved place by the typeahead's own rule.
     const selectShowsChoice = [(
       context: OperationContext,
@@ -884,7 +881,6 @@ function installProtectedBrowserWorld(input: Readonly<{
     ): boolean => {
       const shownParts = placeParts(context, shownText);
       if (shownParts.length > 0 && samePlaceParts(shownParts, chosen.parts)) return true;
-      if (chosen.dialCode !== null && shownText.trim() === chosen.dialCode) return true;
       return savedParts.length >= 2 &&
         shownParts.length > 0 &&
         matchTypeaheadOption(context, [nativeFreeze({ option: shownElement, parts: shownParts })], savedParts) !== null;
@@ -1803,9 +1799,12 @@ function installProtectedBrowserWorld(input: Readonly<{
       // react-select hides its own input (opacity 0) while it shows a chosen value, and a dropdown
       // that can't be typed into always has a hidden dummy input. Such a dropdown is shown when its
       // control is.
+      // Only one in a <form>: a hidden dropdown input anywhere else stays as unseen as before
+      // (security review 7).
       const isShownControl = [(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
         if (isVisible(element)) return true;
-        const parts = element instanceof HTMLInputElement ? reactSelectParts(context, element, inputKind) : null;
+        if (!(element instanceof HTMLInputElement) || element.form === null) return false;
+        const parts = reactSelectParts(context, element, inputKind);
         return parts !== null && isVisible(parts.control);
       }][0];
       visitElements(document, false, (element) => {
@@ -4331,6 +4330,13 @@ function installProtectedBrowserWorld(input: Readonly<{
               if (reactSelectShown(context, selectParts, selectInput).kind !== "EMPTY") {
                 return plain([["status", "PRESERVED_EXISTING"]]);
               }
+              // An empty phone Country picker is the applicant's (see isPhoneCountryPicker).
+              if (isPhoneCountryPicker(
+                context,
+                selectInput,
+                currentFields[target.fieldIndex].ownerForm,
+                (input) => nativeApply(nativeInputTypeGet, input, []) as string
+              )) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
               // A search being typed, or a list already open: the applicant is using it.
               if (selectValue().length > 0 || !reactSelectClosed(context, selectInput)) {
                 return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
@@ -4384,13 +4390,13 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
 
             if (pending.phase === "CLOSING") {
-              if (selectOpen()) {
+              // Past its deadline it always answers, list closed or not.
+              if (nativeNow() < pending.deadline && selectOpen()) {
                 if (!pending.closeKeysSent) {
                   pending.closeKeysSent = true;
                   sendSelectKeys(true);
-                  return selectPending();
                 }
-                if (nativeNow() < pending.deadline) return selectPending();
+                return selectPending();
               }
               return settleSelect(
                 pending.leaving === "FIELD_UNVERIFIED"

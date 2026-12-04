@@ -3305,6 +3305,10 @@ test("a Country picker under a plain Phone heading is the applicant's saved Coun
   for (const sectionHeading of ["Emergency contact phone", "Reference phone number", "Your manager's phone", "Phone and citizenship"]) {
     assert.notEqual(classify("Country", { sectionHeading }).permittedDisposition, "PROPOSABLE", sectionHeading);
   }
+  // Nor is a Country whose help is about the job's own place, or about moving.
+  for (const helpText of ["Country of the role you are applying for", "The country you will relocate to", "Where the office is"]) {
+    assert.notEqual(classify("Country", { helpText }).semanticFieldKey, "contact.address.country", helpText);
+  }
 });
 
 test("relocation, other people's places, offices and other meanings in the help never become the saved location", () => {

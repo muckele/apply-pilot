@@ -127,14 +127,45 @@ export function refersToJobCountry(question: string): boolean {
   return JOB_COUNTRY_PHRASES.some((phrase) => containsPhrase(words, phrase));
 }
 
+// The country one part of a location is, when the whole part is a country's name ("United States",
+// "USA", "US", "UK", "Canada"), or null.
+function partCountry(words: readonly string[]): string | null {
+  if (words.length === 1 && words[0] === "us") return "US";
+  for (const [code, phrases] of COUNTRY_PHRASES) {
+    if (phrases.some((phrase) => phrase.length === words.length && phrase.every((word, index) => words[index] === word))) {
+      return code;
+    }
+  }
+  return null;
+}
+
+// A location's parts: what commas, semicolons, slashes, bars, bullets, brackets, a spaced dash, "or"
+// and "and" separate.
+const LOCATION_PART_SEPARATORS = /[,;/|•·()[\]]|\s[-–—]\s|\s(?:or|and)\s/giu;
+
 // The one country a job's location names ("United States", "Remote - US", "London, UK"), or null
-// when it names none ("San Francisco, CA", "Remote") or more than one. In a location, a bare "US"
-// is the country, never the pronoun.
+// when it names none ("San Francisco, CA", "Remote") or more than one. A country counts only as a
+// whole part of the location (security review 1): "New Mexico", "New South Wales" and "Northern
+// Ireland" name no country, and a part that holds another country's name inside it ("New Mexico,
+// United States") makes the location too unclear to use. In a location, a bare "US" is the
+// country, never the pronoun.
 export function jobLocationCountry(location: string | null): string | null {
   if (location === null) return null;
-  const found = new Set(extractQuestionJurisdictions(location));
-  if (tokens(location).includes("us")) found.add("US");
-  return found.size === 1 ? [...found][0] : null;
+  const whole = new Set<string>();
+  const inside = new Set<string>();
+  for (const part of location.split(LOCATION_PART_SEPARATORS)) {
+    const words = tokens(part);
+    if (words.length === 0) continue;
+    const country = partCountry(words);
+    if (country !== null) {
+      whole.add(country);
+      continue;
+    }
+    for (const code of extractQuestionJurisdictions(part)) inside.add(code);
+  }
+  if (whole.size !== 1) return null;
+  const [country] = [...whole];
+  return [...inside].every((code) => code === country) ? country : null;
 }
 
 export type JurisdictionContext = Readonly<{
@@ -144,8 +175,11 @@ export type JurisdictionContext = Readonly<{
 
 // Saved answers naming exactly the form question's countries come first. Otherwise a saved answer
 // applies only where one side names no country. A saved answer for another country never applies.
-// A question about the job's own country that doesn't name it takes only the saved answer for the
-// one country the job's location names; with none or more than one, nothing applies.
+// A question about the job's own country that doesn't name it ("the country for which you
+// applied") takes only the saved answer for the one country the job's location names; with none or
+// more than one, nothing applies. A question that names no country at all is about the job's own
+// country too when the job's location names one (security review 6): only that country's saved
+// answer, or one that names no country, applies; another country's never does.
 export function selectJurisdictionMatches<T extends Readonly<{ question: string }>>(
   fieldQuestion: string,
   candidates: readonly T[],
@@ -153,14 +187,14 @@ export function selectJurisdictionMatches<T extends Readonly<{ question: string 
 ): T[] {
   const named = candidates.map((candidate) => ({ candidate, countries: extractQuestionJurisdictions(candidate.question) }));
   const asked = extractQuestionJurisdictions(fieldQuestion);
+  const jobCountry = context.jobCountry ?? null;
   if (asked.length === 0 && refersToJobCountry(fieldQuestion)) {
-    const jobCountry = context.jobCountry ?? null;
     if (jobCountry === null) return [];
     return named
       .filter(({ countries }) => sameCountries(countries, [jobCountry]))
       .map(({ candidate }) => candidate);
   }
-  const wanted = asked;
+  const wanted = asked.length === 0 && jobCountry !== null ? [jobCountry] : asked;
   const exact = named.filter(({ countries }) => sameCountries(countries, wanted));
   if (exact.length > 0) return exact.map(({ candidate }) => candidate);
   return named

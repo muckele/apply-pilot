@@ -30,6 +30,33 @@ test("QA-1 (3), QA-2c (4), the location typeahead (5) and work-from questions (6
   assert.equal(CLASSIFIER_VERSION, 7);
 });
 
+// Version 7 (security review 3): Greenhouse's yes/no dropdowns are fillable now. A saved yes or no
+// answers the question as it was saved; a question asked the other way round would take the
+// opposite of the truth, so it stays for the applicant.
+test("a work-authorization or sponsorship question asked the other way round is never answered from the saved answer", () => {
+  for (const question of [
+    "Do you not require sponsorship?",
+    "Are you able to work without visa sponsorship?",
+    "Can you work in the US without visa sponsorship now and in the future?",
+    "Don't you need sponsorship?",
+    "You won't need sponsorship, right?",
+    "Are you not authorized to work in the US?",
+    "Are you legally authorized to work in the United States without restrictions?"
+  ]) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.notEqual(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
+    }
+  }
+  for (const question of [
+    "Will you now or in the future require visa sponsorship to work in the United States?",
+    "Will you now or in the future require sponsorship to work in the country for which you applied?",
+    "Are you legally authorized to work in the United States?",
+    "Are you authorized to work in the country for which you applied?"
+  ]) {
+    assert.equal(classify(question).permittedDisposition, "PROPOSABLE", question);
+  }
+});
+
 test("a plain Name label asks for the applicant's full name", () => {
   for (const question of ["Name", "Name *", "Your name", "What is your name?", "Please enter your name"]) {
     assert.deepEqual(classify(question), proposable("CONTACT", "contact.name.full"), question);
