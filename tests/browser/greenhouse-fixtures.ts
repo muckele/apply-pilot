@@ -83,7 +83,14 @@ export type GreenhouseUpload =
   // The chip shows another name than the file's.
   | "other-name"
   // The chip shows the name, and the page also changes something outside the upload's group.
-  | "touches-outside";
+  | "touches-outside"
+  // While the file uploads, the page rewrites an earlier answer and fires its input event (as a
+  // résumé-parsing autofill might); the chip then shows the name.
+  | "rewrites-answer"
+  // The chip shows the name beside an error the widget raised (security review F2).
+  | "error-beside-name"
+  // The chip shows the name beside "Uploading…" (security review F2).
+  | "uploading-beside-name";
 
 export type GreenhouseTraps = Readonly<{
   submit: number;
@@ -331,6 +338,13 @@ function greenhouseUploadScript(upload: GreenhouseUpload, uploadMs: number): str
           bar.firstElementChild.style.width = percent + "%";
         };
         setTimeout(() => progress(40), Math.round(uploadMs / 3));
+        if (upload === "rewrites-answer") {
+          setTimeout(() => {
+            const first = document.getElementById("first_name");
+            first.value = "Parsed From Resume";
+            first.dispatchEvent(new Event("input", { bubbles: true }));
+          }, Math.round(uploadMs / 2));
+        }
         if (upload === "hangs") return;
         setTimeout(() => {
           if (upload === "refused") {
@@ -354,6 +368,17 @@ function greenhouseUploadScript(upload: GreenhouseUpload, uploadMs: number): str
           chip.innerHTML = iconSvg + '<p class="body body__secondary"></p><button type="button" class="icon-button icon-button--sm" aria-label="Remove file">' + removeSvg + '</button>';
           chip.querySelector("p").textContent = upload === "other-name" ? "Resume-Final-v2.docx" : file.name;
           wrapper.append(chip);
+          if (upload === "error-beside-name") {
+            const error = document.createElement("p");
+            error.setAttribute("role", "alert");
+            error.textContent = "Upload failed. Try again.";
+            chip.after(error);
+          }
+          if (upload === "uploading-beside-name") {
+            const busy = document.createElement("span");
+            busy.textContent = "Uploading…";
+            chip.append(busy);
+          }
           if (upload === "touches-outside") {
             const banner = document.createElement("p");
             banner.className = "flash";

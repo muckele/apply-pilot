@@ -2622,15 +2622,20 @@ function installProtectedBrowserWorld(input: Readonly<{
     const activatedSelectFields = new Set<string>();
     // Greenhouse's upload widget (owner, "Yes, build both", 2026-12-04). Before Fill's change event
     // returns, the widget swaps its native input for a progress bar; it then uploads the file and
-    // shows a chip with the file's name. From just before a file write until its answer, every page
-    // change is checked against the written field's own group (attachmentOwnGroup): a change landing
-    // anywhere else means a chip can't count (noteAttachmentChange). The written input leaving the
-    // page is noted here, not as the candidate's detachment (markStickyDetachments): the chip rule
-    // decides what it means.
+    // shows a chip with the file's name. From just before a file write until its answer, the page's
+    // DOM changes (noteAttachmentChanges) and its own input and change events (noteAttachmentEvent)
+    // are checked against the written field's own group (attachmentOwnGroup): one anywhere else means
+    // a chip can't count. The written input leaving the page is noted here, not as the candidate's
+    // detachment (markStickyDetachments): the chip rule decides what it means. Changes that make no
+    // DOM record or event (a value set with no event, style sheets, closed shadow roots) are not seen
+    // here; the reading comparison guards the fields themselves.
     type AttachmentWatch = {
       readonly candidateId: number;
       readonly input: HTMLInputElement;
       readonly group: Element;
+      // The group's own text before the write: anything else new beside the file's name means the
+      // widget isn't done (security review F2).
+      readonly textBefore: ReadonlySet<string>;
       // Nodes a change inside the group took out of it.
       readonly removedInside: Set<Node>;
       outside: boolean;
@@ -2641,7 +2646,10 @@ function installProtectedBrowserWorld(input: Readonly<{
     // chip) between writer calls. One at a time, only for the field, file and candidate that started
     // it, never at once with a typeahead or a dropdown. It keeps the reading from before the write: as
     // it was (a fresh input in the old one's place reads the same), and with the written field taken
-    // out (a section or form left empty dropped, as the reader drops them).
+    // out (a section or form left empty dropped, as the reader drops them). It outlives its candidate
+    // (security review F3): the file may have gone, so the write's own caller always gets
+    // WRITE_FAILED, never a reason that says nothing was sent. Any other caller finds it stale once
+    // its candidate is gone, and it is dropped (F4).
     type PendingAttachment = Readonly<{
       candidateId: number;
       normalizedFieldKey: string;
@@ -3155,6 +3163,9 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     const failClosedWorkExhaustion = [() => {
       candidates.clear();
+      // A file write's wait outlives its candidate (its own caller hears WRITE_FAILED); its watch
+      // has nothing left to watch.
+      attachmentWatch = null;
       explicitSemanticNodes = new WeakSet<Node>();
       semanticAncestors = new WeakSet<Node>();
       unresolvedSemanticReferenceIds = new Set<string>();
@@ -3265,6 +3276,18 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         if (current !== document) fail("FORM_STRUCTURE_UNSUPPORTED");
       }][0];
+      // What a file write's widget took out of its own group while Fill waits for the chip (the
+      // written input, its label, its buttons) is no longer there to observe (see AttachmentWatch).
+      const watch = attachmentWatch;
+      const takenByWidget = [(candidate: Candidate, node: Node): boolean => {
+        if (watch === null || watch.candidateId !== candidate.id || node.isConnected) return false;
+        if (node === watch.input) return true;
+        for (let current: Node | null = node; current; current = current.parentNode) {
+          charge(context);
+          if (watch.removedInside.has(current)) return true;
+        }
+        return false;
+      }][0];
       for (const candidate of candidates.values()) {
         charge(context);
         for (const control of candidate.nativeLabelControls) {
@@ -3273,6 +3296,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         for (const label of candidate.nativeLabels) {
           charge(context);
+          if (takenByWidget(candidate, label)) continue;
           retainNodeAndAncestors(label);
         }
         for (const id of candidate.semanticReferenceIds) {
@@ -3290,6 +3314,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         for (const node of candidate.nodes) {
           charge(context);
+          if (takenByWidget(candidate, node)) continue;
           retainNodeAndAncestors(node);
           if (node instanceof NativeElement) scanSurfaces.add(node);
         }
@@ -3357,6 +3382,22 @@ function installProtectedBrowserWorld(input: Readonly<{
       const origin = path.length > 0 ? path[0] : event.target;
       return origin instanceof NativeHTMLInputElement && origin.type === "file";
     }][0];
+    // While a file write is watched and no write of Fill's own is under way: an input or change
+    // event from anywhere but the written field's own group (the page rewriting an earlier answer
+    // while the file uploads, security review F1) means the change did not stay inside that group.
+    const noteAttachmentEvent = [(event: Event) => {
+      const watch = attachmentWatch;
+      if (watch === null || watch.outside) return;
+      try {
+        const path = nativeApply(nativeComposedPath, event, []) as EventTarget[];
+        const origin = path.length > 0 ? path[0] : event.target;
+        if (!(origin instanceof NativeNode) || !isInsideElement(operationContext(), origin, watch.group)) {
+          watch.outside = true;
+        }
+      } catch {
+        watch.outside = true;
+      }
+    }][0];
     const onApplicantState = [(event: Event) => {
       if (isApplicantFileEvent(event)) applicantChoseFile = true;
       if (event.isTrusted) trustedApplicantEpoch += 1;
@@ -3371,6 +3412,8 @@ function installProtectedBrowserWorld(input: Readonly<{
         } else {
           owned.index += 1;
         }
+      } else {
+        noteAttachmentEvent(event);
       }
       bumpApplicant();
     }][0];
@@ -3602,37 +3645,41 @@ function installProtectedBrowserWorld(input: Readonly<{
       candidate.reportCanonical = reading.canonical;
       candidate.shape = reading.shape;
     }][0];
-    // Whether one of a group's own text nodes reads exactly the attached file's name (white space at
-    // either end aside): only shown ones when `shownOnly`. The text is compared, never reported.
-    const groupNamesFile = [(
+    // A group's own text, node by node, each trimmed: never script, style or template content, and
+    // never the applicant's own current text (an editable region, a chosen option). The text is
+    // compared, never reported.
+    const groupTextNodes = [(
       context: OperationContext,
-      group: Element,
-      fileName: string,
-      shownOnly: boolean
-    ): boolean => {
+      group: Element
+    ): Array<Readonly<{ text: string; parent: Element }>> => {
+      const found: Array<Readonly<{ text: string; parent: Element }>> = [];
       const walker = document.createTreeWalker(group, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         charge(context);
-        const text = node.nodeValue ?? "";
-        if (text.length > limits.attachmentFileNameMaxLength + 256) continue;
-        chargeString(context, text);
-        if (text.trim() !== fileName) continue;
         const parent = node.parentElement;
-        if (parent === null || parent.matches("script,style,template,noscript,title")) continue;
-        if (!shownOnly || isRenderedElement(context, parent)) return true;
+        if (
+          parent === null ||
+          parent.matches("script,style,template,noscript,title") ||
+          isCurrentContentText(context, node)
+        ) continue;
+        const raw = node.nodeValue ?? "";
+        chargeString(context, raw);
+        const text = raw.trim();
+        if (text.length > 0) found.push(nativeFreeze({ text, parent }));
       }
-      return false;
+      return found;
     }][0];
     // A file input's own group, for the chip rule: the nearest fieldset or role="group" element
     // around it inside its form, when it holds no other field and no other native control (shown or
     // hidden; a type="hidden" input aside), and doesn't already show the file's name before Fill
-    // writes. Otherwise none, and the file write is judged as before.
+    // writes; with the group's text as it reads before the write. Otherwise none, and the file
+    // write is judged as before.
     const attachmentOwnGroup = [(
       context: OperationContext,
       fields: readonly FlatField[],
       fieldIndex: number,
       fileName: string
-    ): Element | null => {
+    ): Readonly<{ group: Element; textBefore: ReadonlySet<string> }> | null => {
       const written = fields[fieldIndex];
       for (
         let current: Node | null | false = composedParent(written.control);
@@ -3664,7 +3711,12 @@ function installProtectedBrowserWorld(input: Readonly<{
           ) continue;
           return null;
         }
-        return groupNamesFile(context, group, fileName, false) ? null : group;
+        const textBefore = new Set<string>();
+        for (const { text } of groupTextNodes(context, group)) {
+          charge(context);
+          textBefore.add(text);
+        }
+        return textBefore.has(fileName) ? null : nativeFreeze({ group, textBefore });
       }
       return null;
     }][0];
@@ -3698,12 +3750,14 @@ function installProtectedBrowserWorld(input: Readonly<{
     // The chip rule (owner, "Yes, build both", 2026-12-04), for a file write whose input the widget
     // took away. The answer is SHOWN only when all of these hold, and then the candidate stands for
     // the form as it now reads:
-    // - every page change since just before the write stayed inside the field's own group, the
-    //   applicant's own hand did nothing on the page, and the candidate is otherwise whole;
+    // - every page change and page event seen since just before the write stayed inside the field's
+    //   own group, the applicant's own hand did nothing on the page, and the candidate is otherwise
+    //   whole;
     // - the reading is the one from before the write with the written field taken out, or with a
     //   fresh input inside the group in its place, every other field the same element as before;
-    // - the group, shown, holds a text node that reads exactly the attached file's name, and nothing
-    //   in it says it is still busy (a progress bar, or aria-busy).
+    // - the group, shown, holds a text node that reads exactly the attached file's name, no other
+    //   shown text that wasn't there before the write, and nothing that says it is busy or wrong (a
+    //   progress bar, an alert, aria-busy, aria-invalid).
     // WAITING: all but the last hold (the upload may still be under way). BROKEN: anything else.
     const attachmentSettlement = [(
       context: OperationContext,
@@ -3767,10 +3821,24 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (
           node instanceof HTMLProgressElement ||
           hasRole(context, node, "progressbar") ||
-          ariaTokenFor(context, node, "aria-busy") === "true"
+          hasRole(context, node, "alert") ||
+          ariaTokenFor(context, node, "aria-busy") === "true" ||
+          ariaTokenFor(context, node, "aria-invalid") === "true"
         ) return "WAITING";
       }
-      if (!groupNamesFile(context, watch.group, waiting.fileName, true)) return "WAITING";
+      // The group shows the file's name, and no shown text that wasn't there before the write
+      // besides it ("Uploading…", an error: security review F2).
+      let named = false;
+      for (const { text, parent } of groupTextNodes(context, watch.group)) {
+        charge(context);
+        if (!isRenderedElement(context, parent)) continue;
+        if (text === waiting.fileName) {
+          named = true;
+        } else if (!watch.textBefore.has(text)) {
+          return "WAITING";
+        }
+      }
+      if (!named) return "WAITING";
 
       // SHOWN: the written field's target goes with its input (a document is sent once); every
       // other target keeps its control and moves to its place in the new reading.
@@ -4105,7 +4173,12 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         const candidate = candidates.get(value.candidateId as number);
         if (!candidate || disposed) return plain([["status", "INVALID"]]);
-        if (candidate.stickyDetached) {
+        // A candidate whose file write waits for its chip is mid-write: its reading is in flux (the
+        // widget took the input away), so it is not current (security review F4). Its wait stays,
+        // so the write's own caller still hears WRITE_FAILED.
+        const midAttachment = pendingAttachment !== null && pendingAttachment.candidateId === candidate.id;
+        if (candidate.stickyDetached || midAttachment) {
+          if (midAttachment) attachmentWatch = null;
           candidates.delete(candidate.id);
           refreshAfterCandidateRemoval(context);
           return plain([["status", "INVALID"]]);
@@ -4139,6 +4212,8 @@ function installProtectedBrowserWorld(input: Readonly<{
         const context = operationContext();
         let candidate: Candidate | undefined;
         let mutationStarted = false;
+        // This call is a file write's own (it set the attachment watch, or continues its wait).
+        let attachmentOwner = false;
         // The typeahead's only value writes: the saved city, or empty to undo it. Each is one
         // native value set and one owned input event, exactly as the text writer sends.
         const typeaheadSetValue = [(input: HTMLInputElement, typeaheadValue: string): boolean => {
@@ -4180,9 +4255,12 @@ function installProtectedBrowserWorld(input: Readonly<{
           abandonTypeahead();
           // A react-select in progress is dropped as it is: after a failure Fill sends nothing more.
           pendingSelect = null;
-          // So is a file write waiting for its chip: the file may have gone, and is never sent again.
-          pendingAttachment = null;
-          attachmentWatch = null;
+          // A file write's own failure ends its watch and its wait. Any other call's failure leaves
+          // them, so the write's own caller still hears WRITE_FAILED (see PendingAttachment).
+          if (attachmentOwner) {
+            pendingAttachment = null;
+            attachmentWatch = null;
+          }
           if (candidate) candidates.delete(candidate.id);
           refreshAfterCandidateRemoval(context);
           return plain([["status", "FAILED"], ["reason", reason]]);
@@ -4200,20 +4278,28 @@ function installProtectedBrowserWorld(input: Readonly<{
           // A file write waiting for its widget's chip (attachmentSettlement) continues only for its
           // own candidate, field and file. Anything else fails, and the file is never sent again.
           const attachmentAtStart = pendingAttachment;
-          if (attachmentAtStart !== null) {
-            const attachmentRequest = value.request;
-            if (
-              !candidate ||
-              candidate.id !== attachmentAtStart.candidateId ||
-              attachmentRequest.normalizedFieldKey !== attachmentAtStart.normalizedFieldKey ||
-              attachmentRequest.fieldFingerprint !== attachmentAtStart.fieldFingerprint ||
-              attachmentRequest.fieldType !== "FILE_UPLOAD" ||
-              !exactInput(attachmentRequest.proposal, ["kind", "fileName", "mediaType", "byteLength", "sha256", "base64"]) ||
-              attachmentRequest.proposal.fileName !== attachmentAtStart.fileName ||
-              attachmentRequest.proposal.sha256 !== attachmentAtStart.sha256
-            ) return failed("UNEXPECTED_ACTIVITY");
-            // The file went to the page in an earlier call: any failure from here is WRITE_FAILED.
+          const attachmentRequest = value.request;
+          const attachmentCaller = attachmentAtStart !== null &&
+            value.candidateId === attachmentAtStart.candidateId &&
+            attachmentRequest.normalizedFieldKey === attachmentAtStart.normalizedFieldKey &&
+            attachmentRequest.fieldFingerprint === attachmentAtStart.fieldFingerprint &&
+            attachmentRequest.fieldType === "FILE_UPLOAD" &&
+            exactInput(attachmentRequest.proposal, ["kind", "fileName", "mediaType", "byteLength", "sha256", "base64"]) &&
+            attachmentRequest.proposal.fileName === attachmentAtStart.fileName &&
+            attachmentRequest.proposal.sha256 === attachmentAtStart.sha256;
+          if (attachmentAtStart !== null && !attachmentCaller) {
+            // Another call while a file write waits: refused, unless that write's candidate is gone
+            // (its wait is stale, and is dropped).
+            if (candidates.has(attachmentAtStart.candidateId)) return failed("UNEXPECTED_ACTIVITY");
+            pendingAttachment = null;
+            attachmentWatch = null;
+          }
+          if (attachmentAtStart !== null && attachmentCaller) {
+            // The file went to the page in an earlier call: any failure from here is WRITE_FAILED,
+            // even when its candidate is gone (dropped, or the world ran out of work).
+            attachmentOwner = true;
             mutationStarted = true;
+            if (!candidate) return failed("WRITE_FAILED");
             const attachmentGraph = extractGraph(context);
             const attachmentShown = attachmentSettlement(
               context,
@@ -5115,12 +5201,14 @@ function installProtectedBrowserWorld(input: Readonly<{
               : {
                 candidateId: candidate.id,
                 input: fileInput,
-                group: attachmentGroup,
+                group: attachmentGroup.group,
+                textBefore: attachmentGroup.textBefore,
                 removedInside: new Set<Node>(),
                 outside: false,
                 inputDetached: false
               };
             attachmentWatch = fileWatch;
+            attachmentOwner = fileWatch !== null;
             ownedWriterEventWindow = owned;
             mutationStarted = true;
             // From here on the page's listeners may already hold the bytes (an upload handler

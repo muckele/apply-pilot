@@ -449,11 +449,14 @@ test("a widget that replaces its input with a fresh one and shows the file's nam
   }
 });
 
-test("no chip with the file's name (the upload hangs, is refused, or names another file) fails the résumé closed after the wait", async () => {
+test("no chip with the file's name alone (the upload hangs, is refused, names another file, or shows an error or 'Uploading…' beside it) fails the résumé closed after the wait", async () => {
   const cases = [
     ["hangs", "a progress bar that never ends"],
     ["refused", "a new empty input and an error note"],
-    ["other-name", "a chip naming another file"]
+    ["other-name", "a chip naming another file"],
+    // Security review F2: the name beside new text the widget added is not done yet.
+    ["error-beside-name", "the name beside an error"],
+    ["uploading-beside-name", "the name beside 'Uploading…'"]
   ] as const;
   await Promise.all(cases.map(async ([upload, label]) => {
     const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
@@ -482,6 +485,64 @@ test("a chip with the right name, while the page also changed something outside 
     await assertNothingElse(fixture);
   } finally {
     await close(fixture);
+  }
+});
+
+// Security review F1: an earlier answer rewritten by the page while the file uploads (its own input
+// event, no change to the reading's text) must not end in a clean FILLED.
+test("an earlier answer the page rewrites while the file uploads fails the résumé closed, and nothing more is written", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", upload: "rewrites-answer", coverLetter: true, uploadMs: 400 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FAILED", reason: "WRITE_FAILED" });
+    assert.deepEqual(await sealed.write(COVER_LETTER, LETTER_FILE), { status: "FAILED", reason: "CANDIDATE_INVALID" });
+    assert.deepEqual((await uploads(fixture)).map((upload) => upload.name), ["Sam-Synthetic-Resume.docx"]);
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+// Security review F3 and F4: a file that went to the page is reported as possibly delivered
+// (WRITE_FAILED) to its own caller whatever became of the candidate, and a wait whose candidate is
+// gone never blocks a later candidate.
+test("the résumé's own caller gets WRITE_FAILED after its candidate is dropped mid-wait; a stray malformed call changes nothing", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", uploadMs: 600 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "PENDING" });
+    // A malformed call for no candidate fails alone; the résumé's wait goes on and its chip counts.
+    assert.deepEqual(await fixture.world.call("writeCandidateField", { candidateId: 9_999, request: {} }), { status: "FAILED", reason: "CANDIDATE_INVALID" });
+    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FILLED" });
+  } finally {
+    await close(fixture);
+  }
+
+  const dropped = await openForm({ resumeWidget: "greenhouse", upload: "hangs", uploadMs: 300 });
+  try {
+    const sealed = await readAndSeal(dropped);
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "PENDING" });
+    // Mid-write, the candidate's reading is in flux: it is not current, and is dropped.
+    assert.deepEqual(await dropped.world.call("verifyCandidate", { candidateId: sealed.candidateId }), { status: "INVALID" });
+    assert.equal(await dropped.world.call("disposeCandidate", { candidateId: sealed.candidateId }), "MISSING");
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "FAILED", reason: "WRITE_FAILED" });
+    // A new reading of the page is not held up by the old wait.
+    const again = await readAndSeal(dropped);
+    assert.deepEqual(await again.write(WHY, WHY_ANSWER), { status: "FILLED" });
+    assert.equal((await uploads(dropped)).length, 1, "the file was sent once");
+  } finally {
+    await close(dropped);
+  }
+
+  const stale = await openForm({ resumeWidget: "greenhouse", upload: "hangs", uploadMs: 300 });
+  try {
+    const sealed = await readAndSeal(stale);
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "PENDING" });
+    assert.equal(await stale.world.call("disposeCandidate", { candidateId: sealed.candidateId }), "DISPOSED");
+    const again = await readAndSeal(stale);
+    assert.deepEqual(await again.write(WHY, WHY_ANSWER), { status: "FILLED" }, "a disposed candidate's wait is gone");
+  } finally {
+    await close(stale);
   }
 });
 

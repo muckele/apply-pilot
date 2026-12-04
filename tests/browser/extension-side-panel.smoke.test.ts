@@ -26,9 +26,9 @@ async function applyAndOpenPanel(site: EmployerSite): Promise<{ tab: Page; panel
   const applyPage = await harness.openApplyPage();
   const tab = await harness.pressApply(applyPage, `apply-${site}`);
   await harness.waitFor(async () => harness.runs.get(RUN_IDS[site])?.finalize ?? null, `${site} fill`);
-  const states = await harness.tabStates();
-  const entry = Object.entries(states).find(([, state]) => state.runId === RUN_IDS[site] && state.phase === "FILLED");
-  assert.ok(entry, JSON.stringify(states));
+  // The server hears the finalize a moment before the service worker stores the tab's state.
+  const entry = await harness.waitFor(async () => Object.entries(await harness.tabStates())
+    .find(([, state]) => state.runId === RUN_IDS[site] && state.phase === "FILLED") ?? null, `${site} filled state`);
   const tabId = Number(entry[0].slice("tab:".length));
   const panel = await harness.context.newPage();
   await panel.setViewportSize({ width: 400, height: 1100 });
