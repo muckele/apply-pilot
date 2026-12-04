@@ -1,6 +1,8 @@
 // Pure (fetch is injected): bundled into the extension's service worker, the only place the
 // token ever lives. Content scripts and extension pages never call the API.
 
+import { isAllowedAppOrigin } from "@/lib/browser-extension/app-origin";
+
 export class ExtensionApiError extends Error {
   readonly status: number;
   readonly code: string | null;
@@ -35,20 +37,7 @@ export type ArmedRun = Readonly<{
   applyTicket?: string;
 }>;
 
-const PRODUCTION_APP_ORIGIN = "https://apply-pilot-sepia.vercel.app";
-export const DEFAULT_APP_ORIGIN = PRODUCTION_APP_ORIGIN;
-
-// The Apply Pilot origins the manifest grants: production, or Apply Pilot running on this
-// computer (any localhost port).
-export function isAllowedAppOrigin(value: string): boolean {
-  if (value === PRODUCTION_APP_ORIGIN) return true;
-  try {
-    const url = new URL(value);
-    return url.protocol === "http:" && url.hostname === "localhost" && url.origin === value;
-  } catch {
-    return false;
-  }
-}
+export { DEFAULT_APP_ORIGIN, isAllowedAppOrigin } from "@/lib/browser-extension/app-origin";
 
 async function errorFrom(response: Response): Promise<ExtensionApiError> {
   const body = await response.json().catch(() => null) as { error?: unknown; code?: unknown } | null;
@@ -193,6 +182,8 @@ export type PublicPacketAnswer = Readonly<{
   question: string | null;
   fieldType: string;
   classification: unknown;
+  // Which detail the question asks for ("contact.location"…); absent from older servers.
+  semanticFieldKey?: string | null;
   disposition: string;
   dispositionReason: string | null;
   choices: readonly Readonly<{ key: string; label: string; disabled: boolean }>[];

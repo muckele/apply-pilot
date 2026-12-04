@@ -2792,7 +2792,9 @@ function createTypeaheadPacket(): VerifiedCurrentAnswerPacket {
   } as unknown as VerifiedCurrentAnswerPacket;
 }
 
-test("a location typeahead is acquired last, after the attachments", async () => {
+// Owner, 2026-12-04: the attachments go last of all, after the location typeahead, so a file
+// widget's reaction (Greenhouse swaps its input for a chip) can never cost another field.
+test("a location typeahead is acquired after the other answers, and the attachments after it", async () => {
   const state = createFakeState({ run: documentRun(), verified: createTypeaheadPacket() });
   const result = await serviceFor(state).acquireFillAttempt({
     userId: USER_ID,
@@ -2802,23 +2804,24 @@ test("a location typeahead is acquired last, after the attachments", async () =>
   });
   assert.deepEqual(result.eligibleFields.map((field) => [field.normalizedFieldKey, field.fieldType, field.proposal]), [
     [FIELD_KEY, "TEXT", { kind: "SCALAR", value: "Reviewed exact value" }],
-    [RESUME_FIELD_KEY, "FILE_UPLOAD", RESUME_PROPOSAL],
-    [LOCATION_FIELD_KEY, "TEXT", { kind: "SCALAR", value: "Fontana, CA" }]
+    [LOCATION_FIELD_KEY, "TEXT", { kind: "SCALAR", value: "Fontana, CA" }],
+    [RESUME_FIELD_KEY, "FILE_UPLOAD", RESUME_PROPOSAL]
   ]);
   assert.deepEqual(state.stepRows.map((step) => [step.stepKey, step.sequence]), [
     [`fill:${ATTEMPT_ID}:${FIELD_KEY}`, 0],
-    [`fill:${ATTEMPT_ID}:${RESUME_FIELD_KEY}`, 1],
-    [`fill:${ATTEMPT_ID}:${LOCATION_FIELD_KEY}`, 2]
+    [`fill:${ATTEMPT_ID}:${LOCATION_FIELD_KEY}`, 1],
+    [`fill:${ATTEMPT_ID}:${RESUME_FIELD_KEY}`, 2]
   ]);
 
-  // Without documents the typeahead is still last.
+  // Without documents the typeahead is last.
   const textOnly = createFakeState({ run: documentRun(), verified: createTypeaheadPacket() });
   const textResult = await serviceFor(textOnly).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 });
   assert.deepEqual(textResult.eligibleFields.map((field) => field.normalizedFieldKey), [FIELD_KEY, LOCATION_FIELD_KEY]);
 });
 
-// Greenhouse's react-select location waits for its own list too: it is acquired last as well.
-test("a react-select location is acquired last, after the attachments", async () => {
+// Greenhouse's react-select location waits for its own list too: it is acquired after the other
+// answers, and the attachments after it.
+test("a react-select location is acquired after the other answers, and the attachments after it", async () => {
   const verified = createTypeaheadPacket() as unknown as { fieldsByKey: Map<string, { constraints: Record<string, unknown> }> };
   const location = verified.fieldsByKey.get(LOCATION_FIELD_KEY)!;
   const { typeahead: _typeahead, ...constraints } = location.constraints;
@@ -2831,5 +2834,5 @@ test("a react-select location is acquired last, after the attachments", async ()
     expectedStateVersion: 7,
     attachDocuments: true
   });
-  assert.deepEqual(result.eligibleFields.map((field) => field.normalizedFieldKey), [FIELD_KEY, RESUME_FIELD_KEY, LOCATION_FIELD_KEY]);
+  assert.deepEqual(result.eligibleFields.map((field) => field.normalizedFieldKey), [FIELD_KEY, LOCATION_FIELD_KEY, RESUME_FIELD_KEY]);
 });

@@ -204,6 +204,50 @@ test("a saved answer no choice on the form matched (a location typeahead or a re
   for (const entry of buildPanelModel({ ...state, phase: "ARMED", outcome: null }).rows) assert.equal(entry.note, null);
 });
 
+// "Save it once" (owner, 2026-12-04): the owner's Figma run left Location (City), Country and "From
+// where do you intend to work?" because no city or country was confirmed, and work authorization
+// because no answer was saved. Each such row says, in one line, where to save it once.
+test("a row left only because nothing is saved or confirmed names its 'save it once' line; no other row does", () => {
+  const left = (letter: string, overrides: Partial<PublicPacketAnswer>) =>
+    row(letter, { status: "PENDING", reviewedByUser: false, disposition: "MANUAL_ONLY", proposal: null, ...overrides });
+  const packet: PublicPacket = {
+    ...PACKET,
+    answers: [
+      row("a", { question: "First Name", semanticFieldKey: "contact.name.given", proposal: { kind: "SCALAR", value: "Sam" } }),
+      left("b", { question: "Location (City)", semanticFieldKey: "contact.location", dispositionReason: "UNCONFIRMED_APPLICANT_CONTACT" }),
+      left("c", { question: "Country", semanticFieldKey: "contact.address.country", dispositionReason: "UNCONFIRMED_APPLICANT_CONTACT" }),
+      left("d", {
+        question: "Are you authorized to work in the country for which you applied?",
+        classification: "WORK_AUTHORIZATION",
+        semanticFieldKey: "eligibility.work_authorization",
+        dispositionReason: "NO_ELIGIBLE_SOURCE"
+      }),
+      left("e", { question: "Gender", classification: "DEMOGRAPHIC", semanticFieldKey: "demographic.gender", disposition: "EXCLUDED", dispositionReason: "POLICY_EXCLUDED" }),
+      left("f", { question: "Have you ever worked for Acme Synthetic before?", classification: "UNKNOWN", semanticFieldKey: null, disposition: "UNSUPPORTED", dispositionReason: "UNKNOWN_QUESTION" })
+    ]
+  };
+  const state: ExtensionTabState = {
+    runId: RUN.id,
+    ticket: "t",
+    phase: "FILLED",
+    run: RUN,
+    outcome: { phase: "FILLED", packet, fieldResults: { [key("a")]: "FILLED" }, stoppedCode: null },
+    error: null,
+    fillStarted: true
+  };
+  const model = buildPanelModel(state);
+  assert.deepEqual(model.rows.map((entry) => [entry.question, entry.state, entry.saveOnce]), [
+    ["First Name", "FILLED", null],
+    ["Location (City)", "LEFT_FOR_YOU", "LOCATION"],
+    ["Country", "LEFT_FOR_YOU", "LOCATION"],
+    ["Are you authorized to work in the country for which you applied?", "LEFT_FOR_YOU", "WORK_ELIGIBILITY"],
+    ["Gender", "LEFT_FOR_YOU", null],
+    ["Have you ever worked for Acme Synthetic before?", "LEFT_FOR_YOU", null]
+  ]);
+  // The reason-specific notes are unchanged for these rows.
+  for (const entry of model.rows) assert.equal(entry.note, null);
+});
+
 test("a field whose own widget changed Fill's answer is left for the user to check, and the form still counts as filled (Fix 1)", () => {
   const state = filled({ [key("a")]: "FAILED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED" });
   if (state.outcome?.phase !== "FILLED") throw new Error("fixture");

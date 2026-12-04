@@ -4,6 +4,7 @@ import {
 } from "@/lib/application-runs/saved-answer-fill";
 import type { ArmedRun, PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
 import type { FieldNote, FieldResult, FillOutcome } from "@/lib/browser-extension/fill-session";
+import { saveOnceKind, type SaveOnceKind } from "@/lib/browser-extension/save-once";
 
 // Pure: what the side panel shows for one tab. Bundled into the side panel.
 
@@ -45,6 +46,8 @@ export type PanelRow = Readonly<{
   state: PanelRowState;
   // A plain reason the field is left for the user, when there is one worth saying.
   note: string | null;
+  // "Save it once" (save-once.ts): left only because nothing is saved or confirmed for it.
+  saveOnce: SaveOnceKind | null;
 }>;
 
 export type PanelModel = Readonly<{
@@ -146,7 +149,8 @@ function rowsFor(
           ? NO_MATCHING_CHOICE_NOTE
           : notes[answer.normalizedFieldKey] === "FIELD_UNVERIFIED"
             ? CHECK_FIELD_NOTE
-            : null
+            : null,
+      saveOnce: state === "LEFT_FOR_YOU" ? saveOnceKind(answer) : null
     });
   });
 }

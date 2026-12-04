@@ -173,7 +173,9 @@ function packetFor(run: StubRun) {
       normalizedFieldKey: field.normalizedFieldKey,
       originalQuestion: field.question ?? "",
       normalizedQuestion: (field.question ?? "").toLowerCase(),
-      semanticFieldKey: null,
+      // As the real server: the classifier's key ("contact.location"…), which the public packet
+      // carries for the "save it once" lines.
+      semanticFieldKey: saved?.aiWritten ? null : field.semanticFieldKey,
       fieldType: field.fieldType,
       classification: saved?.aiWritten ? "EXPERIENCE" : field.classification,
       disposition: proposal ? "PROPOSABLE" : field.permittedDisposition === "PROPOSABLE" ? "MANUAL_ONLY" : field.permittedDisposition,
@@ -393,11 +395,12 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
       const attemptId = randomUUID();
       const fields = run.normalized!.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
       // As the real server: a file field only for a client that attaches documents, in the
-      // server's own order (attachments after the other answers, phone numbers after those).
+      // server's own order (the other answers, the phone numbers, the react-select dropdowns, the
+      // location typeahead, and the attachments last).
       const offered = packet.answers
         .filter((answer) => answer.proposal !== null)
         .filter((answer) => answer.proposal?.kind !== "DOCUMENT_REFERENCE" || input.attachDocuments === true);
-      // As fill-attempt.ts: the react-select dropdowns, then the location typeahead, go last.
+      // As fill-attempt.ts.
       const ordered = projectVerifiedFillCandidates(offered.map((answer) => ({
         normalizedFieldKey: answer.normalizedFieldKey,
         fieldFingerprint: "0".repeat(64),
@@ -702,6 +705,34 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
     }
   }
 
+  // The links in Apply Pilot's note ("save it once"), read the same way: text, href, target, rel.
+  async function noteLinks(page: Page): Promise<Array<[string, string | null, string | null, string | null]>> {
+    type CdpNode = { nodeName: string; nodeType: number; nodeValue?: string; attributes?: string[]; children?: CdpNode[]; shadowRoots?: CdpNode[] };
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const { root } = await cdp.send("DOM.getDocument", { depth: -1, pierce: true }) as { root: CdpNode };
+      const text = (node: CdpNode): string =>
+        (node.nodeType === 3 ? node.nodeValue ?? "" : "") + (node.children ?? []).map(text).join("");
+      const attribute = (node: CdpNode, name: string): string | null => {
+        const list = node.attributes ?? [];
+        const index = list.findIndex((entry, position) => position % 2 === 0 && entry === name);
+        return index >= 0 ? list[index + 1] : null;
+      };
+      const links: Array<[string, string | null, string | null, string | null]> = [];
+      const walk = (node: CdpNode, insideNote: boolean): void => {
+        const inside = insideNote || (node.attributes?.includes("data-apply-pilot-note") ?? false);
+        if (inside && node.nodeName === "A") {
+          links.push([text(node), attribute(node, "href"), attribute(node, "target"), attribute(node, "rel")]);
+        }
+        for (const child of [...(node.shadowRoots ?? []), ...(node.children ?? [])]) walk(child, inside);
+      };
+      walk(root, false);
+      return links;
+    } finally {
+      await cdp.detach().catch(() => undefined);
+    }
+  }
+
   async function waitForPhase(predicate: (phase: string) => boolean, label: string) {
     return waitFor(async () => Object.values(await tabStates()).find((state) => predicate(state.phase)) ?? null, label);
   }
@@ -721,6 +752,7 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
     waitFor,
     waitForPhase,
     noteText,
+    noteLinks,
     openApplyPage,
     pressApply,
     async close() {

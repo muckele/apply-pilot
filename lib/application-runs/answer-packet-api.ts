@@ -42,6 +42,11 @@ export type PublicApplicationRunAnswerPacketAnswer = {
   question: string;
   fieldType: NormalizedApplicationFormField["fieldType"];
   classification: ApplicationQuestionClassification;
+  // Which detail the question asks for ("contact.location", "eligibility.work_authorization"…),
+  // or null. The extension uses it to point a field left for want of a saved detail at the place
+  // to save it once (owner, 2026-12-04). The server always sets it; it is optional only so older
+  // readers of the packet type still fit.
+  semanticFieldKey?: string | null;
   disposition: ApplicationAnswerDisposition;
   dispositionReason: ApplicationAnswerDispositionReason | null;
   choices: Array<{ key: string; label: string; disabled: boolean }>;
@@ -197,6 +202,7 @@ export function toPublicApplicationRunAnswerPacket(
       question: answer.originalQuestion,
       fieldType: answer.fieldType,
       classification: answer.classification,
+      semanticFieldKey: answer.semanticFieldKey,
       disposition: answer.disposition,
       dispositionReason: answer.dispositionReason,
       choices: answer.choices.map((choice) => ({

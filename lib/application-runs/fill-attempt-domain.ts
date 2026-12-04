@@ -147,20 +147,23 @@ export function projectVerifiedFillCandidates(
       // Unticked is a checkbox's empty state, so an approved "no" has nothing to write.
       !(candidate.proposal.kind === "BOOLEAN" && candidate.proposal.value === false)
   );
-  // Order: every other answer first, in form order, written answers included; then the
-  // attachments; then phone numbers, whose widgets (intl-tel-input on Greenhouse) react most to
-  // Fill's write; then the react-select dropdowns, which wait for their own list (the phone's
-  // Country is often set by the phone widget by then, and is kept); then the location typeahead.
-  // A widget's reaction inside its own field fails only that field (Fix 1), but a reaction
-  // anywhere else still stops the Fill, so what is worth most is written before the fragile
-  // widgets.
-  const plain = eligible.filter((candidate) => waitingWidget(candidate) === null);
+  // Order: every other answer first, in form order, written answers included; then phone
+  // numbers, whose widgets (intl-tel-input on Greenhouse) react most to Fill's write; then the
+  // react-select dropdowns, which wait for their own list (the phone's Country is often set by the
+  // phone widget by then, and is kept); then the location typeahead; and the attachments last
+  // (owner, 2026-12-04: Greenhouse's upload widget swaps its input for a chip with the file's
+  // name, so a file widget's reaction must never cost another field). A widget's reaction inside
+  // its own field fails only that field (Fix 1), but a reaction anywhere else still stops the
+  // Fill, so what is worth most is written before the fragile widgets.
+  const plain = eligible.filter(
+    (candidate) => waitingWidget(candidate) === null && candidate.fieldType !== "FILE_UPLOAD"
+  );
   return [
-    ...plain.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD" && candidate.fieldType !== "TEL"),
-    ...plain.filter((candidate) => candidate.fieldType === "FILE_UPLOAD"),
+    ...plain.filter((candidate) => candidate.fieldType !== "TEL"),
     ...plain.filter((candidate) => candidate.fieldType === "TEL"),
-    ...eligible.filter((candidate) => waitingWidget(candidate) === "CUSTOM_SELECT"),
-    ...eligible.filter((candidate) => waitingWidget(candidate) === "TYPEAHEAD")
+    ...eligible.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD" && waitingWidget(candidate) === "CUSTOM_SELECT"),
+    ...eligible.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD" && waitingWidget(candidate) === "TYPEAHEAD"),
+    ...eligible.filter((candidate) => candidate.fieldType === "FILE_UPLOAD")
   ];
 }
 

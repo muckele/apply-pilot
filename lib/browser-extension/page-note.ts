@@ -5,6 +5,7 @@ import {
   type PageNote
 } from "@/lib/browser-extension/messages";
 import { buildPanelModel, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
+import { saveOnceLinks, type SaveOnceLink } from "@/lib/browser-extension/save-once";
 
 // The note Apply Pilot shows on the employer's form after a Fill, so the user sees what happened
 // without opening the side panel (Chrome opens a side panel only on a click). This is the model,
@@ -32,25 +33,31 @@ function labels(questions: readonly string[]): string[] {
 }
 
 const NONE: readonly string[] = Object.freeze([]);
+const NO_LINKS: readonly SaveOnceLink[] = Object.freeze([]);
 
-export function buildPageNote(state: ExtensionTabState | null): PageNote | null {
+// `appOrigin` is the Apply Pilot origin the extension uses: the "save it once" links point there.
+export function buildPageNote(state: ExtensionTabState | null, appOrigin: string): PageNote | null {
   if (!state) return null;
   const outcome = state.outcome;
   switch (state.phase) {
     case "FILLED": {
       if (outcome?.phase !== "FILLED") return null;
       const left = questionsLeftForYou(outcome.packet, outcome.fieldResults);
+      const rows = buildPanelModel(state).rows;
       // The answers Apply Pilot wrote and typed here: named on the form as well as in the side
       // panel, so nobody submits them unchecked for want of opening the panel.
-      const written = Object.freeze(labels(buildPanelModel(state).rows
+      const written = Object.freeze(labels(rows
         .filter((row) => row.aiWritten && row.state === "FILLED")
         .map((row) => row.question)));
+      // Fields left only because nothing is saved or confirmed: one link per kind (save-once.ts).
+      const saveOnce = Object.freeze(saveOnceLinks(rows.map((row) => row.saveOnce), appOrigin));
       if (outcome.stoppedCode) {
         return Object.freeze({
           tone: "wait",
           message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",
           leftForYou: Object.freeze(labels(left)),
-          writtenByApplyPilot: written
+          writtenByApplyPilot: written,
+          saveOnce
         });
       }
       const filled = Object.values(outcome.fieldResults).filter((result) => result === "FILLED").length;
@@ -64,14 +71,15 @@ export function buildPageNote(state: ExtensionTabState | null): PageNote | null 
         tone: "ok",
         message: `${opening}${remaining} Check everything, then press Submit.`,
         leftForYou: Object.freeze(labels(left)),
-        writtenByApplyPilot: written
+        writtenByApplyPilot: written,
+        saveOnce
       });
     }
     case "WAITING":
     case "WRONG_PAGE":
-      return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE });
+      return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE, saveOnce: NO_LINKS });
     case "FAILED":
-      return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE });
+      return Object.freeze({ tone: "error", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE, saveOnce: NO_LINKS });
     default:
       return null;
   }

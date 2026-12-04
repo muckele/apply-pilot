@@ -83,15 +83,16 @@ function documentRequests(runId: string) {
   return harness.records.filter((record) => record.path.startsWith(`/api/application-runs/${runId}/fill-attempt/documents/`));
 }
 
-// The résumé's step and where it came in the Fill: after every other answer, then the phone.
-function resumeStep(runId: string, finalize: Finalize): { result: string; index: number; last: string } {
+// The résumé's step and where it came in the Fill: last of all (owner, 2026-12-04: files go after
+// every other answer, the phone included, so a file widget's reaction never costs another field).
+function resumeStep(runId: string, finalize: Finalize): { result: string; index: number; beforeLast: string } {
   const fields = harness.runs.get(runId)!.normalized!.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
   const fieldOf = (stepKey: string) => fields.find((field) => stepKey.endsWith(`:${field.normalizedFieldKey}`))!;
   const index = finalize.steps.findIndex((step) => fieldOf(step.stepKey).fieldType === "FILE_UPLOAD");
-  return { result: finalize.steps[index].result, index, last: fieldOf(finalize.steps.at(-1)!.stepKey).fieldType };
+  return { result: finalize.steps[index].result, index, beforeLast: fieldOf(finalize.steps.at(-2)!.stepKey).fieldType };
 }
 
-test("Greenhouse-shaped form: Apply attaches the approved résumé, after the other answers and before the phone, with its exact bytes", async () => {
+test("Greenhouse-shaped form: Apply attaches the approved résumé, last, after the other answers and the phone, with its exact bytes", async () => {
   const before = documentRequests(RUN_IDS.greenhouse).length;
   const applyPage = await harness.openApplyPage();
   const tab = await harness.pressApply(applyPage, "apply-greenhouse");
@@ -99,8 +100,8 @@ test("Greenhouse-shaped form: Apply attaches the approved résumé, after the ot
   assert.equal(finalize.outcome, "COMPLETED");
   const resume = resumeStep(RUN_IDS.greenhouse, finalize);
   assert.equal(resume.result, "FILLED");
-  assert.equal(resume.index, finalize.steps.length - 2, "the résumé comes just before the phone");
-  assert.equal(resume.last, "TEL", "the phone, whose widget reacts most, goes last");
+  assert.equal(resume.index, finalize.steps.length - 1, "the résumé goes last");
+  assert.equal(resume.beforeLast, "TEL", "the phone, whose widget reacts most, comes just before it");
   assert.deepEqual(await attached(tab, "resume"), approvedResume());
   assert.equal(await tab.inputValue("#first_name"), "Sam");
   assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });

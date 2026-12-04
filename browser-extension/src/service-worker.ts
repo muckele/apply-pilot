@@ -77,7 +77,7 @@ function errorCode(error: unknown): string {
 // Fill, only the very document that was filled gets its note, so another page the tab moved to
 // never sees this form's question labels.
 async function showNote(tabId: number, state: TabState, documentId?: string): Promise<void> {
-  const note = buildPageNote(state);
+  const note = buildPageNote(state, await appOrigin());
   if (!note) return;
   try {
     const target = documentId ? { tabId, documentIds: [documentId] } : { tabId, frameIds: [0] };
@@ -217,7 +217,8 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
     case "CAPTURE_JOB":
       return (await api()).captureJob(request.job);
     case "TAB_STATE":
-      return { state: await loadState(request.tabId) };
+      // The origin too, for the panel's "save it once" links (save-once.ts).
+      return { state: await loadState(request.tabId), appOrigin: await appOrigin() };
     case "COMPLETE": {
       const state = await loadState(request.tabId);
       if (!state?.run) return { error: "NO_RUN" };

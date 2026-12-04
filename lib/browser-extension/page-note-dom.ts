@@ -1,4 +1,5 @@
 import type { PageNote } from "@/lib/browser-extension/messages";
+import { isSaveOnceHref, SAVE_ONCE_COPY } from "@/lib/browser-extension/save-once";
 
 // Renders Apply Pilot's note on the employer's page (dist/page-note.js, Chrome's isolated world).
 // It only adds its own element: it never reads the page, its forms or their values.
@@ -20,6 +21,8 @@ const STYLE = `
 .message { margin: 0; }
 .left { margin: 8px 0 0; padding-left: 18px; color: #334155; }
 .written { margin: 8px 0 0; font-weight: 700; color: #b45309; }
+.save-once { margin: 8px 0 0; }
+.save-once a { color: #0f766e; font-weight: 700; text-decoration: underline; }
 button { min-height: 28px; border: 1px solid #cbd5e1; border-radius: 7px; padding: 2px 10px; background: #fff; color: #334155;
   font: 700 12px/1 system-ui, -apple-system, "Segoe UI", sans-serif; cursor: pointer; }
 button:hover { background: #f1f5f9; }
@@ -67,6 +70,18 @@ export function renderPageNote(doc: Document, note: PageNote): ShadowRoot {
     const list = element(doc, "ul", "left");
     for (const label of note.writtenByApplyPilot) list.append(element(doc, "li", undefined, label));
     box.append(list);
+  }
+  // "Save it once": a fixed line per kind, as a link to Apply Pilot that opens in a new tab and
+  // carries no data. Only the one reviewed address for the kind is ever a link.
+  for (const { kind, href } of note.saveOnce) {
+    if (!isSaveOnceHref(kind, href)) continue;
+    const line = element(doc, "p", "save-once");
+    const link = element(doc, "a", undefined, SAVE_ONCE_COPY[kind]);
+    link.setAttribute("href", href);
+    link.setAttribute("target", "_blank");
+    link.setAttribute("rel", "noopener noreferrer");
+    line.append(link);
+    box.append(line);
   }
   root.append(style, box);
   doc.documentElement.append(host);

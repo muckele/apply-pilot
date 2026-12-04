@@ -43,6 +43,8 @@ button:disabled { cursor: wait; opacity: .55; }
 .question { margin: 0; font-size: 12px; font-weight: 700; line-height: 1.4; }
 .value { margin: 4px 0 0; color: #334155; font-size: 12px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 .note { margin: 4px 0 0; color: #92400e; font-size: 12px; line-height: 1.45; }
+.save-once { margin: 4px 0 0; font-size: 12px; line-height: 1.45; }
+.save-once a { color: #1e7c54; font-weight: 700; }
 .meta { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .chip { border-radius: 999px; background: #eef2f6; color: #475569; padding: 2px 8px; font-size: 10px; font-weight: 700; }
 .chip.state-FILLED { background: #e2f1e8; color: #0c3b2e; }
