@@ -26,6 +26,7 @@ import { isSignUpScreenKey, type SignUpScreenKey } from "@/lib/sign-up/screens";
 import {
   SIGN_UP_VAULT_ENTRIES,
   SIGN_UP_VAULT_QUESTIONS,
+  placeVaultEntries,
   planVaultSave,
   sponsorshipEntry,
   workAuthorizationEntry,
@@ -312,12 +313,7 @@ async function saveDetails(
   await saveVault(
     userId,
     "details",
-    [
-      { entry: SIGN_UP_VAULT_ENTRIES.city, answer: place.city },
-      { entry: SIGN_UP_VAULT_ENTRIES.region, answer: place.region },
-      { entry: SIGN_UP_VAULT_ENTRIES.country, answer: place.country },
-      { entry: SIGN_UP_VAULT_ENTRIES.location, answer: location }
-    ],
+    placeVaultEntries(place),
     async (tx) => {
       const profile = await tx.userProfile.findUnique({ where: { userId }, select: { location: true } });
       if (profile && profile.location === location) return false;

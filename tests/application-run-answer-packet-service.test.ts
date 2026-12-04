@@ -6,6 +6,11 @@ import { Prisma, type ApplicationRunState } from "@prisma/client";
 
 import { WRITTEN_BY_APPLY_PILOT } from "@/lib/ai/written-answers";
 import { PublicApiError } from "@/lib/api-errors";
+import { APPLICATION_DETAIL_FIELDS } from "@/lib/application-details";
+import {
+  applicationDetailsPageInputSchema,
+  planApplicationDetailsAnswersSave
+} from "@/lib/application-details-answers";
 import {
   computeApplicationAnswerPacketHash,
   computeApplicationAnswerProposalHash
@@ -2690,4 +2695,96 @@ test("a relocation question is not answered from the saved Location line", async
   const answer = answerFor(database, "where are you willing to relocate?");
   assert.equal(answer.classification, "RELOCATION");
   assert.notDeepEqual(answer.sourceIds, ["v-location"]);
+});
+
+// The application details page (2026-12-04, after the owner's Figma Apply): an account made
+// before the sign-up gives its location and work-eligibility answers there. What that page saves
+// is what Fill reads. The vault below is exactly the rows the page's save plan creates.
+test("answers saved on the application details page fill the Greenhouse location, country and work-authorization questions", async () => {
+  const LOCATION_CITY = "Location (City)*";
+  const FROM_WHERE = "From where do you intend to work? *";
+  const SPONSORSHIP = "Will you now or in the future require sponsorship to work in this country?";
+  const greenhouseForm = () => sectionedReport([{
+    heading: "",
+    fields: [
+      reactSelect(LOCATION_CITY),
+      reactSelect("Country*"),
+      field({ question: FROM_WHERE, helpText: "Please list city and state. (ie: San Francisco, CA)", fieldType: "TEXT", autocomplete: null }),
+      reactSelect(FOR_WHICH_YOU_APPLIED),
+      reactSelect(SPONSORSHIP, "FIXED")
+    ]
+  }]);
+  const key = (question: string) => canonicalizeFormComparisonText(question);
+  const fromWhere = (database: FakeAnswerPacketDatabase) =>
+    database.state.packetAnswers.find((row) => String(row.normalizedQuestion).startsWith("from where do you intend to work"))!;
+  const inUnitedStates = (database: FakeAnswerPacketDatabase) => {
+    database.state.run.jobPosting = { ...database.state.run.jobPosting, location: "United States" } as never;
+    return database;
+  };
+
+  // Before: an account with none of these answers leaves every one of them to the applicant.
+  const before = inUnitedStates(new FakeAnswerPacketDatabase({ vault: [] }));
+  await service(before).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: greenhouseForm() }));
+  for (const answer of [answerFor(before, key(LOCATION_CITY)), answerFor(before, key("Country*")), fromWhere(before)]) {
+    assert.equal(answer.disposition, "MANUAL_ONLY");
+    assert.equal(answer.dispositionReason, "UNCONFIRMED_APPLICANT_CONTACT");
+  }
+  for (const question of [FOR_WHICH_YOU_APPLIED, SPONSORSHIP]) {
+    assert.equal(answerFor(before, key(question)).disposition, "MANUAL_ONLY");
+    assert.equal(answerFor(before, key(question)).dispositionReason, "NO_ELIGIBLE_SOURCE");
+  }
+
+  // The applicant saves where they live and their answers for the United States on the page.
+  const plan = planApplicationDetailsAnswersSave(applicationDetailsPageInputSchema.parse({
+    ...Object.fromEntries(APPLICATION_DETAIL_FIELDS.map((detail) => [detail.key, ""])),
+    place: { city: "Plano", region: "Texas", country: "United States" },
+    workEligibility: [{ country: "United States", authorized: "Yes", sponsorship: "No" }]
+  }), []);
+  assert.deepEqual(plan.updates, []);
+  assert.deepEqual(plan.deactivateIds, []);
+  const saved = plan.creates.map((create, index) => ({
+    id: `v-page-${index}`,
+    userId: USER_ID,
+    category: create.category,
+    question: create.question,
+    answer: create.answer,
+    sensitive: create.sensitive,
+    isActive: create.isActive,
+    updatedAt: new Date("2026-12-04T10:00:00.000Z")
+  }));
+  const idOf = (question: string) => saved.find((row) => row.question === question)!.id;
+
+  const after = inUnitedStates(new FakeAnswerPacketDatabase({ vault: saved }));
+  await service(after).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: greenhouseForm() }));
+  const expected: Array<[Record<string, unknown>, string, string]> = [
+    // The react-select matches the saved Location line against the form's own suggestions.
+    [answerFor(after, key(LOCATION_CITY)), "Plano, Texas", "Location"],
+    [answerFor(after, key("Country*")), "United States", "Country"],
+    // Typed as "City, ST".
+    [fromWhere(after), "Plano, TX", "Location"],
+    // "The country for which you applied" is the job's own country: the saved United States answer.
+    [answerFor(after, key(FOR_WHICH_YOU_APPLIED)), "Yes", "Are you legally authorized to work in the United States?"],
+    [answerFor(after, key(SPONSORSHIP)), "No", "Will you now or in the future require visa sponsorship to work in the United States?"]
+  ];
+  for (const [answer, value, savedQuestion] of expected) {
+    assert.equal(answer.disposition, "PROPOSABLE", String(answer.normalizedQuestion));
+    assert.equal(answer.sourceType, "ANSWER_VAULT");
+    assert.deepEqual(answer.sourceIds, [idOf(savedQuestion)], String(answer.normalizedQuestion));
+    assert.deepEqual(answer.proposal, { kind: "SCALAR", value }, String(answer.normalizedQuestion));
+    // An extension Fill types the applicant's own saved answers without a separate OK on each.
+    assert.equal(extensionUnreviewedFillKind({
+      sourceType: answer.sourceType as string,
+      sourceIds: answer.sourceIds as string[],
+      classification: answer.classification as string,
+      fieldType: answer.fieldType as string,
+      proposal: answer.proposal
+    }, { resumeVersionId: null, coverLetterVersionId: null }), "SAVED_ANSWER");
+  }
+
+  // A job in another country never takes the United States answer.
+  const canada = new FakeAnswerPacketDatabase({ vault: saved });
+  canada.state.run.jobPosting = { ...canada.state.run.jobPosting, location: "Toronto, ON" } as never;
+  await service(canada).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: greenhouseForm() }));
+  assert.equal(answerFor(canada, key(FOR_WHICH_YOU_APPLIED)).proposal, null);
+  assert.equal(answerFor(canada, key(FOR_WHICH_YOU_APPLIED)).dispositionReason, "NO_ELIGIBLE_SOURCE");
 });
