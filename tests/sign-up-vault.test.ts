@@ -6,6 +6,7 @@ import { normalizeText } from "@/lib/normalize";
 import { WORK_AUTH_COUNTRIES } from "@/lib/sign-up/answers";
 import {
   SIGN_UP_VAULT_ENTRIES,
+  placeVaultEntries,
   planVaultSave,
   sponsorshipEntry,
   workAuthorizationEntry,
@@ -53,6 +54,38 @@ test("an existing row for the same question is updated in place, and a row the p
   const plan = planVaultSave([existing], [{ entry: SIGN_UP_VAULT_ENTRIES.gender, answer: "Female" }]);
   assert.deepEqual(plan.creates, []);
   assert.deepEqual(plan.updates, [{ id: "a1", category: "EEO", answer: "Female", isActive: true }]);
+});
+
+test("a save that confirms (the application details page) unmasks the row and turns it back on", () => {
+  const masked = row({ id: "a1", category: "CONTACT", question: "City", answer: "Dallas", sensitive: true });
+  const off = row({ id: "a2", category: "CONTACT", question: "Country", answer: "United States", isActive: false });
+  const confirmed = row({ id: "a3", category: "CONTACT", question: "State or region", answer: "TX" });
+  const plan = planVaultSave(
+    [masked, off, confirmed],
+    [
+      { entry: SIGN_UP_VAULT_ENTRIES.city, answer: "Dallas" },
+      { entry: SIGN_UP_VAULT_ENTRIES.country, answer: "United States" },
+      { entry: SIGN_UP_VAULT_ENTRIES.region, answer: "TX" }
+    ],
+    { unmask: true }
+  );
+  assert.deepEqual(plan.creates, []);
+  assert.deepEqual(plan.updates, [
+    { id: "a1", category: "CONTACT", answer: "Dallas", isActive: true, sensitive: false },
+    { id: "a2", category: "CONTACT", answer: "United States", isActive: true, sensitive: false }
+  ]);
+  assert.deepEqual(plan.deactivateIds, []);
+});
+
+test("where the person lives is four rows: City, State or region, Country and the Location line", () => {
+  assert.deepEqual(placeVaultEntries({ city: "Dallas", region: "TX", country: "United States" }), [
+    { entry: SIGN_UP_VAULT_ENTRIES.city, answer: "Dallas" },
+    { entry: SIGN_UP_VAULT_ENTRIES.region, answer: "TX" },
+    { entry: SIGN_UP_VAULT_ENTRIES.country, answer: "United States" },
+    { entry: SIGN_UP_VAULT_ENTRIES.location, answer: "Dallas, TX" }
+  ]);
+  // No city or region: the Location line is the country.
+  assert.equal(placeVaultEntries({ city: "", region: "", country: "Canada" })[3].answer, "Canada");
 });
 
 test("an unchanged answer makes no change", () => {
