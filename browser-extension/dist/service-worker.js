@@ -728,6 +728,7 @@
   var NOTHING_CONFIRMED = ["UNCONFIRMED_APPLICANT_CONTACT", "NO_ELIGIBLE_SOURCE"];
   function saveOnceKind(answer) {
     if (answer.disposition !== "MANUAL_ONLY" || answer.proposal !== null && answer.proposal !== void 0) return null;
+    if (answer.nothingSaved !== true) return null;
     const classification = String(answer.classification);
     const reason = answer.dispositionReason ?? "";
     if (classification === "CONTACT" && typeof answer.semanticFieldKey === "string" && LOCATION_KEYS.includes(answer.semanticFieldKey) && NOTHING_CONFIRMED.includes(reason)) return "LOCATION";

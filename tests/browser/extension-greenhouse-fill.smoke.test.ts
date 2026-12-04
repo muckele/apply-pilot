@@ -33,7 +33,8 @@ beforeEach(() => {
     attempt: null,
     withResume: true,
     documentOverride: null,
-    onDocumentRequested: null
+    onDocumentRequested: null,
+    savedButUnusable: []
   } satisfies Partial<StubRun>);
 });
 
@@ -222,6 +223,27 @@ test("the note on the form adds one 'save it once' link per kind for fields left
   ]);
   // The employer's own page holds no link of Apply Pilot's: the note's root is closed.
   assert.equal(await tab.evaluate(() => document.querySelectorAll('a[href*="application-details"]').length), 0);
+  await assertNothingSubmittedOrClicked(tab);
+  await tab.close();
+});
+
+// 2026-12-04, the owner's next Figma run: the work-authorization answers were saved, but Fill
+// couldn't tell the job's country, and the note still said "Save whether you can work here once.".
+// Saved answers that don't fit this job keep the plain "left for you" wording, with no link.
+test("a question whose saved answers don't fit this job gets no 'save it once' link; one with nothing saved still does", async () => {
+  serve({ resumeWidget: "greenhouse", uploadMs: 200 });
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  const fields = () => run.normalized?.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields)) ?? [];
+  run.savedButUnusable = ["Are you authorized to work in the country for which you applied?"];
+  const { tab } = await press();
+  assert.ok(fields().some((field) => (field.question ?? "").startsWith(run.savedButUnusable![0])), "the form asks it");
+  const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+  assert.match(note, /Are you authorized to work in the country for which you applied\?/, "still left for the applicant");
+  const links = await harness.waitFor(async () => {
+    const found = await harness.noteLinks(tab);
+    return found.length > 0 ? found : null;
+  }, "the note's links");
+  assert.deepEqual(links.map(([text]) => text), ["Save your city and country once and Apply Pilot fills them on every form."]);
   await assertNothingSubmittedOrClicked(tab);
   await tab.close();
 });

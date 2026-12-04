@@ -197,6 +197,9 @@ export type PublicPacketAnswer = Readonly<{
   reviewedAt: string | null;
   // "Written by Apply Pilot — check it" (QA-3); absent from older servers.
   writtenByApplyPilot?: boolean;
+  // Left because nothing is saved that the field could take, in any country (the server's
+  // reading, 2026-12-04); absent from older servers and from a plain read.
+  nothingSaved?: boolean;
 }>;
 
 export type PublicPacket = Readonly<{

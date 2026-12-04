@@ -33,6 +33,8 @@ function answer(overrides: Partial<PublicPacketAnswer>): PublicPacketAnswer {
     reviewedByUser: false,
     reviewedAt: null,
     semanticFieldKey: "contact.location",
+    // The server found nothing saved that the field could take, in any country.
+    nothingSaved: true,
     ...overrides
   };
 }
@@ -62,6 +64,24 @@ test("work authorization and sponsorship with no saved answer get the work line"
       "WORK_ELIGIBILITY",
       classification
     );
+  }
+});
+
+// 2026-12-04, the owner's Figma Apply on production: work authorization was left because the job's
+// country was unclear, yet the side panel said "Save whether you can work here once." although
+// the answers were saved. The line shows only when the server says nothing is saved.
+test("a field whose saved answers don't fit this job gets no line, nor does one from a server that doesn't say", () => {
+  const work = { classification: "WORK_AUTHORIZATION", semanticFieldKey: "eligibility.work_authorization", dispositionReason: "NO_ELIGIBLE_SOURCE" } as const;
+  const sponsorship = { classification: "SPONSORSHIP", semanticFieldKey: "eligibility.sponsorship", dispositionReason: "NO_ELIGIBLE_SOURCE" } as const;
+  for (const [label, overrides] of [
+    ["work, saved for an unclear or other country", { ...work, nothingSaved: false }],
+    ["sponsorship, saved for an unclear or other country", { ...sponsorship, nothingSaved: false }],
+    ["location, saved", { nothingSaved: false }],
+    ["country, saved", { question: "Country", semanticFieldKey: "contact.address.country", nothingSaved: false }],
+    ["work, older server", { ...work, nothingSaved: undefined }],
+    ["location, older server", { nothingSaved: undefined }]
+  ] as const) {
+    assert.equal(saveOnceKind(answer(overrides as Partial<PublicPacketAnswer>)), null, label);
   }
 });
 

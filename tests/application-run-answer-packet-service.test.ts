@@ -2788,3 +2788,103 @@ test("answers saved on the application details page fill the Greenhouse location
   assert.equal(answerFor(canada, key(FOR_WHICH_YOU_APPLIED)).proposal, null);
   assert.equal(answerFor(canada, key(FOR_WHICH_YOU_APPLIED)).dispositionReason, "NO_ELIGIBLE_SOURCE");
 });
+
+// "Save it once" only when nothing is saved (2026-12-04, after the owner's Figma Apply on
+// production: work authorization was left with "Save whether you can work here once." although
+// the applicant had saved it; the job's country was what Fill couldn't tell). The publish result
+// says, for each field Fill left for want of a source, whether the applicant has saved nothing it
+// could take, in any country. The extension shows the link only then.
+function detailsPageGreenhouseForm() {
+  return sectionedReport([{
+    heading: "",
+    fields: [
+      reactSelect("Location (City)*"),
+      reactSelect("Country*"),
+      field({ question: "From where do you intend to work? *", helpText: "Please list city and state. (ie: San Francisco, CA)", fieldType: "TEXT", autocomplete: null }),
+      reactSelect(FOR_WHICH_YOU_APPLIED),
+      reactSelect("Will you now or in the future require sponsorship to work in this country?", "FIXED")
+    ]
+  }]);
+}
+
+function detailsPageVault(input: Record<string, unknown>) {
+  const plan = planApplicationDetailsAnswersSave(applicationDetailsPageInputSchema.parse({
+    ...Object.fromEntries(APPLICATION_DETAIL_FIELDS.map((detail) => [detail.key, ""])),
+    ...input
+  }), []);
+  return plan.creates.map((create, index) => ({
+    id: `v-page-${index}`,
+    userId: USER_ID,
+    category: create.category,
+    question: create.question,
+    answer: create.answer,
+    sensitive: create.sensitive,
+    isActive: create.isActive,
+    updatedAt: new Date("2026-12-04T10:00:00.000Z")
+  }));
+}
+
+async function publishedOnJob(vault: ReturnType<typeof detailsPageVault>, location: string) {
+  const database = new FakeAnswerPacketDatabase({ vault });
+  database.state.run.jobPosting = { ...database.state.run.jobPosting, location } as never;
+  const result = await service(database).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: detailsPageGreenhouseForm() }));
+  const byQuestion = (prefix: string) => result.packet.answers.find((answer) => answer.normalizedQuestion.startsWith(prefix))!;
+  return {
+    locationCity: byQuestion("location (city)"),
+    country: byQuestion("country"),
+    fromWhere: byQuestion("from where do you intend to work"),
+    authorized: byQuestion("are you authorized to work in the country for which you applied"),
+    sponsorship: byQuestion("will you now or in the future require sponsorship")
+  };
+}
+
+test("a field left for want of a saved answer says whether nothing at all is saved for it", async () => {
+  // Nothing saved: every one of them says so.
+  const empty = await publishedOnJob([], "United States");
+  for (const answer of Object.values(empty)) {
+    assert.equal(answer.disposition, "MANUAL_ONLY", answer.normalizedQuestion);
+    assert.equal(answer.nothingSaved, true, answer.normalizedQuestion);
+  }
+
+  const saved = detailsPageVault({
+    place: { city: "Plano", region: "Texas", country: "United States" },
+    workEligibility: [{ country: "United States", authorized: "Yes", sponsorship: "No" }]
+  });
+  // Saved and used: nothing is left, so nothing to say.
+  const used = await publishedOnJob(saved, "United States");
+  for (const answer of Object.values(used)) {
+    assert.equal(answer.disposition, "PROPOSABLE", answer.normalizedQuestion);
+    assert.equal(answer.nothingSaved, false, answer.normalizedQuestion);
+  }
+  // Saved, but Fill can't use them here: the job's country is unclear, or another country's.
+  for (const location of ["Remote", "Toronto, CA", "Toronto, ON"]) {
+    const unusable = await publishedOnJob(saved, location);
+    for (const answer of [unusable.authorized, unusable.sponsorship]) {
+      assert.equal(answer.disposition, "MANUAL_ONLY", `${location}: ${answer.normalizedQuestion}`);
+      assert.equal(answer.dispositionReason, "NO_ELIGIBLE_SOURCE");
+      assert.equal(answer.nothingSaved, false, `${location}: ${answer.normalizedQuestion}`);
+    }
+  }
+  // Only the location saved: the work questions still have nothing saved, in any country.
+  const placeOnly = await publishedOnJob(detailsPageVault({ place: { city: "Plano", region: "Texas", country: "United States" } }), "United States");
+  assert.equal(placeOnly.fromWhere.nothingSaved, false);
+  assert.equal(placeOnly.authorized.nothingSaved, true);
+  assert.equal(placeOnly.sponsorship.nothingSaved, true);
+  // A masked row is unconfirmed (D034): nothing Fill can use, so the link leads to the page, where
+  // saving confirms it.
+  const masked = await publishedOnJob(saved.map((row) => ({ ...row, sensitive: true })), "United States");
+  assert.equal(masked.authorized.nothingSaved, true);
+  assert.equal(masked.fromWhere.nothingSaved, true);
+});
+
+// Production, 2026-12-04: Figma's job is listed as "San Francisco, CA • New York, NY • United
+// States". Its country is the United States, so the saved United States answers fill.
+test("a job listed in several US places takes the saved United States work-authorization answers", async () => {
+  const saved = detailsPageVault({ workEligibility: [{ country: "United States", authorized: "Yes", sponsorship: "No" }] });
+  for (const location of ["San Francisco, CA • New York, NY • United States", "San Francisco, CA • United States"]) {
+    const published = await publishedOnJob(saved, location);
+    assert.equal(published.authorized.disposition, "PROPOSABLE", location);
+    assert.deepEqual(published.authorized.proposal, { kind: "SCALAR", value: "Yes" }, location);
+    assert.deepEqual(published.sponsorship.proposal, { kind: "SCALAR", value: "No" }, location);
+  }
+});

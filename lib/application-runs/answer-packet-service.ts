@@ -274,6 +274,10 @@ type OwnerSafeAnswer = {
   reviewedAt: Date | null;
   // "Written by Apply Pilot — check it": a QA-3 draft. The only provenance the owner view shows.
   writtenByApplyPilot?: boolean;
+  // Left for the applicant because nothing is saved that this field could take, in any country
+  // (2026-12-04): the extension's "save it once" link shows only then. Set by publish and rebuild,
+  // which read the applicant's saved answers; absent from a plain read. Never stored or hashed.
+  nothingSaved?: boolean;
 };
 
 type OwnerSafePacket = {
@@ -327,6 +331,9 @@ type CandidatePacket = {
   validationContext: ApplicationAnswerPacketValidationContext;
   summary: ApplicationAnswerPacketSummary;
   answers: CandidateAnswer[];
+  // The fields left for want of a source with nothing saved they could take, in any country. Not
+  // part of the packet or its hashes (see OwnerSafeAnswer.nothingSaved).
+  nothingSavedFieldKeys: ReadonlySet<string>;
 };
 
 function publicError(message: string, code: string): PublicApiError {
@@ -1106,7 +1113,8 @@ function answerVaultResolution(
   candidates: readonly AnswerVaultRow[],
   sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }>,
   jobCountry: string | null,
-  besideCountryPicker: boolean
+  besideCountryPicker: boolean,
+  nothingSaved: Set<string>
 ): CandidateAnswer {
   const expectedCategory = sourceCategoryFor(field);
   if (!expectedCategory) return assertDisposition(field, downgradedAnswer(field, "NO_ELIGIBLE_SOURCE"));
@@ -1138,7 +1146,12 @@ function answerVaultResolution(
     normalizedFieldKey: field.normalizedFieldKey,
     candidateSourceFingerprints: asksJobCountry ? [...fingerprinted, jobCountryFingerprint(jobCountry)] : fingerprinted
   });
-  if (matching.length === 0) return assertDisposition(field, downgradedAnswer(field, noSourceReason));
+  if (matching.length === 0) {
+    // Nothing Fill can use is saved for this question, in any country (no active, unmasked row of
+    // its kind), as opposed to saved answers that don't fit this job ("save it once", 2026-12-04).
+    if (considered.length === 0) nothingSaved.add(field.normalizedFieldKey);
+    return assertDisposition(field, downgradedAnswer(field, noSourceReason));
+  }
   if (matching.length > 1) return assertDisposition(field, downgradedAnswer(field, "AMBIGUOUS_SOURCE"));
 
   const candidate = matching[0];
@@ -1276,6 +1289,7 @@ async function buildCandidatePacket(
   const resume = needsResume ? await lockResume(tx, input.run) : null;
   const coverLetter = needsCoverLetter ? await lockCoverLetter(tx, input.run) : null;
   const sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }> = [];
+  const nothingSavedFieldKeys = new Set<string>();
   // The one country the job's location names, for "the country for which you applied".
   const jobCountry = jobLocationCountry(input.run.jobPosting.location ?? null);
   // Phone fields that share their section with a Country dropdown (Greenhouse's phone fieldset).
@@ -1323,7 +1337,8 @@ async function buildCandidatePacket(
       vaultRows,
       sourceLookups,
       jobCountry,
-      phonesBesideCountryPicker.has(field.normalizedFieldKey)
+      phonesBesideCountryPicker.has(field.normalizedFieldKey),
+      nothingSavedFieldKeys
     );
   });
 
@@ -1379,7 +1394,22 @@ async function buildCandidatePacket(
     packet,
     validationContext,
     summary,
-    answers
+    answers,
+    nothingSavedFieldKeys
+  };
+}
+
+// The owner-safe packet with each answer's nothingSaved, from the candidate built in the same
+// transaction (the stored packet it returns is that candidate, or an exact replay of it).
+function withNothingSaved(packet: OwnerSafePacket, candidate: CandidatePacket): OwnerSafePacket {
+  return {
+    ...packet,
+    answers: packet.answers.map((answer) => ({
+      ...answer,
+      nothingSaved: answer.disposition === "MANUAL_ONLY" &&
+        answer.proposal === null &&
+        candidate.nothingSavedFieldKeys.has(answer.normalizedFieldKey)
+    }))
   };
 }
 
@@ -1580,7 +1610,7 @@ async function persistMaterialPacket(
     inspectionVersion: inspection.version,
     packetVersion,
     packetHash: packet.packetHash,
-    packet: verified.ownerSafe,
+    packet: withNothingSaved(verified.ownerSafe, input.candidate),
     writtenAnswers: input.writtenAnswers ?? null
   };
 }
@@ -1588,6 +1618,7 @@ async function persistMaterialPacket(
 function replayResult(
   run: LockedAnswerPacketRun,
   current: VerifiedCurrentAnswerPacket,
+  candidate: CandidatePacket,
   writtenAnswers: WrittenAnswersOutcome | null = null
 ): MaterialResult {
   return {
@@ -1598,7 +1629,7 @@ function replayResult(
     inspectionVersion: current.inspection.version,
     packetVersion: current.packetRecord.version,
     packetHash: current.packetRecord.packetHash,
-    packet: current.ownerSafe,
+    packet: withNothingSaved(current.ownerSafe, candidate),
     writtenAnswers
   };
 }
@@ -1732,7 +1763,7 @@ export function createApplicationRunAnswerPacketService(
         ? { draftedCount: draftedCount(candidate), unavailableCode: drafting.unavailableCode }
         : null;
       if (isExactReplay(current, candidate, freshInspection.formFingerprint)) {
-        return replayResult(run, current, writtenAnswers);
+        return replayResult(run, current, candidate, writtenAnswers);
       }
       if (
         parsed.expectedFormInspectionVersion !== run.currentFormInspectionVersion ||
@@ -1807,7 +1838,7 @@ export function createApplicationRunAnswerPacketService(
         candidatePacketVersion: run.currentAnswerPacketVersion + 1
       });
       if (isExactReplay(current, candidate, pointers.inspection.formFingerprint)) {
-        return replayResult(run, current);
+        return replayResult(run, current, candidate);
       }
       if (
         parsed.expectedFormInspectionVersion !== run.currentFormInspectionVersion ||
