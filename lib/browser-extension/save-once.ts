@@ -8,6 +8,10 @@ import { isAllowedAppOrigin } from "@/lib/browser-extension/app-origin";
 // Pilot's application details in a new tab. The link carries no data: a fixed path and anchor on
 // the Apply Pilot origin, never a query string or an id. Fields left for any other reason (EEO,
 // "worked here before", an answer that didn't match) keep today's wording.
+//
+// Only when nothing is saved (2026-12-04, the owner's next Figma run): the server says so in
+// `nothingSaved`. Answers that are saved but don't fit this job (its country is unclear, or they are
+// another country's) keep the plain "left for you" wording, with no link.
 
 export type SaveOnceKind = "LOCATION" | "WORK_ELIGIBILITY";
 
@@ -33,6 +37,7 @@ const NOTHING_CONFIRMED: readonly string[] = ["UNCONFIRMED_APPLICANT_CONTACT", "
 // nothing is saved or confirmed for it.
 export function saveOnceKind(answer: PublicPacketAnswer): SaveOnceKind | null {
   if (answer.disposition !== "MANUAL_ONLY" || (answer.proposal !== null && answer.proposal !== undefined)) return null;
+  if (answer.nothingSaved !== true) return null;
   const classification = String(answer.classification);
   const reason = answer.dispositionReason ?? "";
   if (

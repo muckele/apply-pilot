@@ -261,3 +261,69 @@ test("a saved answer is shown as saved, and one Fill doesn't use says so", async
     await page.cleanup();
   }
 });
+
+// 2026-12-04, the owner's Figma Apply: the work-authorization question listed Yes, No and the
+// sponsorship question No, Yes, so a click on the first option of each saved "requires
+// sponsorship: Yes". Both now read Yes, No.
+test("both work-eligibility questions list Yes, then No", async () => {
+  const page = await mount(async () => json({}));
+  try {
+    const options = (name: string) => Array.from(
+      page.container.querySelectorAll<HTMLInputElement>(`input[name=${name}]`),
+      (input) => input.value
+    );
+    assert.deepEqual(options("authorized-united-states"), ["Yes", "No"]);
+    assert.deepEqual(options("sponsorship-united-states"), ["Yes", "No"]);
+  } finally {
+    await page.cleanup();
+  }
+});
+
+test("after a save, one line under the two questions says what was saved, in words", async () => {
+  const saved = buildWorkEligibilityView({
+    rows: [
+      savedRow("v-auth", workAuthorizationEntry("United States"), "Yes"),
+      savedRow("v-sponsor", sponsorshipEntry("United States"), "Yes")
+    ],
+    country: "United States"
+  });
+  const page = await mount(async () => json({ details: INITIAL, place: INITIAL_PLACE, workEligibility: saved }));
+  try {
+    // Nothing is saved yet, so nothing is summarized.
+    assert.equal(page.container.querySelector("[data-work-summary]") === null, true);
+    await page.click("input[name=authorized-united-states][value=Yes]");
+    await page.click("input[name=sponsorship-united-states][value=Yes]");
+    // A choice not saved yet is not summarized either.
+    assert.equal(page.container.querySelector("[data-work-summary]") === null, true);
+    await page.click("button[data-action=save]");
+    assert.equal(
+      page.text("[data-work-country='United States'] [data-work-summary]"),
+      "You said: authorized to work in the United States — Yes; need sponsorship — Yes."
+    );
+  } finally {
+    await page.cleanup();
+  }
+});
+
+test("the summary names only what is saved, and never a choice not yet saved", async () => {
+  const workEligibility = buildWorkEligibilityView({
+    rows: [
+      savedRow("v-auth", workAuthorizationEntry("Canada"), "No"),
+      savedRow("v-sponsor-uk", sponsorshipEntry("United Kingdom"), "No")
+    ],
+    country: "United States"
+  });
+  const page = await mount(async () => json({}), { workEligibility });
+  try {
+    assert.equal(page.text("[data-work-country=Canada] [data-work-summary]"), "You said: authorized to work in Canada — No.");
+    assert.equal(
+      page.text("[data-work-country='United Kingdom'] [data-work-summary]"),
+      "You said: need sponsorship to work in the United Kingdom — No."
+    );
+    // Changing a choice before saving leaves the summary on what is saved.
+    await page.click("input[name=authorized-canada][value=Yes]");
+    assert.equal(page.text("[data-work-country=Canada] [data-work-summary]"), "You said: authorized to work in Canada — No.");
+  } finally {
+    await page.cleanup();
+  }
+});

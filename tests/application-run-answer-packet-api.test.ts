@@ -447,3 +447,42 @@ test("public packet mapper explicitly copies owner fields and omits provenance a
   assert.equal(choices[0].label, "Yes");
   assert.equal(optionKeys[0], "a".repeat(64));
 });
+
+test("public packet mapper copies nothingSaved when publish or rebuild set it, and leaves it out otherwise", () => {
+  const answer = (normalizedFieldKey: string, extra: Record<string, unknown>) => ({
+    id: `answer-${normalizedFieldKey.slice(0, 1)}`,
+    normalizedFieldKey,
+    originalQuestion: "Are you authorized to work in the country for which you applied?",
+    normalizedQuestion: "are you authorized to work in the country for which you applied",
+    semanticFieldKey: "eligibility.work_authorization",
+    fieldType: "TEXT",
+    classification: "WORK_AUTHORIZATION",
+    disposition: "MANUAL_ONLY",
+    dispositionReason: "NO_ELIGIBLE_SOURCE",
+    choices: [],
+    proposal: null,
+    required: true,
+    requiresReview: false,
+    sensitive: false,
+    valueRedacted: false,
+    status: "PENDING",
+    reviewedByUser: false,
+    reviewedAt: null,
+    ...extra
+  });
+  const dto = toPublicApplicationRunAnswerPacket({
+    inspectionVersion: 1,
+    packetVersion: 1,
+    packetHash: "b".repeat(64),
+    reviewedAt: null,
+    createdAt: new Date("2026-12-04T10:00:00.000Z"),
+    summary: {},
+    answers: [
+      answer("1".repeat(64), { nothingSaved: true }),
+      answer("2".repeat(64), { nothingSaved: false }),
+      answer("3".repeat(64), {})
+    ]
+  } as never);
+  assert.deepEqual(dto.answers.map((entry) => entry.nothingSaved), [true, false, undefined]);
+  assert.equal("nothingSaved" in dto.answers[2], false);
+});

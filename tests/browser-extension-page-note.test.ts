@@ -223,10 +223,13 @@ test("answers Apply Pilot wrote are named on the form too, to be checked: labels
 
 // "Save it once" (owner, 2026-12-04, after the Figma run left the city, the country, "where will you
 // work from" and work authorization because nothing was saved or confirmed).
-function savedOnceRows(): PublicPacketAnswer[] {
+// The server says nothing is saved for each of them (`nothingSaved`).
+// "absent" is an older server, which doesn't say.
+function savedOnceRows(nothingSaved: boolean | "absent" = true): PublicPacketAnswer[] {
   const left = (letter: string, question: string, overrides: Partial<PublicPacketAnswer>): PublicPacketAnswer => ({
     ...answer(letter, question, null),
     disposition: "MANUAL_ONLY",
+    ...(nothingSaved === "absent" ? {} : { nothingSaved }),
     ...overrides
   });
   return [
@@ -278,6 +281,26 @@ test("fields left only because nothing is saved or confirmed add one 'save it on
     outcome: { phase: "FILLED", packet: { ...PACKET, answers: savedOnceRows() }, fieldResults: {}, stoppedCode: null }
   }, "https://example.com");
   assert.deepEqual(elsewhere?.saveOnce, []);
+});
+
+// 2026-12-04, the owner's next Figma run: the work-authorization answers were saved, but the job's
+// country was unclear, and the note still said "Save whether you can work here once.".
+test("fields whose answers are saved but don't fit this job keep the plain 'left for you' wording, with no link", () => {
+  for (const nothingSaved of [false, "absent"] as const) {
+    const note = noteFor({
+      ...base("FILLED"),
+      outcome: { phase: "FILLED", packet: { ...PACKET, answers: savedOnceRows(nothingSaved) }, fieldResults: { [key("a")]: "FILLED" } as never, stoppedCode: null }
+    });
+    assert.deepEqual(note?.saveOnce, [], String(nothingSaved));
+    assert.deepEqual(note?.leftForYou, [
+      "Location (City)",
+      "Country",
+      "From where do you intend to work?",
+      "Are you authorized to work in the country for which you applied?",
+      "Gender"
+    ], String(nothingSaved));
+    assert.equal(renderPageNote(page(), note!).querySelectorAll("a").length, 0, String(nothingSaved));
+  }
 });
 
 test("the 'save it once' lines are links that open Apply Pilot in a new tab, inside the closed note, with no new buttons", () => {

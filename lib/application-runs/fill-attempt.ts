@@ -564,28 +564,30 @@ async function rejectedFieldKeysInRun(
 
 // QA-2c: which file fields get the approved document in this attempt. Only for a client that
 // attaches documents; only the run's own selected document (anything else means the packet is
-// stale); only an input that takes DOCX; and never a field this run already sent a document to,
-// so a second press can't overwrite a file the applicant put there themselves (review S1).
-async function gateDocumentFields(
-  tx: ApplicationRunAnswerPacketTransaction,
+// stale); only an input that takes DOCX; and one input per document type.
+//
+// The document goes once per attempt, not once per run (2026-12-04, after the owner's Figma run:
+// an earlier attempt's record kept the résumé from every later press). Each extension press opens
+// a fresh copy of the form in a new page, and a page is filled at most once, so what an earlier
+// attempt sent to an earlier page says nothing about this one. Review S1's protection against
+// overwriting the applicant's own file stays where it can see the page: the sealed writer keeps an
+// input that already holds a file (PRESERVED_EXISTING), attaches nothing once it has seen the
+// applicant choose or drop a file in that page (only what happens after it is injected), and an
+// input a widget has replaced (Greenhouse's chip) isn't writable. Within an attempt, each field has
+// one step and the document route issues to that step once (its artifactReference must still be
+// null). A session (companion) Fill only starts a run's first attempt.
+//
+// Known limit (review L3): a form that restores an earlier upload as a chip beside an empty native
+// input (a saved draft) would get the file again. Greenhouse, Lever and Ashby aren't known to do
+// this; a draft-saving form (Workday) needs its own check before it is supported.
+function gateDocumentFields(
   run: FillRun,
   verified: VerifiedCurrentAnswerPacket,
   candidates: readonly FillEligibleField[],
   attachDocuments: boolean
-): Promise<FillEligibleField[]> {
+): FillEligibleField[] {
   if (!candidates.some((candidate) => candidate.fieldType === "FILE_UPLOAD")) return [...candidates];
   if (!attachDocuments) return candidates.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD");
-  const sent = await tx.applicationRunStep.findMany({
-    where: {
-      runId: run.id,
-      userId: run.userId,
-      action: "FILL_FIELD",
-      stepKey: { startsWith: "fill:" },
-      artifactReference: { not: null }
-    },
-    select: { stepKey: true, artifactReference: true }
-  });
-  const sentFieldKeys = new Set(sent.map((step) => step.stepKey.slice(step.stepKey.lastIndexOf(":") + 1)));
   // One document field per document type: if two inputs ask for the résumé, neither gets it
   // and both are left for the user (review F5).
   const perType = new Map<string, number>();
@@ -606,8 +608,7 @@ async function gateDocumentFields(
     }
     const accepted = field.constraints.acceptedFileTypes;
     if (field.constraints.multiple || (accepted.length > 0 && !accepted.includes("DOCX"))) return false;
-    if ((perType.get(proposal.artifactType) ?? 0) !== 1) return false;
-    return !sentFieldKeys.has(candidate.normalizedFieldKey);
+    return (perType.get(proposal.artifactType) ?? 0) === 1;
   });
 }
 
@@ -859,8 +860,7 @@ export function createApplicationRunFillAttemptService(
           ? await rejectedFieldKeysInRun(tx, run)
           : new Set<string>();
         const candidates = eligibleCandidates(run, verified, parsed.actorKind, rejectedInRun);
-        const eligibleFields = await gateDocumentFields(
-          tx,
+        const eligibleFields = gateDocumentFields(
           run,
           verified,
           candidates.fields,

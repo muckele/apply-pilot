@@ -207,9 +207,9 @@ test("a saved answer no choice on the form matched (a location typeahead or a re
 // "Save it once" (owner, 2026-12-04): the owner's Figma run left Location (City), Country and "From
 // where do you intend to work?" because no city or country was confirmed, and work authorization
 // because no answer was saved. Each such row says, in one line, where to save it once.
-test("a row left only because nothing is saved or confirmed names its 'save it once' line; no other row does", () => {
+function saveOnceState(nothingSaved: boolean | undefined): ExtensionTabState {
   const left = (letter: string, overrides: Partial<PublicPacketAnswer>) =>
-    row(letter, { status: "PENDING", reviewedByUser: false, disposition: "MANUAL_ONLY", proposal: null, ...overrides });
+    row(letter, { status: "PENDING", reviewedByUser: false, disposition: "MANUAL_ONLY", proposal: null, nothingSaved, ...overrides });
   const packet: PublicPacket = {
     ...PACKET,
     answers: [
@@ -226,7 +226,7 @@ test("a row left only because nothing is saved or confirmed names its 'save it o
       left("f", { question: "Have you ever worked for Acme Synthetic before?", classification: "UNKNOWN", semanticFieldKey: null, disposition: "UNSUPPORTED", dispositionReason: "UNKNOWN_QUESTION" })
     ]
   };
-  const state: ExtensionTabState = {
+  return {
     runId: RUN.id,
     ticket: "t",
     phase: "FILLED",
@@ -235,7 +235,11 @@ test("a row left only because nothing is saved or confirmed names its 'save it o
     error: null,
     fillStarted: true
   };
-  const model = buildPanelModel(state);
+}
+
+test("a row left only because nothing is saved or confirmed names its 'save it once' line; no other row does", () => {
+  // The server says nothing is saved for each left row.
+  const model = buildPanelModel(saveOnceState(true));
   assert.deepEqual(model.rows.map((entry) => [entry.question, entry.state, entry.saveOnce]), [
     ["First Name", "FILLED", null],
     ["Location (City)", "LEFT_FOR_YOU", "LOCATION"],
@@ -246,6 +250,22 @@ test("a row left only because nothing is saved or confirmed names its 'save it o
   ]);
   // The reason-specific notes are unchanged for these rows.
   for (const entry of model.rows) assert.equal(entry.note, null);
+});
+
+// 2026-12-04, the owner's next Figma run: work authorization was saved but the job's country was
+// unclear, and the panel still said "Save whether you can work here once.".
+test("a row whose answers are saved but don't fit this job is plainly left for the user, with no 'save it once' line", () => {
+  for (const nothingSaved of [false, undefined]) {
+    const model = buildPanelModel(saveOnceState(nothingSaved));
+    assert.deepEqual(model.rows.map((entry) => [entry.question, entry.state, entry.saveOnce]), [
+      ["First Name", "FILLED", null],
+      ["Location (City)", "LEFT_FOR_YOU", null],
+      ["Country", "LEFT_FOR_YOU", null],
+      ["Are you authorized to work in the country for which you applied?", "LEFT_FOR_YOU", null],
+      ["Gender", "LEFT_FOR_YOU", null],
+      ["Have you ever worked for Acme Synthetic before?", "LEFT_FOR_YOU", null]
+    ], String(nothingSaved));
+  }
 });
 
 test("a field whose own widget changed Fill's answer is left for the user to check, and the form still counts as filled (Fix 1)", () => {

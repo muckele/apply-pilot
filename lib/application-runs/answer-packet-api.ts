@@ -61,6 +61,10 @@ export type PublicApplicationRunAnswerPacketAnswer = {
   // "Written by Apply Pilot — check it": drafted from the user's own facts (QA-3, D039). The
   // server always sets it; it is optional only so older readers of the packet type still fit.
   writtenByApplyPilot?: boolean;
+  // Left for the applicant because nothing is saved that this field could take, in any country, as
+  // opposed to saved answers that don't fit this job (2026-12-04). The extension's "save it once"
+  // link shows only when it is true. Publish and rebuild set it; a plain read leaves it out.
+  nothingSaved?: boolean;
 };
 
 export type PublicApplicationRunAnswerPacket = {
@@ -218,7 +222,8 @@ export function toPublicApplicationRunAnswerPacket(
       status: answer.status,
       reviewedByUser: answer.reviewedByUser,
       reviewedAt: answer.reviewedAt?.toISOString() ?? null,
-      writtenByApplyPilot: answer.writtenByApplyPilot === true
+      writtenByApplyPilot: answer.writtenByApplyPilot === true,
+      ...(answer.nothingSaved === undefined ? {} : { nothingSaved: answer.nothingSaved })
     }))
   };
 }

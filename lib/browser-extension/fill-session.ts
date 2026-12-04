@@ -109,7 +109,8 @@ function leaveDocumentForUser(error: unknown): boolean {
 
 // QA-2c: once a file has gone to the page, a write the content script can't confirm may still
 // have attached it. Such a Fill isn't finalized: its lease runs out and recovery records the
-// unconfirmed steps as failed, keeping the "sent" record, so the file is never attached twice.
+// unconfirmed steps as failed, keeping the "sent" record for the attempt's history. That page is
+// never filled again (one Fill per Apply press); a later press opens a fresh copy of the form.
 export const FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
 
 export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {

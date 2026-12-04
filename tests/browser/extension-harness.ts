@@ -99,6 +99,10 @@ export type StubRun = {
   writtenAnswersConsented?: boolean[];
   geminiPayloads?: WrittenAnswersPayload[];
   drafts?: WrittenAnswerDrafts | null;
+  // Questions (by how they start) the applicant has saved answers for that don't fit this job
+  // (another country's, or the job's country is unclear): left for them, but not for want of a
+  // saved answer.
+  savedButUnusable?: readonly string[];
 };
 
 // The synthetic approved résumé (QA-2c), rendered by the real canonical renderer.
@@ -189,7 +193,13 @@ function packetFor(run: StubRun) {
       // As the real server leaves a packet after the extension's read: nothing reviewed (QA-5).
       status: "PENDING" as const,
       reviewedByUser: false,
-      reviewedAt: null
+      reviewedAt: null,
+      // As the real server's publish: a field left for want of a source says whether nothing at all
+      // is saved for it (the "save it once" link shows only then).
+      nothingSaved: proposal === null &&
+        field.permittedDisposition === "PROPOSABLE" &&
+        !saved &&
+        !(run.savedButUnusable ?? []).some((start) => (field.question ?? "").startsWith(start))
     };
   });
   const proposable = answers.filter((answer) => answer.proposal !== null).length;

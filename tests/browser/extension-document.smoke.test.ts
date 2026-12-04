@@ -169,6 +169,33 @@ test("an input that already holds the applicant's own file is kept", async () =>
   await tab.close();
 });
 
+test("a second Apply press opens the form afresh and the extension attaches the résumé again", async () => {
+  // Client-side coverage: the harness stubs acquisition with the server's per-attempt rule (the
+  // server's own change, once per attempt rather than once per run, is tested in
+  // application-run-fill-attempt-service.test.ts). This shows the extension and the sealed writer
+  // attach again on a fresh copy of the form after an earlier press attached it; an input that
+  // already holds a file is kept ("an input that already holds the applicant's own file is kept").
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  const first = await harness.pressApply(await harness.openApplyPage(), "apply-greenhouse");
+  const firstFinalize = await finalizedRun(RUN_IDS.greenhouse);
+  assert.equal(resumeStep(RUN_IDS.greenhouse, firstFinalize).result, "FILLED");
+  assert.deepEqual(await attached(first, "resume"), approvedResume());
+  await first.close();
+
+  // The second press: a fresh copy of the form, with an empty résumé input.
+  assert.equal(run.state, "READY_FOR_USER_SUBMISSION");
+  run.finalize = null;
+  const before = documentRequests(RUN_IDS.greenhouse).length;
+  const second = await harness.pressApply(await harness.openApplyPage(), "apply-greenhouse");
+  const secondFinalize = await finalizedRun(RUN_IDS.greenhouse);
+  assert.equal(secondFinalize.outcome, "COMPLETED");
+  assert.equal(resumeStep(RUN_IDS.greenhouse, secondFinalize).result, "FILLED");
+  assert.deepEqual(await attached(second, "resume"), approvedResume());
+  assert.equal(documentRequests(RUN_IDS.greenhouse).length - before, 1, "fetched once for this attempt");
+  assert.deepEqual(await submitCounters(second), { events: 0, clicks: 0, calls: 0 });
+  await second.close();
+});
+
 test("an input swapped for another after reading attaches nothing", async () => {
   let tab: Page | null = null;
   const run = harness.runs.get(RUN_IDS.greenhouse)!;

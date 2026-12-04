@@ -2570,7 +2570,7 @@ test("an approved résumé field is acquired only when the client attaches docum
   ]);
 });
 
-test("a file field that won't take DOCX, or that this run already sent its document to, is left for the user", async () => {
+test("a file field that won't take DOCX is left for the user", async () => {
   const pdfOnly = createFakeState({ run: documentRun(), verified: createDocumentPacket({ acceptedFileTypes: ["PDF"] }) });
   const pdfResult = await serviceFor(pdfOnly).acquireFillAttempt({
     userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
@@ -2582,18 +2582,35 @@ test("a file field that won't take DOCX, or that this run already sent its docum
     userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
   });
   assert.deepEqual(docxResult.eligibleFields.map((field) => field.fieldType), ["TEXT", "FILE_UPLOAD"]);
+});
 
-  // An earlier attempt in this run already sent (or may have sent) the résumé to that field:
-  // never send it again, so an applicant's own replacement can't be overwritten (S1).
-  const earlier = createFakeState({
-    run: documentRun(),
+test("a second Apply press gets the résumé again: the document goes once per attempt, not once per run", async () => {
+  // Production, 2026-12-04: an earlier attempt on this run had sent the résumé to a previous copy
+  // of the form, so the next press (a fresh copy, with an empty résumé input) never got it. Each
+  // extension press opens the form afresh, so an earlier attempt's record says nothing about this
+  // page. An input that already holds a file is kept by the sealed writer (PRESERVED_EXISTING), and
+  // within one attempt the document route issues the file once (artifactReference must be null).
+  const earlierAttempt = "c56a4180-65aa-42ec-a945-5fd21dec0538";
+  const second = createFakeState({
+    run: documentRun({ state: "READY_FOR_USER_SUBMISSION", fillAttemptId: earlierAttempt, stateVersion: 7 }),
     verified: createDocumentPacket(),
-    deliveredSteps: [{ stepKey: `fill:c56a4180-65aa-42ec-a945-5fd21dec0538:${RESUME_FIELD_KEY}`, artifactReference: SENT_RESUME }]
+    deliveredSteps: [{ stepKey: `fill:${earlierAttempt}:${RESUME_FIELD_KEY}`, artifactReference: SENT_RESUME }]
   });
-  const earlierResult = await serviceFor(earlier).acquireFillAttempt({
-    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true
+  const result = await serviceFor(second).acquireFillAttempt({
+    userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7, attachDocuments: true, actorKind: "EXTENSION"
   });
-  assert.deepEqual(earlierResult.eligibleFields.map((field) => field.fieldType), ["TEXT"]);
+  assert.deepEqual(result.eligibleFields.map((field) => [field.fieldType, field.proposal]), [
+    ["TEXT", { kind: "SCALAR", value: "Reviewed exact value" }],
+    ["FILE_UPLOAD", RESUME_PROPOSAL]
+  ]);
+  // The new attempt's own step starts with no sent-document record, so the route can issue the
+  // file to it once; the earlier attempt's record is neither read nor changed.
+  assert.deepEqual(second.stepRows.map((step) => [step.stepKey, step.artifactReference]), [
+    [`fill:${ATTEMPT_ID}:${FIELD_KEY}`, null],
+    [`fill:${ATTEMPT_ID}:${RESUME_FIELD_KEY}`, null]
+  ]);
+  assert.equal(second.operations.includes("read-delivered-documents"), false);
+  assert.equal(second.writes.some((write) => write.model === "applicationRunStep" && write.method === "updateMany"), false);
 });
 
 test("a document proposal that no longer names the run's selected résumé is stale", async () => {

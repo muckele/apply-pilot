@@ -18,7 +18,13 @@ import type {
   WorkEligibilityView,
   YesNo
 } from "@/lib/application-details-answers";
-import { SPONSORSHIP_OPTIONS, WORK_AUTH_COUNTRIES, WORK_AUTH_OPTIONS, type WorkAuthCountry } from "@/lib/sign-up/answers";
+import {
+  countryInQuestion,
+  SPONSORSHIP_OPTIONS,
+  WORK_AUTH_COUNTRIES,
+  WORK_AUTH_OPTIONS,
+  type WorkAuthCountry
+} from "@/lib/sign-up/answers";
 import { sponsorshipEntry, workAuthorizationEntry } from "@/lib/sign-up/vault";
 
 type Values = Record<ApplicationDetailKey, string>;
@@ -83,6 +89,19 @@ const WORK_QUESTIONS: ReadonlyArray<{ key: WorkQuestion; question: (country: Wor
 ];
 
 const slug = (country: string) => country.toLowerCase().replace(/[^a-z]+/g, "-");
+
+// One line, in words, of what is saved for a country (2026-12-04): "You said: authorized to work in
+// the United States — Yes; need sponsorship — Yes." Only saved answers, never a choice not yet saved.
+function savedWorkSummary(work: WorkEligibilityView, country: WorkAuthCountry): string | null {
+  const saved = work.countries.find((entry) => entry.country === country);
+  const authorized = saved?.authorized.answer ?? null;
+  const sponsorship = saved?.sponsorship.answer ?? null;
+  const place = countryInQuestion(country);
+  if (authorized && sponsorship) return `You said: authorized to work in ${place} — ${authorized}; need sponsorship — ${sponsorship}.`;
+  if (authorized) return `You said: authorized to work in ${place} — ${authorized}.`;
+  if (sponsorship) return `You said: need sponsorship to work in ${place} — ${sponsorship}.`;
+  return null;
+}
 
 const inputClass =
   "mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-900 shadow-sm outline-none transition focus:border-brand-500 focus:ring-2 focus:ring-brand-100";
@@ -239,39 +258,47 @@ export function ApplicationDetailsForm({
             questions about that country.
           </p>
         </div>
-        {countries.map((country) => (
-          <div key={country} data-work-country={country} className="space-y-3 rounded-lg border border-slate-200 p-4">
-            {WORK_QUESTIONS.map(({ key, question, options }) => {
-              const name = `${key}-${slug(country)}`;
-              const status = workStatus(country, key);
-              return (
-                <fieldset key={key}>
-                  <legend className="text-sm font-medium text-slate-700">{question(country)}</legend>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {options.map((option) => (
-                      <label key={option} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
-                        <input
-                          type="radio"
-                          name={name}
-                          value={option}
-                          checked={choices[country]?.[key] === option}
-                          onChange={() => {
-                            setChoices((current) => ({ ...current, [country]: { ...current[country], [key]: option } }));
-                            setResult(null);
-                          }}
-                        />
-                        {option}
-                      </label>
-                    ))}
-                  </div>
-                  <span className={`mt-1 block text-xs font-normal ${status.tone}`} data-status-for={name}>
-                    {status.text}
-                  </span>
-                </fieldset>
-              );
-            })}
-          </div>
-        ))}
+        {countries.map((country) => {
+          const summary = savedWorkSummary(work, country);
+          return (
+            <div key={country} data-work-country={country} className="space-y-3 rounded-lg border border-slate-200 p-4">
+              {WORK_QUESTIONS.map(({ key, question, options }) => {
+                const name = `${key}-${slug(country)}`;
+                const status = workStatus(country, key);
+                return (
+                  <fieldset key={key}>
+                    <legend className="text-sm font-medium text-slate-700">{question(country)}</legend>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {options.map((option) => (
+                        <label key={option} className="flex min-h-11 items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm text-slate-700">
+                          <input
+                            type="radio"
+                            name={name}
+                            value={option}
+                            checked={choices[country]?.[key] === option}
+                            onChange={() => {
+                              setChoices((current) => ({ ...current, [country]: { ...current[country], [key]: option } }));
+                              setResult(null);
+                            }}
+                          />
+                          {option}
+                        </label>
+                      ))}
+                    </div>
+                    <span className={`mt-1 block text-xs font-normal ${status.tone}`} data-status-for={name}>
+                      {status.text}
+                    </span>
+                  </fieldset>
+                );
+              })}
+              {summary ? (
+                <p className="text-xs text-slate-600" data-work-summary>
+                  {summary}
+                </p>
+              ) : null}
+            </div>
+          );
+        })}
         {otherCountries.length > 0 ? (
           <label className="block text-sm font-medium text-slate-700 md:w-1/2">
             Answer for another country

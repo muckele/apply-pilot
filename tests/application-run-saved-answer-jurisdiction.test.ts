@@ -214,6 +214,36 @@ test("a job's location names its country only when it names exactly one", () => 
   }
 });
 
+// Production, 2026-12-04 (a Greenhouse job listed in three places): a place whose only signal is a
+// code that may be a region or a country ("San Francisco, CA") is settled by another place that
+// names the country by its own name, when the code is one of that country's states or provinces.
+test("a multi-place location: another place's country name settles a code that is one of its states", () => {
+  const cases: ReadonlyArray<readonly [string, string | null]> = [
+    ["San Francisco, CA • New York, NY • United States", "US"],
+    ["San Francisco, CA • United States", "US"],
+    ["San Francisco, CA; Remote US", "US"],
+    ["Chicago, IL | New York, NY | United States", "US"],
+    ["Regina, SK • Canada", "CA"],
+    // Still unclear: no other place names a country by its own name, the code is no state or
+    // province of the country named, or another place is unclear itself.
+    ["Toronto, CA • London, UK", null],
+    ["San Francisco, CA", null],
+    ["Toronto, CA", null],
+    ["San Francisco, CA • Berlin, DE", null],
+    ["San Francisco, CA • New York, NY", null],
+    ["San Francisco, CA • Canada", null],
+    ["Regina, SK • United States", null],
+    ["San Francisco, CA • Mexico", null],
+    ["Ontario, CA • United States", null],
+    ["San Francisco, CA • New York, NY • London, UK", null],
+    ["San Francisco, CA • Remote", null],
+    ["San Francisco, CA • United States • Canada", null]
+  ];
+  for (const [location, expected] of cases) {
+    assert.equal(jobLocationCountry(location), expected, location);
+  }
+});
+
 test("the job's country picks only the saved answer for that exact country; otherwise the question stays manual", () => {
   const us: Row = { id: "us", question: "Are you legally authorized to work in the United States?" };
   const ca: Row = { id: "ca", question: "Are you legally authorized to work in Canada?" };
