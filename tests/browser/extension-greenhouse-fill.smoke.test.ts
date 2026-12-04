@@ -100,11 +100,12 @@ test("Greenhouse-shaped form: one press fills the phone, the written answer, the
   ]) {
     assert.equal(results.get(question)?.result, "FILLED", question);
   }
-  // The answers worth most go first; the phone, whose widget reacts most, after the résumé.
+  // The answers worth most go first, then the phone, whose widget reacts most, and the résumé last
+  // (owner, 2026-12-04: a file widget's reaction must never cost another field).
   const order = [...results.keys()];
-  assert.ok(order.indexOf("Why do you want to join Acme Synthetic?*") < order.indexOf("Resume/CV*"));
-  assert.ok(order.indexOf("Resume/CV*") < order.indexOf("Phone*"));
-  assert.equal(order.at(-1), "Phone*");
+  assert.ok(order.indexOf("Why do you want to join Acme Synthetic?*") < order.indexOf("Phone*"));
+  assert.ok(order.indexOf("Phone*") < order.indexOf("Resume/CV*"));
+  assert.equal(order.at(-1), "Resume/CV*");
 
   assert.equal(await tab.inputValue("#phone"), "+1 909-555-0100", "the widget's own format of the saved number");
   assert.equal(await tab.inputValue("#question_1003"), "Fontana, CA");
@@ -137,8 +138,104 @@ test("a phone widget that changes another question still stops the Fill there", 
   assert.equal(finalize.outcome, "STOPPED_EARLY");
   assert.equal(finalize.errorCode, "FILL_UNEXPECTED_MUTATION");
   assert.deepEqual(results.get("Phone*"), { result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION" });
-  // The phone goes last, so the rest was already written before the stop.
-  assert.equal(results.get("Resume/CV*")?.result, "FILLED");
+  // The answers before the phone were already written; the résumé, which goes last, was not tried.
+  for (const question of ["First Name*", "Why do you want to join Acme Synthetic?*", "From where do you intend to work? *"]) {
+    assert.equal(results.get(question)?.result, "FILLED", question);
+  }
+  assert.deepEqual(results.get("Resume/CV*"), { result: "NOT_ATTEMPTED", errorCode: null });
+  assert.equal(await attachedResume(tab), null);
+  await assertNothingSubmittedOrClicked(tab);
+  await tab.close();
+});
+
+async function uploadedByGreenhouse(page: Page) {
+  return page.evaluate(async () => {
+    const files = (window as unknown as { __greenhouseUploadFiles: File[] }).__greenhouseUploadFiles;
+    return Promise.all(files.map(async (file) => {
+      const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+      return { name: file.name, sha: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("") };
+    }));
+  });
+}
+
+// The owner's Figma run on production (2026-12-03): Greenhouse's own upload widget took the résumé,
+// swapped its input for a chip with the file's name, and the Fill stopped there (FAILED /
+// FILL_WRITE_FAILED), so the phone was never tried. Now the résumé goes last and its chip counts.
+test("Greenhouse's own upload widget: one press fills every answer and the résumé's chip counts as filled", async () => {
+  serve({ resumeWidget: "greenhouse", uploadMs: 900 });
+  const { tab, finalize, results } = await press();
+  assert.equal(finalize.outcome, "COMPLETED", JSON.stringify(finalize));
+  assert.equal(finalize.errorCode, null);
+  for (const question of [
+    "First Name*",
+    "Last Name*",
+    "Email*",
+    "Phone*",
+    "LinkedIn Profile*",
+    "Why do you want to join Acme Synthetic?*",
+    "From where do you intend to work? *",
+    "Resume/CV*"
+  ]) {
+    assert.deepEqual(results.get(question), { result: "FILLED", errorCode: null }, question);
+  }
+  assert.equal([...results.keys()].at(-1), "Resume/CV*");
+  assert.equal(await tab.inputValue("#phone"), "+1 909-555-0100");
+  assert.deepEqual(await uploadedByGreenhouse(tab), [{
+    name: "Ada-Example-Resume.docx",
+    sha: createHash("sha256").update(harness.resumeBytes).digest("hex")
+  }]);
+  assert.equal(
+    await tab.locator('[aria-labelledby="upload-label-resume"] .file-upload__filename p').textContent(),
+    "Ada-Example-Resume.docx"
+  );
+  await assertNothingSubmittedOrClicked(tab);
+  await tab.close();
+});
+
+// "Save it once" (owner, 2026-12-04): on the owner's form, Location (City), Country and work
+// authorization were left because nothing was saved. The note on the form says where to save each
+// once, as a link to Apply Pilot that opens in a new tab and carries no data.
+test("the note on the form adds one 'save it once' link per kind for fields left because nothing is saved", async () => {
+  serve({ resumeWidget: "greenhouse", uploadMs: 200 });
+  const { tab, results } = await press();
+  // The fields this synthetic owner has nothing saved for, as on the owner's form.
+  assert.equal(results.has("Location (City)*"), false, "never offered to Fill");
+  const note = await harness.waitFor(() => harness.noteText(tab), "the note on the form");
+  assert.match(note, /Location \(City\)/);
+  const links = await harness.waitFor(async () => {
+    const found = await harness.noteLinks(tab);
+    return found.length > 0 ? found : null;
+  }, "the note's links");
+  assert.deepEqual(links, [
+    [
+      "Save your city and country once and Apply Pilot fills them on every form.",
+      `${harness.origin}/settings/application-details#location`,
+      "_blank",
+      "noopener noreferrer"
+    ],
+    [
+      "Save whether you can work here once.",
+      `${harness.origin}/settings/application-details#work-eligibility`,
+      "_blank",
+      "noopener noreferrer"
+    ]
+  ]);
+  // The employer's own page holds no link of Apply Pilot's: the note's root is closed.
+  assert.equal(await tab.evaluate(() => document.querySelectorAll('a[href*="application-details"]').length), 0);
+  await assertNothingSubmittedOrClicked(tab);
+  await tab.close();
+});
+
+test("Greenhouse's upload widget that never shows the file: only the résumé is left to check, and every other answer is filled", async () => {
+  serve({ resumeWidget: "greenhouse", upload: "hangs" });
+  const { tab, finalize, results } = await press();
+  // Honest: the résumé's step failed ("check this field"), and nothing after it was lost.
+  assert.equal(finalize.outcome, "STOPPED_EARLY");
+  assert.equal(finalize.errorCode, "FILL_WRITE_FAILED");
+  assert.deepEqual(results.get("Resume/CV*"), { result: "FAILED", errorCode: "FILL_WRITE_FAILED" });
+  for (const question of ["First Name*", "Phone*", "Why do you want to join Acme Synthetic?*", "From where do you intend to work? *"]) {
+    assert.equal(results.get(question)?.result, "FILLED", question);
+  }
   await assertNothingSubmittedOrClicked(tab);
   await tab.close();
 });

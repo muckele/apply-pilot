@@ -125,6 +125,10 @@ test("the note script only adds its own element: it never reads or searches the 
     assert.ok(!pattern.test(source), `dist/page-note.js contains ${name}`);
   }
   assert.match(source, /attachShadow\(\{ mode: "closed" \}\)/);
+  // "Save it once" links open Apply Pilot in a new tab, with no opener and no referrer.
+  assert.match(source, /setAttribute\("target", "_blank"\)/);
+  assert.match(source, /setAttribute\("rel", "noopener noreferrer"\)/);
+  assert.equal((source.match(/setAttribute\("href", /g) ?? []).length, 1, "one link site, checked by isSaveOnceHref");
 });
 
 test("the popup never sees the token and talks to no page", async () => {
@@ -145,6 +149,7 @@ test("one Fill per Apply press: the in-flight guard is taken before any await", 
 
 test("the content script waits on a location typeahead exactly as long as the world allows", async () => {
   const {
+    PROTECTED_ATTACHMENT_SHOWN_WAIT_MS,
     PROTECTED_SELECT_CLOSE_WAIT_MS,
     PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
     PROTECTED_TYPEAHEAD_MAX_MS,
@@ -155,6 +160,8 @@ test("the content script waits on a location typeahead exactly as long as the wo
   assert.ok(
     PROTECTED_TYPEAHEAD_OPTION_WAIT_MS + PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS + PROTECTED_SELECT_CLOSE_WAIT_MS < PROTECTED_TYPEAHEAD_MAX_MS
   );
+  // A file write waits for its upload widget's chip inside the same limit (owner, 2026-12-04).
+  assert.ok(PROTECTED_ATTACHMENT_SHOWN_WAIT_MS < PROTECTED_TYPEAHEAD_MAX_MS);
   const source = await readFile("browser-extension/src/form-filler.ts", "utf8");
   assert.match(source, new RegExp(`const TYPEAHEAD_MAX_MS = ${PROTECTED_TYPEAHEAD_MAX_MS.toLocaleString("en-US").replace(",", "_")};`));
   // A PENDING answer is asked again only after waiting on the page; past the limit it is a failure.

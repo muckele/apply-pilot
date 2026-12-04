@@ -3,6 +3,7 @@
 
 import { PANEL_CHANNEL } from "@/lib/browser-extension/messages";
 import { buildPanelModel, type ExtensionTabState, type PanelRow } from "@/lib/browser-extension/panel-model";
+import { SAVE_ONCE_COPY, saveOnceHref } from "@/lib/browser-extension/save-once";
 
 const STATE_LABELS: Record<PanelRow["state"], string> = {
   FILLED: "Filled",
@@ -36,11 +37,28 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className?: stri
   return node;
 }
 
-function renderRow(row: PanelRow): HTMLLIElement {
+// "Save it once": a fixed line, as a link to Apply Pilot's application details that opens in a new
+// tab and carries no data (save-once.ts). No link without an allowed Apply Pilot origin.
+function saveOnceLine(row: PanelRow, appOrigin: string | null): HTMLParagraphElement | null {
+  if (row.saveOnce === null || appOrigin === null) return null;
+  const href = saveOnceHref(row.saveOnce, appOrigin);
+  if (href === null) return null;
+  const line = element("p", "save-once");
+  const link = element("a", undefined, SAVE_ONCE_COPY[row.saveOnce]);
+  link.setAttribute("href", href);
+  link.setAttribute("target", "_blank");
+  link.setAttribute("rel", "noopener noreferrer");
+  line.append(link);
+  return line;
+}
+
+function renderRow(row: PanelRow, appOrigin: string | null): HTMLLIElement {
   const item = element("li", `row${row.state === "LEFT_FOR_YOU" ? " left" : ""}${row.aiWritten ? " ai" : ""}`);
   item.append(element("p", "question", `${row.question}${row.required ? " *" : ""}`));
   if (row.value) item.append(element("p", "value", row.value));
   if (row.note) item.append(element("p", "note", row.note));
+  const saveOnce = saveOnceLine(row, appOrigin);
+  if (saveOnce) item.append(saveOnce);
   const meta = element("div", "meta");
   meta.append(element("span", `chip state-${row.state}`, STATE_LABELS[row.state]));
   meta.append(element("span", row.aiWritten ? "chip ai" : "chip", row.source));
@@ -48,9 +66,9 @@ function renderRow(row: PanelRow): HTMLLIElement {
   return item;
 }
 
-function render(state: ExtensionTabState | null): void {
+function render(state: ExtensionTabState | null, appOrigin: string | null): void {
   const model = buildPanelModel(state);
-  const fingerprint = JSON.stringify({ model, askDismissed });
+  const fingerprint = JSON.stringify({ model, askDismissed, appOrigin });
   if (fingerprint === lastRendered) return;
   lastRendered = fingerprint;
 
@@ -61,18 +79,21 @@ function render(state: ExtensionTabState | null): void {
   byId("ask").classList.toggle("hidden", !model.askDidItGoThrough || askDismissed);
 
   const leftList = byId("left-list");
-  leftList.replaceChildren(...model.leftForYou.map(renderRow));
+  leftList.replaceChildren(...model.leftForYou.map((row) => renderRow(row, appOrigin)));
   byId("left").classList.toggle("hidden", model.leftForYou.length === 0);
   const allList = byId("all-list");
-  allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map(renderRow));
+  allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map((row) => renderRow(row, appOrigin)));
   byId("all").classList.toggle("hidden", model.rows.length === model.leftForYou.length);
 }
 
 async function refresh(): Promise<void> {
   tabId = await currentTabId();
-  if (tabId === null) return render(null);
+  if (tabId === null) return render(null, null);
   const response = await ask({ request: "TAB_STATE", tabId });
-  render((response.state as ExtensionTabState | null) ?? null);
+  render(
+    (response.state as ExtensionTabState | null) ?? null,
+    typeof response.appOrigin === "string" ? response.appOrigin : null
+  );
 }
 
 byId("yes").addEventListener("click", () => {

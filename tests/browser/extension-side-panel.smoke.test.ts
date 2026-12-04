@@ -6,6 +6,7 @@ import type { Page } from "playwright";
 
 import { EMPLOYER_URLS, type EmployerSite } from "./extension-fixtures";
 import { EXTENSION_ID, RUN_IDS, startExtensionHarness, type Harness } from "./extension-harness";
+import { greenhouseApplicationHtml } from "./greenhouse-fixtures";
 
 // Screenshots for the PR land in output/qa4/ (gitignored).
 const SHOTS = "output/qa4";
@@ -47,6 +48,53 @@ test("the side panel lists every answer and its source, and what is left for you
   assert.ok(all.some((text) => text.includes("legally authorized") && text.includes("Yes") && text.includes("Your saved answer")));
   assert.equal(await panel.isVisible("#ask"), true);
   await panel.screenshot({ path: `${SHOTS}/side-panel-greenhouse.png`, fullPage: true });
+});
+
+// "Save it once" (owner, 2026-12-04): a field left only because nothing is saved or confirmed says
+// where to save it once, as a link to Apply Pilot that opens in a new tab and carries no data.
+test("fields left because nothing is saved carry a 'save it once' link in the panel; other fields keep their wording", async () => {
+  harness.employerOverrides.set(EMPLOYER_URLS.greenhouse, {
+    headers: { "content-type": "text/html; charset=utf-8" },
+    body: greenhouseApplicationHtml({ resumeWidget: "greenhouse", uploadMs: 100 })
+  });
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  Object.assign(run, { state: "READY", finalize: null, attempt: null });
+  // Only this press's tab may hold the Greenhouse run's filled state.
+  for (const page of harness.context.pages()) if (page.url() === EMPLOYER_URLS.greenhouse) await page.close();
+  await harness.waitFor(async () => Object.values(await harness.tabStates())
+    .some((state) => state.runId === RUN_IDS.greenhouse && state.phase === "FILLED") ? null : true, "no earlier Greenhouse tab");
+  try {
+    const { panel, tab } = await applyAndOpenPanel("greenhouse");
+    const rows = await panel.$$eval("#left-list .row", (nodes) => nodes.map((node) => {
+      const link = node.querySelector(".save-once a");
+      return {
+        question: node.querySelector(".question")?.textContent ?? "",
+        link: link ? [link.textContent, link.getAttribute("href"), link.getAttribute("target"), link.getAttribute("rel")] : null
+      };
+    }));
+    const linkFor = (question: RegExp) => rows.find((row) => question.test(row.question))?.link ?? null;
+    const location = [
+      "Save your city and country once and Apply Pilot fills them on every form.",
+      `${harness.origin}/settings/application-details#location`,
+      "_blank",
+      "noopener noreferrer"
+    ];
+    assert.deepEqual(linkFor(/^Country/), location);
+    assert.deepEqual(linkFor(/^Are you authorized to work/), [
+      "Save whether you can work here once.",
+      `${harness.origin}/settings/application-details#work-eligibility`,
+      "_blank",
+      "noopener noreferrer"
+    ]);
+    // EEO and "worked here before" keep today's wording: no link.
+    assert.equal(linkFor(/^Gender/), null);
+    assert.equal(linkFor(/^Have you ever worked for/), null);
+    await panel.screenshot({ path: `${SHOTS}/side-panel-save-once.png`, fullPage: true });
+    await tab.close();
+    await panel.close();
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.greenhouse);
+  }
 });
 
 test("an answer Apply Pilot wrote is marked for the user to check", async () => {

@@ -2,6 +2,8 @@
 // externally_connectable matches, no web_accessible_resources, no window.postMessage, no
 // main-world code. These checks run on the receiving side of every chrome.runtime message.
 
+import { isSaveOnceHref, SAVE_ONCE_KINDS, type SaveOnceLink } from "@/lib/browser-extension/save-once";
+
 export const FILL_CHANNEL = "apply-pilot-fill/v1";
 export const PANEL_CHANNEL = "apply-pilot-panel/v1";
 export const NOTE_CHANNEL = "apply-pilot-note/v1";
@@ -99,8 +101,9 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
 }
 
 // The note shown on the employer's page (dist/page-note.js): a tone, one message, and at most eight
-// question labels for what is left and for what Apply Pilot wrote. Text only; nothing in it can
-// act on the page.
+// question labels for what is left and for what Apply Pilot wrote. Text only, apart from at most
+// one "save it once" link per kind, each exactly one of two reviewed Apply Pilot addresses that
+// opens in a new tab (save-once.ts). Nothing in it can act on the page.
 export type PageNoteTone = "ok" | "wait" | "error";
 
 export type PageNote = Readonly<{
@@ -108,6 +111,7 @@ export type PageNote = Readonly<{
   message: string;
   leftForYou: readonly string[];
   writtenByApplyPilot: readonly string[];
+  saveOnce: readonly SaveOnceLink[];
 }>;
 
 export const PAGE_NOTE_MAX_MESSAGE = 600;
@@ -124,9 +128,13 @@ export function parseNoteCommand(value: unknown): NoteCommand | null {
   const note = value.note;
   const labelList = (value: unknown) => Array.isArray(value) && value.length <= PAGE_NOTE_MAX_LABELS &&
     value.every((label) => typeof label === "string" && label.length <= PAGE_NOTE_MAX_LABEL);
-  const valid = exactKeys(note, ["tone", "message", "leftForYou", "writtenByApplyPilot"]) &&
+  // At most one link per kind, each exactly its reviewed address.
+  const saveOnceList = (value: unknown) => Array.isArray(value) && value.length <= SAVE_ONCE_KINDS.length &&
+    new Set(value.map((link) => (isRecord(link) ? link.kind : null))).size === value.length &&
+    value.every((link) => isRecord(link) && exactKeys(link, ["kind", "href"]) && isSaveOnceHref(link.kind, link.href));
+  const valid = exactKeys(note, ["tone", "message", "leftForYou", "writtenByApplyPilot", "saveOnce"]) &&
     typeof note.tone === "string" && NOTE_TONES.has(note.tone) &&
     typeof note.message === "string" && note.message.length > 0 && note.message.length <= PAGE_NOTE_MAX_MESSAGE &&
-    labelList(note.leftForYou) && labelList(note.writtenByApplyPilot);
+    labelList(note.leftForYou) && labelList(note.writtenByApplyPilot) && saveOnceList(note.saveOnce);
   return valid ? value as NoteCommand : null;
 }
