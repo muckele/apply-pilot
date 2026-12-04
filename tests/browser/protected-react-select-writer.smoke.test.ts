@@ -590,3 +590,110 @@ test("an option that was on the page before Fill typed is never picked, even if 
     await close(fixture);
   }
 });
+
+// Re-check R1: a caller that asks late (here after every wait has passed) gets a final answer at
+// once, never PENDING: the session gives up after PROTECTED_TYPEAHEAD_MAX_MS.
+test("a call after every wait has passed settles at once, closing the list Fill opened", async () => {
+  const fixture = await openForm({
+    fields: [
+      {
+        kind: "select",
+        label: "Location (City)",
+        field: { id: "candidate-location", kind: "async", options: [...LOCATIONS], placeholder: "", hideDropdownIndicator: true, clearable: true, delayMs: 4_700 }
+      }
+    ],
+    // The page swallows clicks in the list, so the pick never shows.
+    script: `document.addEventListener("click", (event) => {
+      if (event.target instanceof Element && event.target.closest("#react-select-candidate-location-listbox")) event.stopPropagation();
+    }, true);`
+  });
+  try {
+    const sealed = await fixture.world.readAndSeal(fixture.host);
+    const binding = sealed.bindingFor("Location (City)*");
+    const request = {
+      normalizedFieldKey: binding.normalizedFieldKey,
+      fieldFingerprint: binding.fieldFingerprint,
+      fieldType: "TEXT",
+      proposal: { kind: "SCALAR", value: "Fontana, CA" }
+    };
+    const started = Date.now();
+    const ask = async () => await fixture.world.call("writeCandidateField", { candidateId: sealed.candidateId, request }) as WriteResult;
+    let result = await ask();
+    // Polled as the session polls, until 6.3 s: the pick was sent and is still unconfirmed.
+    while (result.status === "PENDING" && Date.now() - started < 6_300) {
+      const fence = await fixture.world.call("snapshot") as { semanticRevision: number; applicantStateEpoch: number };
+      await fixture.world.call("waitForChange", { ...fence, timeoutMs: 200 });
+      result = await ask();
+    }
+    assert.deepEqual(result, { status: "PENDING" });
+    assert.equal((await shown(fixture, "candidate-location")).open, true);
+    // Then a long gap, past every wait (5 s + 2 s + 0.5 s), and one more call.
+    await fixture.page.waitForTimeout(Math.max(0, 8_250 - (Date.now() - started)));
+    assert.deepEqual(await ask(), { status: "FAILED", reason: "FIELD_UNVERIFIED" });
+    assert.equal((await shown(fixture, "candidate-location")).open, false, "Fill closed the list it opened");
+    const snapshot = await traps(fixture);
+    assert.deepEqual(snapshot.selections, []);
+    assertOnlyFillKeys(snapshot, "candidate-location", [...OPEN_KEYS, ...CLOSE_KEYS]);
+    assertNothingElse(snapshot, fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+// Re-check R6: a Country dropdown beside a phone box in the same section, even with no phone
+// fieldset around them, is the phone's own Country picker: never picked (the page moves the cursor
+// into the phone box when one is chosen). The other dropdowns still fill.
+test("a Country dropdown in the same section as a phone box, with no phone fieldset, is never picked", async () => {
+  for (const wrapInFieldset of [false, true]) {
+    const fixture = await openForm(greenhouseForm({
+      wrapInFieldset,
+      fields: [
+        { kind: "text", id: "first_name", label: "First Name" },
+        { kind: "phone", group: "div", country: { id: "country", kind: "fixed", options: [...COUNTRIES], placeholder: "" } },
+        {
+          kind: "select",
+          label: "Location (City)",
+          field: { id: "candidate-location", kind: "async", options: [...LOCATIONS], placeholder: "", hideDropdownIndicator: true, clearable: true, delayMs: 300 }
+        },
+        workAuthField()
+      ]
+    }));
+    try {
+      await fixture.page.focus("#first_name");
+      const before = await traps(fixture);
+      const country = await writeSelect(fixture, "Country*", "United States");
+      assert.deepEqual(country.result, { status: "MANUAL", reason: "UNWRITABLE" }, String(wrapInFieldset));
+      const afterCountry = await traps(fixture);
+      assert.deepEqual(afterCountry.keys, [], "nothing was sent to the Country");
+      assert.equal(afterCountry.pageFocusCalls, 0);
+      assert.equal(afterCountry.focus, before.focus, "focus never moved");
+      assert.equal(await fixture.page.evaluate(() => document.activeElement?.id), "first_name");
+      // A yes/no question about the job's country, and the location, are not Country pickers.
+      assert.deepEqual((await writeSelect(fixture, "Location (City)*", "Fontana, CA")).result, { status: "FILLED" }, String(wrapInFieldset));
+      assert.deepEqual((await writeSelect(fixture, WORK_AUTH_READ, "Yes")).result, { status: "FILLED" }, String(wrapInFieldset));
+      assert.equal((await shown(fixture, "country")).value, null);
+      assertNothingElse(await traps(fixture), fixture, { focus: before.focus });
+    } finally {
+      await close(fixture);
+    }
+  }
+});
+
+// Re-check R7: one fieldset around the whole form, holding the phone's own fieldset among the
+// other questions, is not the phone's group: only the phone's own Country stays the applicant's.
+test("a fieldset around the whole form doesn't make every dropdown the phone's Country", async () => {
+  const fixture = await openForm(greenhouseForm({ wrapInFieldset: true }));
+  try {
+    await fixture.page.focus("#first_name");
+    assert.deepEqual((await writeSelect(fixture, "Country*", "United States")).result, { status: "MANUAL", reason: "UNWRITABLE" });
+    assert.deepEqual((await writeSelect(fixture, "Location (City)*", "Fontana, CA")).result, { status: "FILLED" });
+    assert.deepEqual((await writeSelect(fixture, WORK_AUTH_READ, "Yes")).result, { status: "FILLED" });
+    assert.equal((await shown(fixture, "candidate-location")).value, "Fontana, California, United States");
+    assert.equal((await shown(fixture, "question_1004")).value, "Yes");
+    const snapshot = await traps(fixture);
+    assert.equal(snapshot.pageFocusCalls, 0);
+    assertNothingElse(snapshot, fixture, { focus: 1 });
+  } finally {
+    await close(fixture);
+  }
+});

@@ -744,14 +744,22 @@ function installProtectedBrowserWorld(input: Readonly<{
       }
       return null;
     }][0];
-    // Whether the dropdown is a phone's own Country picker: its nearest fieldset or role=group
-    // inside its form also holds a phone input (Greenhouse's <fieldset class="phone-input">).
-    // Greenhouse moves the cursor into the phone box when a Country is chosen there (security
-    // review 2), so Fill never picks one: the phone widget sets it from the number Fill typed, and
-    // otherwise it is the applicant's. `inputType` is the caller's type read.
+    // Whether the dropdown is a phone's own Country picker (security review 2). Greenhouse moves
+    // the cursor into the phone box when a Country is chosen there, so Fill never picks one: the
+    // phone widget sets it from the number Fill typed in international form, and otherwise it is
+    // the applicant's. It is one when:
+    // - a fieldset or role=group around it, inside its form, holds a phone input and no other
+    //   question (Greenhouse's <fieldset class="phone-input">). The walk stops at the first group
+    //   that holds another question (re-check R7): one fieldset around the whole form is not the
+    //   phone's;
+    // - or its question names a country and isn't a yes/no question ("Country", "Country of
+    //   residence"; not "Are you authorized to work in this country?"), and a phone input is in
+    //   the same section of the reading (re-check R6: a phone group with no fieldset).
+    // `inputType` is the caller's type read.
     const isPhoneCountryPicker = [(
       context: OperationContext,
       input: HTMLInputElement,
+      parts: ReactSelectParts,
       form: Element,
       inputType: (input: HTMLInputElement) => string
     ): boolean => {
@@ -760,14 +768,34 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (!(current instanceof HTMLFieldSetElement || hasRole(context, current, "group") || hasRole(context, current, "radiogroup"))) {
           continue;
         }
-        const inputs = current.querySelectorAll("input");
-        charge(context, inputs.length);
-        for (const candidate of inputs) {
-          if (candidate instanceof NativeHTMLInputElement && inputType(candidate).toLowerCase() === "tel") return true;
+        const controls = current.querySelectorAll("input, select, textarea");
+        charge(context, controls.length);
+        let phone = false;
+        for (const control of controls) {
+          charge(context);
+          // The dropdown's own parts.
+          if (parts.container.contains(control)) continue;
+          if (control instanceof NativeHTMLInputElement) {
+            const type = inputType(control).toLowerCase();
+            if (type === "hidden") continue;
+            if (type === "tel") {
+              phone = true;
+              continue;
+            }
+          }
+          // Another question: this group is more than the phone's.
+          return false;
         }
-        return false;
+        if (phone) return true;
       }
       return false;
+    }][0];
+    const countryWord = /(?:^|[^\p{L}\p{N}])countr(?:y|ies)(?:[^\p{L}\p{N}]|$)/iu;
+    const yesNoQuestion = /^[^\p{L}\p{N}]*(?:am|are|is|was|were|do|does|did|will|would|can|could|have|has|had|should|shall|may|must)(?:[^\p{L}\p{N}]|$)/iu;
+    const namesCountryPicker = [(context: OperationContext, question: string | null): boolean => {
+      if (question === null) return false;
+      chargeString(context, question);
+      return countryWord.test(question) && !yesNoQuestion.test(question);
     }][0];
     // Closed: react-select names no list until it opens.
     const reactSelectClosed = [(context: OperationContext, input: HTMLInputElement): boolean =>
@@ -4291,6 +4319,12 @@ function installProtectedBrowserWorld(input: Readonly<{
               )
             ) return failed("UNEXPECTED_ACTIVITY");
 
+            // The final answer once Fill has left the field.
+            const leftSelect = [(leaving: PendingSelect["leaving"]): Record<string, unknown> => settleSelect(
+              leaving === "FIELD_UNVERIFIED"
+                ? plain([["status", "FAILED"], ["reason", "FIELD_UNVERIFIED"]])
+                : plain([["status", "MANUAL"], ["reason", leaving ?? "UNWRITABLE"]])
+            )][0];
             // Fill leaves the field to the applicant: it closes the list it opened and undoes only
             // its own typing (a search still exactly as Fill typed it), then answers with `leaving`
             // once the list is closed, or after PROTECTED_SELECT_CLOSE_WAIT_MS.
@@ -4312,6 +4346,9 @@ function installProtectedBrowserWorld(input: Readonly<{
                 pending.closeKeysSent = true;
                 sendSelectKeys(true);
               }
+              // Asked after every wait has passed, it answers now, never PENDING (re-check R1): the
+              // caller stops asking after PROTECTED_TYPEAHEAD_MAX_MS.
+              if (nativeNow() >= pending.deadline) return leftSelect(leaving);
               return selectPending();
             }][0];
 
@@ -4331,12 +4368,21 @@ function installProtectedBrowserWorld(input: Readonly<{
                 return plain([["status", "PRESERVED_EXISTING"]]);
               }
               // An empty phone Country picker is the applicant's (see isPhoneCountryPicker).
-              if (isPhoneCountryPicker(
-                context,
-                selectInput,
-                currentFields[target.fieldIndex].ownerForm,
-                (input) => nativeApply(nativeInputTypeGet, input, []) as string
-              )) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              const readType = [(input: HTMLInputElement): string => nativeApply(nativeInputTypeGet, input, []) as string][0];
+              let phoneInSection = false;
+              for (const other of currentFields) {
+                charge(context);
+                if (
+                  other.sourceOrdinal.form === target.sourceOrdinal.form &&
+                  other.sourceOrdinal.section === target.sourceOrdinal.section &&
+                  other.control instanceof NativeHTMLInputElement &&
+                  readType(other.control).toLowerCase() === "tel"
+                ) phoneInSection = true;
+              }
+              if (
+                isPhoneCountryPicker(context, selectInput, selectParts, currentFields[target.fieldIndex].ownerForm, readType) ||
+                (phoneInSection && namesCountryPicker(context, sealedTargetField.question))
+              ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
               // A search being typed, or a list already open: the applicant is using it.
               if (selectValue().length > 0 || !reactSelectClosed(context, selectInput)) {
                 return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
@@ -4391,18 +4437,12 @@ function installProtectedBrowserWorld(input: Readonly<{
 
             if (pending.phase === "CLOSING") {
               // Past its deadline it always answers, list closed or not.
-              if (nativeNow() < pending.deadline && selectOpen()) {
-                if (!pending.closeKeysSent) {
-                  pending.closeKeysSent = true;
-                  sendSelectKeys(true);
-                }
-                return selectPending();
+              if (nativeNow() >= pending.deadline || !selectOpen()) return leftSelect(pending.leaving);
+              if (!pending.closeKeysSent && selectOpen()) {
+                pending.closeKeysSent = true;
+                sendSelectKeys(true);
               }
-              return settleSelect(
-                pending.leaving === "FIELD_UNVERIFIED"
-                  ? plain([["status", "FAILED"], ["reason", "FIELD_UNVERIFIED"]])
-                  : plain([["status", "MANUAL"], ["reason", pending.leaving ?? "UNWRITABLE"]])
-              );
+              return selectPending();
             }
 
             if (pending.phase === "OPENING") {

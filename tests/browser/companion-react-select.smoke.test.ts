@@ -15,6 +15,7 @@ import type {
 } from "@/lib/application-browser/same-origin-client";
 import { buildNormalizedApplicationFormInspection } from "@/lib/application-runs/form-inspection";
 import { parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
+import { internationalPhone } from "@/lib/application-runs/phone-line";
 
 import {
   COUNTRIES,
@@ -57,7 +58,12 @@ type Fill = Readonly<{ question: string; value: string }>;
 async function companionFill(
   html: string,
   fills: readonly Fill[]
-): Promise<Readonly<{ finalization: BrowserFillFinalizeInput; traps: ReactSelectTraps; shown: Record<string, string | null> }>> {
+): Promise<Readonly<{
+  finalization: BrowserFillFinalizeInput;
+  traps: ReactSelectTraps;
+  shown: Record<string, string | null>;
+  phone: string | null;
+}>> {
   const url = REACT_SELECT_FORM_URL;
   const host = new URL(url).hostname;
   const context = await browser.newContext();
@@ -101,7 +107,7 @@ async function companionFill(
         stepKey: `fill:${ATTEMPT_ID}:${field.normalizedFieldKey}`,
         normalizedFieldKey: field.normalizedFieldKey,
         fieldFingerprint: field.fieldFingerprint,
-        fieldType: field.fieldType as "TEXT",
+        fieldType: field.fieldType as "TEXT" | "TEL",
         proposal: { kind: "SCALAR" as const, value: fill.value }
       };
     });
@@ -193,13 +199,14 @@ async function companionFill(
       };
       return { ...scope.__reactSelect, ...scope.__reactSelectCounters };
     });
+    const phone = await page.evaluate(() => (document.getElementById("phone") as HTMLInputElement | null)?.value ?? null);
     const shown = await page.evaluate(() => Object.fromEntries(
       Array.from(document.querySelectorAll("input[role=combobox]")).map((input) => [
         input.id,
         input.closest(".select__value-container")?.querySelector(".select__single-value")?.textContent ?? null
       ])
     ));
-    return { finalization, traps, shown };
+    return { finalization, traps, shown, phone };
   } finally {
     await controller?.close();
     await targetController.close();
@@ -267,5 +274,29 @@ test("with no exact option the companion leaves the dropdown empty for the user 
   assert.equal(result.shown.question_1004, null);
   assert.deepEqual(result.traps.clicks, []);
   assert.deepEqual(result.traps.selections, []);
+  assertNothingElse(result.traps);
+});
+
+// The phone's own Country is never picked (the page moves the cursor into the phone box when one
+// is chosen). A saved number with no country code, beside that Country, is typed in international
+// form from the saved Country: the phone widget sets the Country itself, and Fill finds it kept.
+test("a saved number with no country code is typed as +1 and the phone widget sets the Country, with no focus move", async () => {
+  const typed = internationalPhone("(909) 555-0100", "United States");
+  assert.equal(typed, "+1 9095550100");
+  const result = await companionFill(await reactSelectFormHtml({ ...form(), countryFocusesPhone: true }), [
+    { question: "First Name*", value: "Sam" },
+    { question: "Phone*", value: typed! },
+    { question: "Country*", value: "United States" }
+  ]);
+  assert.equal(result.finalization.outcome, "COMPLETED", JSON.stringify(result.finalization));
+  assert.deepEqual(result.finalization.steps.map((step) => step.result), ["FILLED", "FILLED", "PRESERVED_EXISTING"]);
+  // Verified by its digits: the widget reformatted it.
+  assert.equal(result.phone, "+1 909-555-0100");
+  // Greenhouse shows the chosen phone Country by its dialling code.
+  assert.equal(result.shown.country, "+1");
+  assert.deepEqual(result.traps.selections, [], "Fill picked nothing: the widget set the Country");
+  assert.equal(result.traps.focus, 0, "focus never moved");
+  assert.equal(result.traps.pageFocusCalls, 0);
+  assert.deepEqual(result.traps.keys, []);
   assertNothingElse(result.traps);
 });

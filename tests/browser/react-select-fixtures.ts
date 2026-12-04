@@ -168,7 +168,8 @@ export type ReactSelectFormField =
   | Readonly<{ kind: "select"; label: string; field: ReactSelectFieldConfig; locateMe?: boolean }>
   // A dropdown with no label of its own, alone in a fieldset whose legend is the question.
   | Readonly<{ kind: "grouped-select"; legend: string; field: ReactSelectFieldConfig }>
-  | Readonly<{ kind: "phone"; country: ReactSelectFieldConfig }>
+  // The phone: Greenhouse's <fieldset class="phone-input">, or the same in a plain <div> (re-check R6).
+  | Readonly<{ kind: "phone"; country: ReactSelectFieldConfig; group?: "fieldset" | "div" }>
   | Readonly<{ kind: "heading"; text: string }>;
 
 export type ReactSelectFormOptions = Readonly<{
@@ -179,6 +180,8 @@ export type ReactSelectFormOptions = Readonly<{
   platform?: "mac" | "other";
   // A page listener that submits the form on any Enter keydown inside it.
   submitsOnEnter?: boolean;
+  // One fieldset around every question of the form (re-check R7).
+  wrapInFieldset?: boolean;
   script?: string;
 }>;
 
@@ -188,15 +191,19 @@ function fieldHtml(entry: ReactSelectFormField): string {
       return textQuestion(entry.id, entry.label, entry.description);
     case "heading":
       return `<h2 class="section-header font-primary">${entry.text}</h2>`;
-    case "phone":
-      return `<div><fieldset class="phone-input"><legend class="visually-hidden">Phone</legend>
+    case "phone": {
+      const [open, close] = entry.group === "div"
+        ? [`<div class="phone-input">`, `</div>`]
+        : [`<fieldset class="phone-input"><legend class="visually-hidden">Phone</legend>`, `</fieldset>`];
+      return `<div>${open}
           <div class="phone-input__country">${selectMount(entry.country, "Country")}</div>
           <div class="phone-input__phone"><div class="text-input-wrapper"><div class="input-wrapper">
             <label id="phone-label" for="phone" class="label label">Phone<span aria-hidden="true">*</span></label>
             <div class="iti"><div class="iti__country-container"><button type="button" class="iti__selected-country" aria-label="No country selected" title="No country selected"><div class="iti__flag iti__globe"></div></button></div>
             <input id="phone" class="input input__single-line" aria-label="Phone" aria-describedby="phone-description phone-error phone-help" aria-invalid="false" aria-errormessage="phone-error" aria-required="true" type="tel" maxlength="255" autocomplete="off"></div>
           </div></div></div>
-        </fieldset></div>`;
+        ${close}</div>`;
+    }
     case "select":
       return `<div class="field-wrapper">${selectMount(entry.field, entry.label)}${entry.locateMe ? `<button type="button" class="btn--tertiary">Locate me</button>` : ""}</div>`;
     case "grouped-select":
@@ -232,7 +239,9 @@ export async function reactSelectFormHtml(options: ReactSelectFormOptions): Prom
       <h1 class="section-header">Synthetic Designer</h1>
       <form method="get" action="/acmesynthetic/jobs/5000002" id="application-form" class="application--form">
         <div class="application--questions">
+          ${options.wrapInFieldset ? `<fieldset class="application--all">` : ""}
           ${options.fields.map(fieldHtml).join("\n")}
+          ${options.wrapInFieldset ? `</fieldset>` : ""}
         </div>
         <div class="application--submit"><button type="submit" class="btn btn--pill" aria-disabled="false" data-submit>Submit application</button></div>
       </form>

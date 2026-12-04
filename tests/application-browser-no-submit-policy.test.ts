@@ -1178,7 +1178,11 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
 // - the pick: one dispatch site sending one `click` (NativeMouseEvent built with the literal
 //   "click"), cancelled before it is sent, to `selectOption` only, which is only the option
 //   matchSelectOption chose, inside a block that re-checks the list and isSafeTypeaheadActivation;
-// - its typing reuses the typeahead's one value write (typeaheadSetValue).
+// - its typing reuses the typeahead's one value write (typeaheadSetValue);
+// - (re-check R5) each key send is a statement directly under its guard `if`, with no loop
+//   between; ArrowDown is sent at one place only, where Fill first starts on the dropdown; and the
+//   writer's `target`, `typed`, `savedAnswer` and `savedPlace` are each a const bound only with its
+//   reviewed initializer, never re-bound by a loop, parameter or destructuring.
 //
 // These rules are a best-effort syntax scan of one file, not a proof. They catch the plain forms
 // and the indirect forms listed below (security reviews, finding 5 and re-check R3), but
@@ -1277,6 +1281,37 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
     "selectOpenKeys", "selectCloseKeys", "sendSelectKeys", "keyType", "keyName"
   ]);
   let sendSelectKeysDeclarations = 0;
+  let selectOpenSends = 0;
+  // Names the dropdown's page actions rest on, pinned inside the writer (re-check R5): each bound
+  // only by `const`, only with one of these initializers, and only this many times. No parameter,
+  // destructured binding, loop variable or catch clause there may take the name.
+  const PINNED_WRITER_BINDINGS: Readonly<Record<string, Readonly<{ initializers: readonly string[]; count: number; detail: string }>>> = {
+    target: {
+      initializers: ["candidate.writerTargets.get(request.normalizedFieldKey)"],
+      count: 1,
+      detail: "target may only be bound once in the writer, as the sealed writer target"
+    },
+    typed: {
+      initializers: [
+        'savedPlace.split(",")[0].trim()',
+        'selectParts.mode === "SEARCHABLE" ? savedAnswer.split(",")[0].trim() : ""'
+      ],
+      count: 2,
+      detail: "typed may only be the saved answer's first part, bound once for the typeahead and once for the dropdown"
+    },
+    savedAnswer: {
+      initializers: ["(request.proposal as Readonly<{ value: string }>).value"],
+      count: 1,
+      detail: "savedAnswer may only be the approved proposal's value"
+    },
+    savedPlace: {
+      initializers: ["(request.proposal as Readonly<{ value: string }>).value"],
+      count: 1,
+      detail: "savedPlace may only be the approved proposal's value"
+    }
+  };
+  const pinnedWriterBindingCounts = new Map<string, Set<string>>();
+  const pinnedWriterBindingTotals = new Map<string, number>();
   const KEY_EVENT_INIT = [
     "bubbles=true", "cancelable=true", "code=keyName", "composed=false", "key=keyName", "view=protectedWindow"
   ].sort();
@@ -1828,7 +1863,68 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
         if (!call || !enclosingWriter(node) || !guarded) {
           addViolation(node, "sendSelectKeys may only be called with true where the list is open, or false where it is closed");
         }
+        // Re-check R5: the call is a statement of its own directly under that guard: the `if`'s
+        // then-statement, or a statement of the block that is. No loop or other statement between.
+        const statement = call?.parent;
+        const holder = statement && ts.isExpressionStatement(statement) ? statement.parent : undefined;
+        const directIf = holder && ts.isIfStatement(holder) && holder.thenStatement === statement
+          ? holder
+          : holder && ts.isBlock(holder) && ts.isIfStatement(holder.parent) && holder.parent.thenStatement === holder
+            ? holder.parent
+            : null;
+        const directGuard = directIf ? conjuncts(directIf.expression) : [];
+        const directlyGuarded = closing === ts.SyntaxKind.TrueKeyword
+          ? directGuard.includes("selectOpen()")
+          : closing === ts.SyntaxKind.FalseKeyword && directGuard.length === 1 && directGuard[0] === "!selectOpen()";
+        if (!directlyGuarded) addViolation(node, "sendSelectKeys must sit directly under its guard, with no loop between");
+        // ArrowDown opens the list once, where Fill first starts on the dropdown.
+        if (closing === ts.SyntaxKind.FalseKeyword) {
+          selectOpenSends += 1;
+          let firstOpen = false;
+          let child: ts.Node = node;
+          for (let current: ts.Node | undefined = node.parent; current; child = current, current = current.parent) {
+            if (ts.isFunctionLike(current)) break;
+            if (ts.isIfStatement(current) && current.thenStatement === child && current.expression.getText(source) === "pending === null") {
+              firstOpen = true;
+            }
+          }
+          if (!firstOpen) addViolation(node, "ArrowDown may be sent only where Fill first opens the list");
+        }
       }
+    }
+    // The pinned writer bindings (re-check R5).
+    if (ts.isIdentifier(node) && Object.hasOwn(PINNED_WRITER_BINDINGS, node.text) && enclosingWriter(node)) {
+      const pin = PINNED_WRITER_BINDINGS[node.text];
+      const parent = node.parent;
+      const binds =
+        ((ts.isVariableDeclaration(parent) || ts.isParameter(parent) || ts.isBindingElement(parent) ||
+          ts.isFunctionDeclaration(parent) || ts.isClassDeclaration(parent) || ts.isFunctionExpression(parent) ||
+          ts.isClassExpression(parent)) && parent.name === node);
+      if (binds) {
+        pinnedWriterBindingTotals.set(node.text, (pinnedWriterBindingTotals.get(node.text) ?? 0) + 1);
+        const list = ts.isVariableDeclaration(parent) ? parent.parent : undefined;
+        const initializer = ts.isVariableDeclaration(parent) ? parent.initializer?.getText(source) : undefined;
+        const loopVariable = list !== undefined && (ts.isForOfStatement(list.parent) || ts.isForInStatement(list.parent) || ts.isForStatement(list.parent));
+        if (
+          !ts.isVariableDeclaration(parent) ||
+          !list || !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const) ||
+          loopVariable ||
+          initializer === undefined || !pin.initializers.includes(initializer)
+        ) {
+          addViolation(node, pin.detail);
+        } else {
+          const seen = pinnedWriterBindingCounts.get(node.text) ?? new Set<string>();
+          if (seen.has(initializer)) addViolation(node, pin.detail);
+          seen.add(initializer);
+          pinnedWriterBindingCounts.set(node.text, seen);
+        }
+      }
+      if (
+        ts.isBinaryExpression(parent) &&
+        parent.left === node &&
+        parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) addViolation(node, pin.detail);
     }
     // The typeahead's one value write, shared by the dropdown, types only into its own input.
     if (
@@ -2029,6 +2125,12 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
   if (selectOptionDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one selectOption`);
   if (selectInputDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one selectInput`);
   if (sendSelectKeysDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one sendSelectKeys`);
+  if (selectOpenSends !== 1) violations.add(`${WORLD_PATH}: ArrowDown may be sent only where Fill first opens the list (found ${selectOpenSends} sends)`);
+  for (const [name, pin] of Object.entries(PINNED_WRITER_BINDINGS)) {
+    if ((pinnedWriterBindingTotals.get(name) ?? 0) !== pin.count) {
+      violations.add(`${WORLD_PATH}: ${pin.detail} (found ${pinnedWriterBindingTotals.get(name) ?? 0} bindings)`);
+    }
+  }
   return [...violations].sort();
 }
 
@@ -2342,6 +2444,32 @@ test("representative widened activations, other page actions and other events ar
       "typing into another element",
       'if (!typeaheadSetValue(selectInput, typed)) return failed("UNEXPECTED_ACTIVITY");',
       /typeaheadSetValue may only write the saved text, or nothing, into its own input/u
+    ],
+    // The re-check's bypasses of these rules (R5).
+    [
+      "re-binding the writer's target",
+      "          if (isSelectTarget) {",
+      /target may only be bound once in the writer/u
+    ],
+    [
+      "Escape sent in a loop",
+      "                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              // Asked after",
+      /sendSelectKeys must sit directly under its guard/u
+    ],
+    [
+      "an extra ArrowDown after the pick",
+      "                nativeApply(nativeDispatchEvent, selectOption, [selectClick]);\n              }",
+      /ArrowDown may be sent only where Fill first opens the list/u
+    ],
+    [
+      "changing what Fill types",
+      'const typed = selectParts.mode === "SEARCHABLE" ? savedAnswer.split(",")[0].trim() : "";',
+      /typed may only be the saved answer's first part/u
+    ],
+    [
+      "changing the saved answer",
+      "const savedAnswer = (request.proposal as Readonly<{ value: string }>).value;",
+      /savedAnswer may only be the approved proposal's value/u
     ]
   ];
   const replacements: Record<string, string> = {
@@ -2366,7 +2494,15 @@ test("representative widened activations, other page actions and other events ar
     "a reassignable dropdown input": "let selectInput = target.control;",
     "a parameter shadowing the dropdown input": "const sendSelectKeys = [(closing: boolean, selectInput: Element = document.body): void => {",
     "Escape sent whatever the list's state": "              sendSelectKeys(true);\n              if (!selectOpen()) sendSelectKeys(false);",
-    "typing into another element": 'if (!typeaheadSetValue(selectInput.form!.lastElementChild as HTMLInputElement, typed)) return failed("UNEXPECTED_ACTIVITY");'
+    "typing into another element": 'if (!typeaheadSetValue(selectInput.form!.lastElementChild as HTMLInputElement, typed)) return failed("UNEXPECTED_ACTIVITY");',
+    "re-binding the writer's target":
+      "          if (isSelectTarget) for (const target of [{ ...candidate.writerTargets.get(request.normalizedFieldKey)!, control: candidate.fields[0].control }]) {",
+    "Escape sent in a loop":
+      "                pending.closeKeysSent = true;\n                for (let round = 0; round < 3; round += 1) sendSelectKeys(true);\n              }\n              // Asked after",
+    "an extra ArrowDown after the pick":
+      "                nativeApply(nativeDispatchEvent, selectOption, [selectClick]);\n              }\n              if (!selectOpen()) sendSelectKeys(false);",
+    "changing what Fill types": 'const typed = savedAnswer + " extra";',
+    "changing the saved answer": 'const savedAnswer = (request.proposal as Readonly<{ value: string }>).value + " extra";'
   };
   for (const [label, original, expected] of variants) {
     assert.ok(source.includes(original.replaceAll("\\n", "\n")), `${label}: fixture anchor exists`);
