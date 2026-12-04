@@ -90,7 +90,10 @@ export type GreenhouseUpload =
   // The chip shows the name beside an error the widget raised (security review F2).
   | "error-beside-name"
   // The chip shows the name beside "Uploading…" (security review F2).
-  | "uploading-beside-name";
+  | "uploading-beside-name"
+  // The widget held an error note hidden in its group before the write and shows it beside the
+  // name afterwards, with no role and no aria-invalid (security re-check R9).
+  | "reveals-hidden-error";
 
 export type GreenhouseTraps = Readonly<{
   submit: number;
@@ -318,6 +321,13 @@ function greenhouseUploadScript(upload: GreenhouseUpload, uploadMs: number): str
       const wrapper = group.querySelector(".file-upload__wrapper");
       const buttonsHtml = wrapper.querySelector(".button-container").outerHTML;
       const listen = () => document.getElementById(id).addEventListener("change", onChange);
+      if (upload === "reveals-hidden-error") {
+        const hiddenError = document.createElement("p");
+        hiddenError.className = "upload-error";
+        hiddenError.hidden = true;
+        hiddenError.textContent = "Upload failed. Try again.";
+        group.append(hiddenError);
+      }
       function onChange(event) {
         const file = event.currentTarget.files && event.currentTarget.files[0];
         // setUploading(true): React renders this before the change event returns.
@@ -373,6 +383,9 @@ function greenhouseUploadScript(upload: GreenhouseUpload, uploadMs: number): str
             error.setAttribute("role", "alert");
             error.textContent = "Upload failed. Try again.";
             chip.after(error);
+          }
+          if (upload === "reveals-hidden-error") {
+            group.querySelector(".upload-error").hidden = false;
           }
           if (upload === "uploading-beside-name") {
             const busy = document.createElement("span");

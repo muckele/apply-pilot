@@ -456,7 +456,9 @@ test("no chip with the file's name alone (the upload hangs, is refused, names an
     ["other-name", "a chip naming another file"],
     // Security review F2: the name beside new text the widget added is not done yet.
     ["error-beside-name", "the name beside an error"],
-    ["uploading-beside-name", "the name beside 'Uploading…'"]
+    ["uploading-beside-name", "the name beside 'Uploading…'"],
+    // Security re-check R9: text that was there before the write but hidden is new once shown.
+    ["reveals-hidden-error", "the name beside an error note that was hidden before the write"]
   ] as const;
   await Promise.all(cases.map(async ([upload, label]) => {
     const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });

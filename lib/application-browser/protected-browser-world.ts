@@ -3711,12 +3711,17 @@ function installProtectedBrowserWorld(input: Readonly<{
           ) continue;
           return null;
         }
+        // Only text shown before the write counts as already there (security re-check R9): a note
+        // the widget held hidden and shows beside the name afterwards is new text. The file's name
+        // anywhere in the group before the write, shown or not, still rules the chip rule out.
         const textBefore = new Set<string>();
-        for (const { text } of groupTextNodes(context, group)) {
+        let nameBefore = false;
+        for (const { text, holder } of groupTextNodes(context, group)) {
           charge(context);
-          textBefore.add(text);
+          if (text === fileName) nameBefore = true;
+          if (isRenderedElement(context, holder)) textBefore.add(text);
         }
-        return textBefore.has(fileName) ? null : nativeFreeze({ group, textBefore });
+        return nameBefore ? null : nativeFreeze({ group, textBefore });
       }
       return null;
     }][0];
