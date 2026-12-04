@@ -3651,21 +3651,21 @@ function installProtectedBrowserWorld(input: Readonly<{
     const groupTextNodes = [(
       context: OperationContext,
       group: Element
-    ): Array<Readonly<{ text: string; parent: Element }>> => {
-      const found: Array<Readonly<{ text: string; parent: Element }>> = [];
+    ): Array<Readonly<{ text: string; holder: Element }>> => {
+      const found: Array<Readonly<{ text: string; holder: Element }>> = [];
       const walker = document.createTreeWalker(group, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
         charge(context);
-        const parent = node.parentElement;
+        const holder = node.parentElement;
         if (
-          parent === null ||
-          parent.matches("script,style,template,noscript,title") ||
+          holder === null ||
+          holder.matches("script,style,template,noscript,title") ||
           isCurrentContentText(context, node)
         ) continue;
         const raw = node.nodeValue ?? "";
         chargeString(context, raw);
         const text = raw.trim();
-        if (text.length > 0) found.push(nativeFreeze({ text, parent }));
+        if (text.length > 0) found.push(nativeFreeze({ text, holder }));
       }
       return found;
     }][0];
@@ -3829,9 +3829,9 @@ function installProtectedBrowserWorld(input: Readonly<{
       // The group shows the file's name, and no shown text that wasn't there before the write
       // besides it ("Uploading…", an error: security review F2).
       let named = false;
-      for (const { text, parent } of groupTextNodes(context, watch.group)) {
+      for (const { text, holder } of groupTextNodes(context, watch.group)) {
         charge(context);
-        if (!isRenderedElement(context, parent)) continue;
+        if (!isRenderedElement(context, holder)) continue;
         if (text === waiting.fileName) {
           named = true;
         } else if (!watch.textBefore.has(text)) {
