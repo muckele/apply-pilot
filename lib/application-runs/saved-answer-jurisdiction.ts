@@ -216,15 +216,19 @@ function regionCountry(words: readonly string[] | undefined): string | null {
 }
 
 // The countries one place of a location names (its whole parts, and names inside other parts), or
-// null when the place is unclear.
-function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named: Set<string>; inside: Set<string> }> | null {
+// null when the place is unclear. `byName` holds the countries a part names by their own name, and
+// `ambiguousCodes` the codes that may be a region or a country ("ca", "il") that nothing in the
+// place settled.
+type PlaceCountries = Readonly<{ named: Set<string>; inside: Set<string>; byName: Set<string>; ambiguousCodes: readonly string[] }>;
+
+function placeCountries(parts: readonly (readonly string[])[]): PlaceCountries | null {
   const named = new Set<string>();
   const inside = new Set<string>();
   // A code that may be a region or a country ("CA": California or Canada) is settled only by a
-  // country's own name in the same place ("Chicago, IL, United States"), never by a region's name:
-  // "Ontario, CA" may be Ontario, California, so it names no country.
-  let ambiguousCode = false;
-  let namedByCountryName = false;
+  // country's own name ("Chicago, IL, United States"), never by a region's name: "Ontario, CA" may
+  // be Ontario, California, so it names no country.
+  const byName = new Set<string>();
+  const ambiguousCodes: string[] = [];
   for (let index = 0; index < parts.length; index += 1) {
     const words = parts[index];
     const region = regionCountry(words);
@@ -233,12 +237,11 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
       continue;
     }
     if (isAmbiguousRegionCode(words)) {
-      ambiguousCode = true;
+      ambiguousCodes.push(words[0]);
       continue;
     }
     const country = partCountry(words);
     if (country !== null) {
-      namedByCountryName = true;
       const next = parts[index + 1];
       const nextRegion = regionCountry(next);
       // A country right before another country's state ("Mexico, MO", "Australia, WA") is a town
@@ -248,13 +251,20 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
       if (nextRegion !== null && nextRegion !== country) return null;
       if (isAmbiguousRegionCode(next) && next![0] !== country.toLowerCase()) return null;
       named.add(country);
+      byName.add(country);
       continue;
     }
     for (const code of extractQuestionJurisdictions(words.join(" "))) inside.add(code);
     if (words.includes("us")) inside.add("US");
   }
-  if (ambiguousCode && !namedByCountryName && named.size > 0) return null;
-  return { named, inside };
+  if (ambiguousCodes.length > 0 && byName.size === 0 && named.size > 0) return null;
+  return { named, inside, byName, ambiguousCodes };
+}
+
+// Whether a code is one of a country's own states or provinces ("ca" and "ny" are the United
+// States'; "sk" and "pe" are Canada's).
+function isRegionCodeOf(code: string, country: string): boolean {
+  return (country === "US" && US_STATE_CODES.has(code)) || (country === "CA" && CA_PROVINCE_CODES.has(code));
 }
 
 // The one country a job's location names ("United States", "Remote - US", "London, UK",
@@ -267,7 +277,12 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
 //   code that is also a country's code (focused review 1).
 // - A country right before another country's state or province ("Mexico, MO", "Australia, WA")
 //   is unclear (re-check R4).
-// - Several places ("New York, NY; London") must each name a country, all the same one.
+// - Several places ("New York, NY; London") must each name a country, all the same one. A place
+//   whose only signal is a code that may be a region or a country ("San Francisco, CA") is settled
+//   by another place that names the country by its own name, when the code is one of that
+//   country's states or provinces: "San Francisco, CA • New York, NY • United States" is the United
+//   States (production, 2026-12-04); "Toronto, CA • London, UK", "San Francisco, CA • Berlin, DE"
+//   and "San Francisco, CA • New York, NY" name none.
 export function jobLocationCountry(location: string | null): string | null {
   if (location === null) return null;
   const places = location
@@ -276,14 +291,26 @@ export function jobLocationCountry(location: string | null): string | null {
     .filter((parts) => parts.length > 0);
   const named = new Set<string>();
   const inside = new Set<string>();
+  const byName = new Set<string>();
+  // The codes of places that named nothing but such a code, for another place to settle.
+  const unsettledCodes: string[] = [];
   for (const parts of places) {
     const found = placeCountries(parts);
-    if (found === null || (places.length > 1 && found.named.size === 0)) return null;
+    if (found === null) return null;
+    if (places.length > 1 && found.named.size === 0) {
+      if (found.ambiguousCodes.length === 0 || found.inside.size > 0) return null;
+      unsettledCodes.push(...found.ambiguousCodes);
+      continue;
+    }
     for (const code of found.named) named.add(code);
     for (const code of found.inside) inside.add(code);
+    for (const code of found.byName) byName.add(code);
   }
   if (named.size !== 1) return null;
   const [country] = [...named];
+  if (unsettledCodes.length > 0 && !(byName.has(country) && unsettledCodes.every((code) => isRegionCodeOf(code, country)))) {
+    return null;
+  }
   return [...inside].every((code) => code === country) ? country : null;
 }
 
