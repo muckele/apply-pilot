@@ -3,6 +3,8 @@ import { test } from "node:test";
 
 import {
   extractQuestionJurisdictions,
+  jobLocationCountry,
+  refersToJobCountry,
   selectJurisdictionMatches
 } from "@/lib/application-runs/saved-answer-jurisdiction";
 
@@ -54,4 +56,71 @@ test("a saved answer for the same country wins; a saved answer for another count
   // A saved answer naming no country applies to a named country when nothing more specific is saved.
   assert.deepEqual(ids(selectJurisdictionMatches("Are you authorized to work in the UK?", [generic])), ["generic"]);
   assert.deepEqual(ids(selectJurisdictionMatches("Are you authorized to work in the UK?", [generic, us])), ["generic"]);
+});
+
+// The owner's rule (2026-12-03, Figma on Greenhouse): "Are you authorized to work in the country
+// for which you applied?" names no country, but means the job's own. It takes the applicant's
+// saved answer for that country only when the job's location names exactly one country.
+test("'the country for which you applied' and 'this country' refer to the job's own country", () => {
+  for (const question of [
+    "Are you authorized to work in the country for which you applied?",
+    "Are you authorized to work in the country for which you applied? *",
+    "Are you legally authorized to work in the country you applied to?",
+    "Are you legally authorized to work in the country you are applying for?",
+    "Will you require sponsorship to work in this country?",
+    "Are you legally authorized to work in the country where this role is located?",
+    "Are you authorized to work in the country in which this position is based?"
+  ]) {
+    assert.equal(refersToJobCountry(question), true, question);
+  }
+  for (const question of [
+    "Are you legally authorized to work?",
+    "Are you legally authorized to work in the United States?",
+    "Which country are you located in?",
+    "Have you ever worked for us in another country?",
+    "What is your country of citizenship?"
+  ]) {
+    assert.equal(refersToJobCountry(question), false, question);
+  }
+});
+
+test("a job's location names its country only when it names exactly one", () => {
+  const cases: ReadonlyArray<readonly [string | null, string | null]> = [
+    ["United States", "US"],
+    ["San Francisco, CA, United States", "US"],
+    ["Remote - US", "US"],
+    ["Remote, USA", "US"],
+    ["London, UK", "GB"],
+    ["Toronto, Canada", "CA"],
+    ["San Francisco, CA", null],
+    ["Remote", null],
+    ["London, UK or New York, United States", null],
+    ["United States; Canada", null],
+    ["", null],
+    [null, null]
+  ];
+  for (const [location, expected] of cases) {
+    assert.equal(jobLocationCountry(location), expected, String(location));
+  }
+});
+
+test("the job's country picks only the saved answer for that exact country; otherwise the question stays manual", () => {
+  const us: Row = { id: "us", question: "Are you legally authorized to work in the United States?" };
+  const ca: Row = { id: "ca", question: "Are you legally authorized to work in Canada?" };
+  const generic: Row = { id: "generic", question: "Are you legally authorized to work?" };
+  const question = "Are you authorized to work in the country for which you applied?";
+
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [us, ca], { jobCountry: "US" })), ["us"]);
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [ca, us], { jobCountry: "CA" })), ["ca"]);
+  // Only that country's answer: never another country's, never one that names no country.
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [ca], { jobCountry: "US" })), []);
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [generic], { jobCountry: "US" })), []);
+  // A job whose country is unknown or ambiguous leaves the question manual, even with one saved answer.
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [us], { jobCountry: null })), []);
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [us], {})), []);
+  assert.deepEqual(ids(selectJurisdictionMatches(question, [us])), []);
+  // A question that names its country is unchanged by the job's.
+  assert.deepEqual(ids(selectJurisdictionMatches("Are you authorized to work in Canada?", [us, ca], { jobCountry: "US" })), ["ca"]);
+  // A question that names none and isn't about the job's country keeps QA-1's rule.
+  assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work?", [us], { jobCountry: "CA" })), ["us"]);
 });

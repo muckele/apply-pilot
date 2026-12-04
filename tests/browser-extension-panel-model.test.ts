@@ -6,7 +6,7 @@ import {
   AI_WRITTEN_LABEL,
   buildPanelModel,
   CHECK_FIELD_NOTE,
-  LOCATION_NOT_MATCHED_NOTE,
+  NO_MATCHING_CHOICE_NOTE,
   type ExtensionTabState
 } from "@/lib/browser-extension/panel-model";
 
@@ -189,15 +189,15 @@ test("wrong pages, failures, completion and no run at all", () => {
   assert.equal(none.rows.length, 0);
 });
 
-test("a location the form's suggestions didn't match is left for the user, with the plain reason", () => {
+test("a saved answer no choice on the form matched (a location typeahead or a react-select) is left for the user, with the plain reason", () => {
   const state = filled({ [key("a")]: "MANUAL", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED" });
   if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
   state.outcome = { ...state.outcome, fieldNotes: { [key("a")]: "NO_MATCHING_OPTION" } };
   const model = buildPanelModel(state);
   const name = model.leftForYou.find((entry) => entry.question === "Name");
   assert.ok(name);
-  assert.equal(name.note, LOCATION_NOT_MATCHED_NOTE);
-  assert.match(LOCATION_NOT_MATCHED_NOTE, /suggestions/);
+  assert.equal(name.note, NO_MATCHING_CHOICE_NOTE);
+  assert.match(NO_MATCHING_CHOICE_NOTE, /choices matched your saved answer/);
   // Every other row has no note.
   for (const entry of model.rows) if (entry !== name) assert.equal(entry.note, null);
   // Before a Fill there is no note.

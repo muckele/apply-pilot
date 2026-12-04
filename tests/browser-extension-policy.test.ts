@@ -144,7 +144,17 @@ test("one Fill per Apply press: the in-flight guard is taken before any await", 
 });
 
 test("the content script waits on a location typeahead exactly as long as the world allows", async () => {
-  const { PROTECTED_TYPEAHEAD_MAX_MS } = await import("@/lib/application-browser/protected-browser-world");
+  const {
+    PROTECTED_SELECT_CLOSE_WAIT_MS,
+    PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
+    PROTECTED_TYPEAHEAD_MAX_MS,
+    PROTECTED_TYPEAHEAD_OPTION_WAIT_MS
+  } = await import("@/lib/application-browser/protected-browser-world");
+  // A react-select dropdown waits for its list, then for its pick, then closes the list it opened:
+  // all of it inside the same limit.
+  assert.ok(
+    PROTECTED_TYPEAHEAD_OPTION_WAIT_MS + PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS + PROTECTED_SELECT_CLOSE_WAIT_MS < PROTECTED_TYPEAHEAD_MAX_MS
+  );
   const source = await readFile("browser-extension/src/form-filler.ts", "utf8");
   assert.match(source, new RegExp(`const TYPEAHEAD_MAX_MS = ${PROTECTED_TYPEAHEAD_MAX_MS.toLocaleString("en-US").replace(",", "_")};`));
   // A PENDING answer is asked again only after waiting on the page; past the limit it is a failure.

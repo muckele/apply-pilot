@@ -62,7 +62,10 @@ export type ApplicationAnswerDispositionReason =
 //    form on Greenhouse, with help "Please list city and state. (ie: San Francisco, CA)"),
 //    "Current location (City, State)" and format help with a short place example are the
 //    applicant's own location too. Relocation questions stay relocation.
-export const CLASSIFIER_VERSION = 6 as const;
+// 7: Greenhouse's react-select dropdowns: a "Country" picker under a plain "Phone" heading (its
+//    phone fieldset) is the applicant's saved Country. Older readings go stale and are read again,
+//    now with the react-select marker.
+export const CLASSIFIER_VERSION = 7 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -2246,9 +2249,19 @@ function isCompatibleContextObservation(
       base.semanticFieldKey !== null &&
       LOCATION_CONTACT_KEYS.has(base.semanticFieldKey) &&
       observation.result.classification === "CONTACT" &&
-      observation.result.semanticFieldKey === "contact.location")
+      observation.result.semanticFieldKey === "contact.location") ||
+    // Version 7: Greenhouse's phone is a fieldset whose legend is only "Phone", holding the
+    // Country picker and the number. That heading over "Country" groups the two.
+    (observation.source === "section" &&
+      base.classification === "CONTACT" &&
+      base.semanticFieldKey === "contact.address.country" &&
+      observation.result.classification === "CONTACT" &&
+      observation.result.semanticFieldKey === "contact.phone" &&
+      PLAIN_PHONE_HEADINGS.some((heading) => sameTokens(observation.tokens, heading)))
   );
 }
+
+const PLAIN_PHONE_HEADINGS: readonly Tokens[] = [["phone"], ["phone", "number"]];
 
 function containsApplicantOrientation(tokens: Tokens): boolean {
   return containsAnyToken(tokens, ["you", "your", "applicant", "candidate"]);

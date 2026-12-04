@@ -884,10 +884,10 @@ test("owner-safe choice projection preserves the pinned packet hash and exact re
     inspectionReport: choiceInspection
   }));
 
-  // Pinned for classifier v6 (work-from location). The v5 pin was bb44f93f…, the v4 pin ab1dc21d…,
-  // the v3 pin 949d8f7a…, the v2 pin 39c13d14… and the v1
+  // Pinned for classifier v7 (the phone's Country picker). The v6 pin was 8ab9ccab…, the v5 pin
+  // bb44f93f…, the v4 pin ab1dc21d…, the v3 pin 949d8f7a…, the v2 pin 39c13d14… and the v1
   // pin d8a1d062…; the radio field stays excluded, so the only input change is the version.
-  assert.equal(first.packetHash, "8ab9ccabdb27322492c4d9ae24400d2ac81dda032bbb03538f246ad18b5a5ae8");
+  assert.equal(first.packetHash, "260ed59a8cd12af241708699a868b6690841160894d0766b2e9e51b4341de5d8");
   assert.deepEqual(first.packet.answers[0].choices, [
     {
       key: "a9c9e34d4cb7ae5e7596dd4f6f096bd7f0ca2f8bec27df13977ef599a51badc7",
@@ -1914,6 +1914,161 @@ test("a saved work-authorization answer is used only for the same country", asyn
     inspectionReport: ask("Are you legally authorized to work?")
   }));
   assert.equal(answerFor(unnamed, "are you legally authorized to work?").dispositionReason, "AMBIGUOUS_SOURCE");
+});
+
+// Greenhouse's react-select dropdowns (the owner's Figma trial, 2026-12-03). The reader can't list
+// their options, so the proposal is the saved answer's text; the world picks the one option that
+// matches it, or leaves the field to the applicant.
+function reactSelect(question: string, mode: "SEARCHABLE" | "FIXED" = "SEARCHABLE", overrides: Record<string, unknown> = {}) {
+  return field({
+    question,
+    fieldType: "TEXT",
+    autocomplete: null,
+    constraints: { ...EMPTY_CONSTRAINTS, customSelect: mode },
+    ...overrides
+  });
+}
+
+const FOR_WHICH_YOU_APPLIED = "Are you authorized to work in the country for which you applied?*";
+
+test("a react-select Country, location and work authorization are proposed as the saved answer's text", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-country", "CONTACT", "Country", "United States"),
+      vaultRow("v-location", "CONTACT", "Location", "Fontana, California"),
+      vaultRow("v-auth-us", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes"),
+      vaultRow("v-auth-ca", "WORK_AUTHORIZATION", "Are you legally authorized to work in Canada?", "No"),
+      vaultRow("v-sponsor-us", "WORK_AUTHORIZATION", "Will you now or in the future require visa sponsorship to work in the United States?", "No")
+    ]
+  });
+  database.state.run.jobPosting = { ...database.state.run.jobPosting, location: "United States" } as never;
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: sectionedReport([
+      { heading: "Phone", fields: [reactSelect("Country*"), field({ question: "Phone*", fieldType: "TEL", autocomplete: null })] },
+      {
+        heading: "",
+        fields: [
+          reactSelect("Location (City)*"),
+          reactSelect(FOR_WHICH_YOU_APPLIED),
+          reactSelect("Will you now or in the future require sponsorship to work in this country?", "FIXED")
+        ]
+      }
+    ])
+  }));
+  assert.deepEqual(answerFor(database, "country*").proposal, { kind: "SCALAR", value: "United States" });
+  // The saved Location line itself: the world matches it against the form's own suggestions.
+  assert.deepEqual(answerFor(database, "location (city)*").proposal, { kind: "SCALAR", value: "Fontana, California" });
+  // "The country for which you applied" is the job's own country: the saved United States answer.
+  const authorized = answerFor(database, canonicalizeFormComparisonText(FOR_WHICH_YOU_APPLIED));
+  assert.deepEqual(authorized.proposal, { kind: "SCALAR", value: "Yes" });
+  assert.deepEqual(authorized.sourceIds, ["v-auth-us"]);
+  assert.deepEqual(
+    answerFor(database, "will you now or in the future require sponsorship to work in this country?").proposal,
+    { kind: "SCALAR", value: "No" }
+  );
+});
+
+test("'the country for which you applied' stays manual unless the job's location names exactly one country", async () => {
+  for (const location of ["San Francisco, CA", "Remote", "London, UK or New York, United States", null]) {
+    const database = new FakeAnswerPacketDatabase({
+      vault: [vaultRow("v-auth-us", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes")]
+    });
+    database.state.run.jobPosting = { ...database.state.run.jobPosting, location } as never;
+    await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+      inspectionReport: report([reactSelect(FOR_WHICH_YOU_APPLIED)])
+    }));
+    const answer = answerFor(database, canonicalizeFormComparisonText(FOR_WHICH_YOU_APPLIED));
+    assert.equal(answer.proposal, null, String(location));
+    assert.equal(answer.disposition, "MANUAL_ONLY", String(location));
+    assert.equal(answer.dispositionReason, "NO_ELIGIBLE_SOURCE", String(location));
+  }
+  // Another country's saved answer is never used for the job's country.
+  const canadaOnly = new FakeAnswerPacketDatabase({
+    vault: [vaultRow("v-auth-ca", "WORK_AUTHORIZATION", "Are you legally authorized to work in Canada?", "Yes")]
+  });
+  canadaOnly.state.run.jobPosting = { ...canadaOnly.state.run.jobPosting, location: "United States" } as never;
+  await service(canadaOnly).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([reactSelect(FOR_WHICH_YOU_APPLIED)])
+  }));
+  assert.equal(answerFor(canadaOnly, canonicalizeFormComparisonText(FOR_WHICH_YOU_APPLIED)).proposal, null);
+});
+
+test("the job's country is part of the packet's input: a job moved to another country rebuilds it", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-auth-us", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes"),
+      vaultRow("v-auth-ca", "WORK_AUTHORIZATION", "Are you legally authorized to work in Canada?", "No")
+    ]
+  });
+  database.state.run.jobPosting = { ...database.state.run.jobPosting, location: "United States" } as never;
+  const first = await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([reactSelect(FOR_WHICH_YOU_APPLIED)])
+  }));
+  database.state.run.jobPosting = { ...database.state.run.jobPosting, location: "Toronto, Canada" } as never;
+  const second = await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([reactSelect(FOR_WHICH_YOU_APPLIED)]),
+    expectedStateVersion: first.stateVersion,
+    expectedFormInspectionVersion: first.inspectionVersion,
+    expectedAnswerPacketVersion: first.packetVersion
+  }));
+  assert.equal(second.replayed, false);
+  assert.equal(second.inspectionVersion, first.inspectionVersion);
+  assert.equal(second.packetVersion, first.packetVersion + 1);
+  const latest = database.state.packetAnswers.filter((row) =>
+    row.normalizedQuestion === canonicalizeFormComparisonText(FOR_WHICH_YOU_APPLIED)
+  ).at(-1);
+  assert.deepEqual(latest?.proposal, { kind: "SCALAR", value: "No" });
+});
+
+test("a react-select other than the location never takes a saved answer with more than one part", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-country", "CONTACT", "Country", "Korea, Republic of"),
+      vaultRow("v-auth-us", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes, with restrictions")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      reactSelect("Country*"),
+      reactSelect("Are you legally authorized to work in the United States?")
+    ])
+  }));
+  for (const question of ["country*", "are you legally authorized to work in the united states?"]) {
+    const answer = answerFor(database, question);
+    assert.equal(answer.proposal, null, question);
+    assert.equal(answer.dispositionReason, "INVALID_SOURCE_VALUE", question);
+  }
+});
+
+test("EEO and 'worked here before' react-selects are never proposed, with or without a saved answer", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-gender", "EEO", "Gender", "Female"),
+      vaultRow("v-veteran", "EEO", "Veteran status", "I am not a protected veteran")
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      reactSelect("Gender"),
+      reactSelect("Veteran Status"),
+      reactSelect("Are you Hispanic/Latino?"),
+      reactSelect("Have you ever worked for Synthetic Co before, as an employee or a contractor/consultant?*")
+    ])
+  }));
+  for (const question of [
+    "gender",
+    "veteran status",
+    "are you hispanic/latino?",
+    "have you ever worked for synthetic co before, as an employee or a contractor/consultant?*"
+  ]) {
+    const answer = answerFor(database, question);
+    assert.equal(answer.proposal, null, question);
+    assert.equal(answer.fieldType, "UNSUPPORTED", question);
+    assert.notEqual(answer.disposition, "PROPOSABLE", question);
+  }
+  for (const question of ["gender", "veteran status"]) {
+    assert.equal(answerFor(database, question).disposition, "EXCLUDED", question);
+  }
 });
 
 test("the Vault is read only for the saved-answer families the form needs", async () => {

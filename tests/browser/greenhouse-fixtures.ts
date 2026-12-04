@@ -38,9 +38,13 @@ export type GreenhouseFormOptions = Readonly<{
   // The phone fieldset also holds a field Fill may write ("Extension"), so it is not the phone's
   // own box.
   phoneGroupHoldsWritableField?: boolean;
-  // The Country combobox's placeholder text, which it names as its help until a country is set
-  // (the real page leaves it empty; "Select..." makes the change visible in the reading).
+  // The Country combobox's placeholder text, which it names with aria-describedby until a country
+  // is set (the real page leaves it empty). The reader never reads a react-select's own
+  // placeholder as help, so this alone no longer changes the reading.
   countryPlaceholder?: string;
+  // When the phone widget sets the Country, the page also shows an error note under the Country
+  // and names it as the Country's help: a change to the Country's own reading.
+  countryErrorOnChange?: boolean;
   coverLetter?: boolean;
   // How the résumé widget reacts when a file is set: keeps it (default), or empties the input
   // (as many upload widgets do after taking the file).
@@ -158,7 +162,7 @@ function phoneFieldset(options: GreenhouseFormOptions): string {
 
 // intl-tel-input's input handler, as the page runs it, plus the page's own countrychange handler
 // that sets the react-select Country value. All synchronous, inside Fill's input event.
-function phoneScript(reaction: PhoneReaction): string {
+function phoneScript(reaction: PhoneReaction, countryErrorOnChange: boolean): string {
   return `
   (() => {
     const reaction = ${JSON.stringify(reaction)};
@@ -174,6 +178,14 @@ function phoneScript(reaction: PhoneReaction): string {
         placeholder.replaceWith(chosen);
       }
       country.removeAttribute("aria-describedby");
+      if (${JSON.stringify(countryErrorOnChange)} && !document.getElementById("country-error")) {
+        const note = document.createElement("p");
+        note.id = "country-error";
+        note.className = "helper-text helper-text--error";
+        note.textContent = "Check the country for this number.";
+        country.closest(".select").append(note);
+        country.setAttribute("aria-describedby", "country-error");
+      }
       const required = document.querySelector(".phone-input .required-input");
       if (required) required.remove();
     });
@@ -280,6 +292,6 @@ export function greenhouseApplicationHtml(options: GreenhouseFormOptions = {}): 
         <div class="application--submit"><button type="submit" class="btn btn--pill" aria-disabled="false" data-submit>Submit application</button></div>
       </form>
     </div>
-    <script>${phoneScript(options.phoneReaction ?? "reformat")}${resumeScript(options.resumeWidget ?? "keeps")}${options.script ?? ""}</script>
+    <script>${phoneScript(options.phoneReaction ?? "reformat", options.countryErrorOnChange ?? false)}${resumeScript(options.resumeWidget ?? "keeps")}${options.script ?? ""}</script>
   </body></html>`;
 }

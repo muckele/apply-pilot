@@ -138,10 +138,27 @@ test("the phone, written answer and work-location questions are read with their 
   assert.equal(workFromNormalized.classification, "CONTACT");
   assert.equal(workFromNormalized.semanticFieldKey, "contact.location");
   assert.equal(workFromNormalized.permittedDisposition, "PROPOSABLE");
-  // The react-select dropdowns stay for the next PR: read, but not fillable.
-  for (const id of ["Country*", "Location (City)*"]) {
-    const field = raw.find((candidate) => candidate.question === id);
-    assert.ok(field, id);
-    assert.equal(field.fieldType, "UNSUPPORTED", id);
+  // The react-select dropdowns are read as react-selects. The Country, the location and the work
+  // authorization keep the marker; "worked here before" and the EEO question are the unsupported
+  // comboboxes they always were.
+  for (const [question, semanticFieldKey] of [
+    ["Country*", "contact.address.country"],
+    ["Location (City)*", "contact.location"],
+    ["Are you authorized to work in the country for which you applied? *", "eligibility.work_authorization"]
+  ] as const) {
+    const field = raw.find((candidate) => candidate.question === question);
+    assert.ok(field, question);
+    assert.equal(field.fieldType, "TEXT", question);
+    assert.equal(field.constraints.customSelect, "SEARCHABLE", question);
+    const kept = normalized.find((candidate) => candidate.question === question);
+    assert.ok(kept, question);
+    assert.equal(kept.semanticFieldKey, semanticFieldKey, question);
+    assert.equal(kept.constraints.customSelect, "SEARCHABLE", question);
+  }
+  for (const question of ["Have you ever worked for Acme Synthetic before? *", "Gender"]) {
+    const field = normalized.find((candidate) => candidate.question === question);
+    assert.ok(field, question);
+    assert.equal(field.fieldType, "UNSUPPORTED", question);
+    assert.equal(field.unsupportedReason, "CUSTOM_COMBOBOX", question);
   }
 });

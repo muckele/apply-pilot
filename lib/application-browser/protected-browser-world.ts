@@ -65,6 +65,12 @@ export const PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS = 2_000;
 // The longest a caller ever needs to keep asking: both waits, plus slack for its own polling.
 export const PROTECTED_TYPEAHEAD_MAX_MS =
   PROTECTED_TYPEAHEAD_OPTION_WAIT_MS + PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS + 1_000;
+// Greenhouse's react-select dropdowns (the owner's grant, "Yes, build all four", 2026-12-03) use
+// the same waits: up to PROTECTED_TYPEAHEAD_OPTION_WAIT_MS for the dropdown's own list and the
+// one matching option, then up to PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS for the dropdown to show the
+// pick. Leaving the field, Fill closes the list it opened and waits at most this long for it to
+// close. All three fit inside PROTECTED_TYPEAHEAD_MAX_MS.
+export const PROTECTED_SELECT_CLOSE_WAIT_MS = 500;
 // A suggestion list longer than this is never searched: no unique match is trusted in it.
 const PROTECTED_TYPEAHEAD_MAX_OPTIONS = 100;
 // Before typing, Fill records every element on the page (see typeaheadPageElements). A page with
@@ -110,6 +116,7 @@ const PROTECTED_WORLD_LIMITS = {
   attachmentFileNameMaxLength: PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH,
   typeaheadOptionWaitMs: PROTECTED_TYPEAHEAD_OPTION_WAIT_MS,
   typeaheadConfirmWaitMs: PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
+  selectCloseWaitMs: PROTECTED_SELECT_CLOSE_WAIT_MS,
   typeaheadMaxOptions: PROTECTED_TYPEAHEAD_MAX_OPTIONS,
   typeaheadMaxPageElements: PROTECTED_TYPEAHEAD_MAX_PAGE_ELEMENTS,
   placeAliases: PROTECTED_PLACE_ALIASES,
@@ -140,6 +147,9 @@ function installProtectedBrowserWorld(input: Readonly<{
     // one matching option. Nothing else is ever sent a pointer or mouse event.
     const NativeMouseEvent = MouseEvent;
     const NativePointerEvent = PointerEvent;
+    // A react-select dropdown's keys, on its own input only: ArrowDown (keydown, keyup) opens its
+    // list, Escape (keydown, keyup) closes the list Fill opened. Never Enter, never anywhere else.
+    const NativeKeyboardEvent = KeyboardEvent;
     const nativeNow = Date.now;
     const NativeFile = File;
     const NativeDataTransfer = DataTransfer;
@@ -219,6 +229,7 @@ function installProtectedBrowserWorld(input: Readonly<{
       typeof nativeMatches !== "function" ||
       typeof NativeMouseEvent !== "function" ||
       typeof NativePointerEvent !== "function" ||
+      typeof NativeKeyboardEvent !== "function" ||
       typeof nativeNow !== "function" ||
       typeof nativePreventDefault !== "function"
     ) throw new NativeError("required protected writer intrinsics are unavailable");
@@ -663,6 +674,221 @@ function installProtectedBrowserWorld(input: Readonly<{
       }
       return insideList && last === document.documentElement;
     }][0];
+    // Greenhouse's dropdowns are react-select (the owner's Figma trial, 2026-12-03). Closed, its
+    // input names no list at all; it names its list (aria-controls "<prefix>-listbox") only while
+    // open. So it is recognised by its input and react-select's own structure:
+    // - a text input with role="combobox", aria-autocomplete="list" and aria-haspopup="true", not
+    //   read-only. Its search input sits alone in a <div data-value> (SEARCHABLE). A dropdown that
+    //   can't be typed into has react-select's dummy input instead (aria-readonly="true",
+    //   inputmode="none"), straight in the value box (FIXED);
+    // - that box and one indicators box are the only children of the control <div>;
+    // - within three levels above the control, the select's own container, whose first children are
+    //   react-select's live region (id "react-select-…-live-region") and its log (role="log").
+    //   That id's "react-select-…" is the dropdown's prefix: its list is "<prefix>-listbox" and its
+    //   placeholder "<prefix>-placeholder".
+    // `inputType` is the caller's type read, so the writer can use its sealed native getter.
+    type ReactSelectParts = Readonly<{
+      mode: "SEARCHABLE" | "FIXED";
+      prefix: string;
+      valueContainer: HTMLDivElement;
+      control: HTMLDivElement;
+      container: Element;
+    }>;
+    const reactSelectParts = [(
+      context: OperationContext,
+      element: Element,
+      inputType: (input: HTMLInputElement) => string
+    ): ReactSelectParts | null => {
+      if (!(element instanceof NativeHTMLInputElement)) return null;
+      if (inputType(element).toLowerCase() !== "text") return null;
+      const roles = roleTokens(context, element);
+      if (roles.length !== 1 || roles[0] !== "combobox") return null;
+      if (ariaTokenFor(context, element, "aria-autocomplete") !== "list") return null;
+      if (ariaTokenFor(context, element, "aria-haspopup") !== "true") return null;
+      if (element.hasAttribute("readonly") || element.hasAttribute("list")) return null;
+      const ariaReadOnly = ariaTokenFor(context, element, "aria-readonly") === "true";
+      const fixed = ariaReadOnly && ariaTokenFor(context, element, "inputmode") === "none";
+      if (ariaReadOnly !== fixed) return null;
+      let valueContainer: Element | null = element.parentElement;
+      if (!fixed) {
+        const inputContainer = valueContainer;
+        if (
+          !(inputContainer instanceof HTMLDivElement) ||
+          !inputContainer.hasAttribute("data-value") ||
+          inputContainer.childElementCount !== 1
+        ) return null;
+        valueContainer = inputContainer.parentElement;
+      }
+      if (!(valueContainer instanceof HTMLDivElement)) return null;
+      const control = valueContainer.parentElement;
+      if (
+        !(control instanceof HTMLDivElement) ||
+        control.childElementCount !== 2 ||
+        control.firstElementChild !== valueContainer ||
+        !(control.lastElementChild instanceof HTMLDivElement)
+      ) return null;
+      let container: Element | null = control.parentElement;
+      for (let depth = 0; container !== null && depth < 3; depth += 1) {
+        charge(context);
+        const region = container.firstElementChild;
+        const log = region === null ? null : region.nextElementSibling;
+        const regionId = region instanceof HTMLSpanElement ? region.getAttribute("id") : null;
+        if (regionId !== null && regionId.length <= 256 && log instanceof HTMLSpanElement && hasRole(context, log, "log")) {
+          chargeString(context, regionId);
+          const prefix = /^(react-select-\S+)-live-region$/u.exec(regionId);
+          if (prefix !== null) {
+            return nativeFreeze({ mode: fixed ? "FIXED" : "SEARCHABLE", prefix: prefix[1], valueContainer, control, container });
+          }
+        }
+        container = container.parentElement;
+      }
+      return null;
+    }][0];
+    // Closed: react-select names no list until it opens.
+    const reactSelectClosed = [(context: OperationContext, input: HTMLInputElement): boolean =>
+      ariaTokenFor(context, input, "aria-expanded") === "false" &&
+      input.getAttribute("aria-controls") === null &&
+      input.getAttribute("aria-owns") === null][0];
+    // What the dropdown's value box shows besides its input: EMPTY (react-select's own placeholder,
+    // or nothing), one chosen value's text (VALUE), or anything else (OTHER: several values, or
+    // markup Fill can't read). Only the atomic writer asks, to keep a value already there and to
+    // confirm its own pick; the text is compared, never reported.
+    type ReactSelectShown = Readonly<{ kind: "EMPTY" } | { kind: "VALUE"; text: string } | { kind: "OTHER" }>;
+    const reactSelectShown = [(
+      context: OperationContext,
+      parts: ReactSelectParts,
+      input: HTMLInputElement
+    ): ReactSelectShown => {
+      const shown: Element[] = [];
+      for (const child of parts.valueContainer.children) {
+        charge(context);
+        if (child === input || child.contains(input)) continue;
+        shown.push(child);
+      }
+      if (shown.length === 0) return nativeFreeze({ kind: "EMPTY" });
+      if (shown.length !== 1) return nativeFreeze({ kind: "OTHER" });
+      if (shown[0].getAttribute("id") === `${parts.prefix}-placeholder`) return nativeFreeze({ kind: "EMPTY" });
+      const text = typeaheadOptionText(context, shown[0]);
+      return text === null || text.trim().length === 0
+        ? nativeFreeze({ kind: "OTHER" })
+        : nativeFreeze({ kind: "VALUE", text });
+    }][0];
+    // The dropdown's own open list: what its input names with aria-controls (react-select names it
+    // only while open), which must be react-select's "<prefix>-listbox": the only element with that
+    // id, named by no other element, with role listbox, never multi-select, never holding the
+    // input. Anything else is no list.
+    const reactSelectListbox = [(
+      context: OperationContext,
+      input: HTMLInputElement,
+      parts: ReactSelectParts
+    ): Element | null => {
+      if (input.getAttribute("aria-owns") !== null) return null;
+      const raw = input.getAttribute("aria-controls");
+      if (raw === null || raw.length > 512) return null;
+      chargeString(context, raw);
+      const id = raw.trim();
+      if (id !== `${parts.prefix}-listbox`) return null;
+      const escaped = CSS.escape(id);
+      const sameId = document.querySelectorAll(`[id="${escaped}"]`);
+      charge(context, sameId.length);
+      if (sameId.length !== 1) return null;
+      const naming = document.querySelectorAll(`[aria-controls~="${escaped}"], [aria-owns~="${escaped}"]`);
+      charge(context, naming.length);
+      if (naming.length !== 1 || naming[0] !== input) return null;
+      const listbox = sameId[0];
+      if (
+        !hasRole(context, listbox, "listbox") ||
+        ariaTokenFor(context, listbox, "aria-multiselectable") === "true" ||
+        listbox.contains(input)
+      ) return null;
+      return listbox;
+    }][0];
+    // The list's shown, enabled options, with their text as place parts; for an option that ends in
+    // a phone dialling code ("United States +1", a phone's Country picker), also the parts before it.
+    // A list longer than the limit is not searched at all.
+    type SelectOption = Readonly<{
+      option: Element;
+      parts: readonly string[];
+      nameParts: readonly string[];
+      dialCode: string | null;
+    }>;
+    const selectDisabledClass = /(?:^|__)option--is-disabled$/u;
+    const dialCodeSuffix = /^(.*\S)\s+(\+[0-9]{1,4})$/u;
+    const selectOptions = [(context: OperationContext, listbox: Element): SelectOption[] | null => {
+      if (!isRenderedElement(context, listbox)) return [];
+      const options: SelectOption[] = [];
+      const walker = document.createTreeWalker(listbox, NodeFilter.SHOW_ELEMENT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        if (!(node instanceof NativeElement) || !hasRole(context, node, "option")) continue;
+        if (ariaTokenFor(context, node, "aria-disabled") === "true" || !isRenderedElement(context, node)) continue;
+        const classes = node.getAttribute("class") ?? "";
+        if (classes.length > 4_096) continue;
+        chargeString(context, classes);
+        if (classes.split(/\s+/u).some((token) => selectDisabledClass.test(token))) continue;
+        if (options.length >= limits.typeaheadMaxOptions) return null;
+        const text = typeaheadOptionText(context, node);
+        const coded = text === null ? null : dialCodeSuffix.exec(text.trim());
+        options.push(nativeFreeze({
+          option: node,
+          parts: text === null ? [] : placeParts(context, text),
+          nameParts: coded === null ? [] : placeParts(context, coded[1]),
+          dialCode: coded === null ? null : coded[2]
+        }));
+      }
+      return options;
+    }][0];
+    // The one option to pick for a dropdown:
+    // - the only option whose text is the saved answer, as place parts (case, accents and
+    //   punctuation aside; "USA" is "United States");
+    // - or else, for a one-part answer, the only option that is the answer followed by a phone
+    //   dialling code ("United States +1" for a saved "United States": Greenhouse's phone Country);
+    // - or else, for the saved location ("City, Region": the only answer the server lets have more
+    //   than one part), the typeahead's own rule (matchTypeaheadOption).
+    // None, or more than one, means the applicant picks.
+    type SelectMatch = Readonly<{ option: Element; parts: readonly string[]; dialCode: string | null }>;
+    const matchSelectOption = [(
+      context: OperationContext,
+      options: readonly SelectOption[],
+      savedParts: readonly string[]
+    ): SelectMatch | null => {
+      if (savedParts.length === 0) return null;
+      const exact: SelectOption[] = [];
+      const coded: SelectOption[] = [];
+      for (const candidate of options) {
+        charge(context);
+        if (candidate.parts.length > 0 && samePlaceParts(candidate.parts, savedParts)) exact.push(candidate);
+        if (candidate.dialCode !== null && candidate.nameParts.length > 0 && samePlaceParts(candidate.nameParts, savedParts)) {
+          coded.push(candidate);
+        }
+      }
+      if (exact.length === 1) return nativeFreeze({ option: exact[0].option, parts: exact[0].parts, dialCode: null });
+      if (exact.length > 1) return null;
+      if (savedParts.length === 1) {
+        return coded.length === 1
+          ? nativeFreeze({ option: coded[0].option, parts: coded[0].parts, dialCode: coded[0].dialCode })
+          : null;
+      }
+      const place = matchTypeaheadOption(context, options, savedParts);
+      return place === null ? null : nativeFreeze({ option: place.option, parts: place.parts, dialCode: null });
+    }][0];
+    // Whether the dropdown shows Fill's pick: the chosen option's own text; its dialling code alone,
+    // for an option picked by it (Greenhouse shows a chosen phone Country as "+1"); or, for the saved
+    // location, a value that is the saved place by the typeahead's own rule.
+    const selectShowsChoice = [(
+      context: OperationContext,
+      shownText: string,
+      chosen: SelectMatch,
+      savedParts: readonly string[],
+      shownElement: Element
+    ): boolean => {
+      const shownParts = placeParts(context, shownText);
+      if (shownParts.length > 0 && samePlaceParts(shownParts, chosen.parts)) return true;
+      if (chosen.dialCode !== null && shownText.trim() === chosen.dialCode) return true;
+      return savedParts.length >= 2 &&
+        shownParts.length > 0 &&
+        matchTypeaheadOption(context, [nativeFreeze({ option: shownElement, parts: shownParts })], savedParts) !== null;
+    }][0];
     // Radio groups and checkboxes: the extracted control is the first member, and every
     // member is a plain native input of the same checkable type. `inputType` is the caller's
     // type read, so the writer can use its sealed native getter.
@@ -872,6 +1098,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         acceptedFileTypes: Array<"PDF" | "DOC" | "DOCX" | "RTF" | "TXT">;
         multiple: boolean;
         typeahead?: true;
+        customSelect?: "SEARCHABLE" | "FIXED";
       };
       type RawField = {
         question: string | null;
@@ -1299,11 +1526,66 @@ function installProtectedBrowserWorld(input: Readonly<{
         return ariaReferencedText(group, "aria-labelledby", limits.text.question) ??
           boundedAttribute(group, "aria-label", limits.text.question);
       }][0];
+      // A react-select with no label of its own (no for=, no wrapping label, no aria-labelledby
+      // that resolves, no aria-label) is named by its nearest fieldset or role=group inside its
+      // form, as Fix 2 names a file input, when that group holds no other field, shown or hidden,
+      // outside the dropdown's own container.
+      const selectGroupQuestion = [(
+        control: HTMLInputElement,
+        form: HTMLFormElement | HTMLDivElement,
+        container: Element
+      ): string | null => {
+        let group: Element | null = null;
+        for (let current = control.parentElement; current && current !== form; current = current.parentElement) {
+          charge(context);
+          if (current instanceof HTMLFieldSetElement || hasRole(context, current, "group")) {
+            group = current;
+            break;
+          }
+        }
+        if (group === null) return null;
+        let otherField = false;
+        visitElements(group, false, (element) => {
+          if (otherField || container.contains(element)) return;
+          if (
+            isQuestionLikeNative(element) ||
+            (element instanceof HTMLElement && meteredContentEditable(context, element)) ||
+            roleTokens(context, element).some((role) => typeaheadNeighbourQuestionRoles.has(role))
+          ) otherField = true;
+        });
+        if (otherField) return null;
+        if (group instanceof HTMLFieldSetElement) {
+          const legend = directLegend(group);
+          return legend ? boundedElementText(legend, limits.text.question) : null;
+        }
+        return ariaReferencedText(group, "aria-labelledby", limits.text.question) ??
+          boundedAttribute(group, "aria-label", limits.text.question);
+      }][0];
       const questionForCustom = [(control: Element): string | null =>
         ariaReferencedText(control, "aria-labelledby", limits.text.question) ??
         boundedAttribute(control, "aria-label", limits.text.question)][0];
       const helpFor = [(control: Element): string | null =>
         ariaReferencedText(control, "aria-describedby", limits.text.helpText)][0];
+      // A react-select names its own placeholder ("Select...") with aria-describedby while it is
+      // empty, and its live region once a value is chosen. Neither is the question's help, so
+      // neither is read: the reading stays the same whether the dropdown is empty, being typed
+      // into or chosen. Everything else it names (the field's error) is its help.
+      const selectHelpFor = [(control: Element, prefix: string): string | null => {
+        const raw = control.getAttribute("aria-describedby");
+        if (!raw) return null;
+        const ids = assertBounded(raw, limits.text.helpText).trim().split(/\s+/u);
+        let joined: string | null = null;
+        for (const id of ids) {
+          if (!id || id === `${prefix}-placeholder` || id === `${prefix}-live-region`) continue;
+          charge(context);
+          chargeString(context, id);
+          semanticReferenceIds.add(id);
+          chargeString(context, id);
+          const target = document.getElementById(id);
+          joined = appendJoinedText(joined, target ? boundedElementText(target, limits.text.helpText) : null, limits.text.helpText);
+        }
+        return joined;
+      }][0];
       const formTitle = [(form: HTMLFormElement | HTMLDivElement): string | null =>
         ariaReferencedText(form, "aria-labelledby", limits.text.formOrSection) ??
         boundedAttribute(form, "aria-label", limits.text.formOrSection)][0];
@@ -1518,10 +1800,18 @@ function installProtectedBrowserWorld(input: Readonly<{
         controls.push(element);
       }][0];
       const formlessAllowed = ashbyPanelPossible();
+      // react-select hides its own input (opacity 0) while it shows a chosen value, and a dropdown
+      // that can't be typed into always has a hidden dummy input. Such a dropdown is shown when its
+      // control is.
+      const isShownControl = [(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
+        if (isVisible(element)) return true;
+        const parts = element instanceof HTMLInputElement ? reactSelectParts(context, element, inputKind) : null;
+        return parts !== null && isVisible(parts.control);
+      }][0];
       visitElements(document, false, (element) => {
         documentElements.push(element);
         if (element instanceof HTMLLabelElement) documentLabels.push(element);
-        if (!isQuestionLikeNative(element) || !isVisible(element)) return;
+        if (!isQuestionLikeNative(element) || !isShownControl(element)) return;
         if (element instanceof HTMLInputElement && inputKind(element) === "password") {
           fail("EMPLOYER_AUTH_REQUIRED_UNSUPPORTED");
         }
@@ -1701,6 +1991,44 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
 
           if (source instanceof NativeHTMLInputElement && isNativeCustomCombobox(context, source)) {
+            // A react-select dropdown: a text field marked as one, while closed (or while Fill
+            // itself has it open). Open by anyone else, it is the unsupported combobox it always
+            // was. It is never a typeahead.
+            const selectParts = reactSelectParts(context, source, inputKind);
+            if (selectParts !== null) {
+              const fillHasItOpen = pendingSelect !== null && pendingSelect.input === source;
+              if (fillHasItOpen || reactSelectClosed(context, source)) {
+                // The list Fill opened is excused from the completeness check below while Fill waits
+                // on it, if the page made it after Fill began.
+                const openList = fillHasItOpen ? reactSelectListbox(context, source, selectParts) : null;
+                if (openList !== null && pendingSelect !== null && !pendingSelect.existingElements.has(openList)) {
+                  typeaheadListboxes.add(openList);
+                }
+                addField({
+                  field: {
+                    question: questionFor(source) ?? selectGroupQuestion(source, form, selectParts.container),
+                    helpText: selectHelpFor(source, selectParts.prefix),
+                    fieldType: "TEXT",
+                    unsupportedReason: null,
+                    required: reportedRequired(context, source),
+                    autocomplete: autocompleteFor(source),
+                    constraints: { ...emptyConstraints(), customSelect: selectParts.mode },
+                    choices: []
+                  },
+                  control: source,
+                  choices: [],
+                  section: nearestSection(source, form)
+                });
+                continue;
+              }
+              addField({
+                field: unsupportedField(questionFor(source), helpFor(source), "CUSTOM_COMBOBOX", reportedRequired(context, source)),
+                control: source,
+                choices: [],
+                section: nearestSection(source, form)
+              });
+              continue;
+            }
             const typeaheadLengths = isTypeaheadInput(context, source, inputKind) ? lengthConstraints(source) : null;
             if (typeaheadLengths) {
               // Its list is excused from the completeness check only while closed (it holds no
@@ -2225,6 +2553,38 @@ function installProtectedBrowserWorld(input: Readonly<{
       chosenParts: readonly string[] | null;
     };
     let pendingTypeahead: PendingTypeahead | null = null;
+    // A react-select dropdown between writer calls, as the typeahead's: Fill typed its search (or,
+    // for a dropdown that can't be typed into, typed nothing) and opened its list (OPENING), clicked
+    // the one matching option and waits for the dropdown to show it (CHOSEN), or is closing the
+    // list it opened before leaving the field to the applicant (CLOSING, then `leaving`). One at a
+    // time, only for the field and candidate that started it, and never at once with a typeahead.
+    type PendingSelect = {
+      readonly candidateId: number;
+      readonly normalizedFieldKey: string;
+      readonly fieldFingerprint: string;
+      readonly input: HTMLInputElement;
+      readonly mode: "SEARCHABLE" | "FIXED";
+      readonly saved: string;
+      readonly savedParts: readonly string[];
+      // What Fill typed ("" when it typed nothing).
+      readonly typed: string;
+      readonly trustedEpoch: number;
+      // When Fill began: every wait, closing included, ends within PROTECTED_TYPEAHEAD_MAX_MS of it.
+      readonly startedAt: number;
+      // Every element on the page before Fill began: never a list picked from, never an option
+      // picked (see typeaheadPageElements).
+      readonly existingElements: ReadonlySet<Element>;
+      phase: "OPENING" | "CHOSEN" | "CLOSING";
+      deadline: number;
+      chosen: SelectMatch | null;
+      closeKeysSent: boolean;
+      leaving: "NO_MATCHING_OPTION" | "UNWRITABLE" | "FIELD_UNVERIFIED" | null;
+    };
+    let pendingSelect: PendingSelect | null = null;
+    // Fields (by normalized key) whose option Fill already clicked and never saw confirmed: a later
+    // Fill on this page never picks there again (a second pick could undo the first). It lasts as
+    // long as this protected world.
+    const activatedSelectFields = new Set<string>();
     // The list Fill may pick from while it waits: one the input named before Fill typed, or one the
     // page made after it. Never an element that was already on the page under another name.
     const isTypeaheadListTrusted = [(pending: PendingTypeahead, listbox: Element): boolean =>
@@ -3274,7 +3634,15 @@ function installProtectedBrowserWorld(input: Readonly<{
               ?.sections[field.sourceOrdinal.section]
               ?.fields[field.sourceOrdinal.field];
             if (!sealedReportField) return reject();
-            const liveFieldType = sealedReportField.constraints.typeahead === true
+            const sealedSelectMode = sealedReportField.constraints.customSelect;
+            const liveFieldType = sealedSelectMode !== undefined
+              ? rawBinding.fieldType === "TEXT" &&
+                field.control instanceof NativeHTMLInputElement &&
+                reactSelectParts(context, field.control, (input) => input.type)?.mode === sealedSelectMode &&
+                reactSelectClosed(context, field.control)
+                ? "TEXT"
+                : null
+              : sealedReportField.constraints.typeahead === true
               ? isTypeaheadInput(context, field.control, (input) => input.type) && rawBinding.fieldType === "TEXT"
                 ? "TEXT"
                 : null
@@ -3461,6 +3829,8 @@ function installProtectedBrowserWorld(input: Readonly<{
         const failed = [(reason: "CANDIDATE_INVALID" | "TARGET_INVALID" | "UNEXPECTED_ACTIVITY" | "WRITE_FAILED") => {
           ownedWriterEventWindow = null;
           abandonTypeahead();
+          // A react-select in progress is dropped as it is: after a failure Fill sends nothing more.
+          pendingSelect = null;
           if (candidate) candidates.delete(candidate.id);
           refreshAfterCandidateRemoval(context);
           return plain([["status", "FAILED"], ["reason", reason]]);
@@ -3483,11 +3853,20 @@ function installProtectedBrowserWorld(input: Readonly<{
             pendingAtStart.candidateId === candidate.id &&
             value.request.normalizedFieldKey === pendingAtStart.normalizedFieldKey;
           if (pendingAtStart !== null && !typeaheadContinues) return failed("UNEXPECTED_ACTIVITY");
-          // Between a typeahead's calls the page runs, and its own untrusted events are expected;
-          // only the applicant's own (trusted) input stops it.
+          // The same for a react-select dropdown in progress.
+          const pendingSelectAtStart = pendingSelect;
+          const selectContinues = pendingSelectAtStart !== null &&
+            candidate !== undefined &&
+            pendingSelectAtStart.candidateId === candidate.id &&
+            value.request.normalizedFieldKey === pendingSelectAtStart.normalizedFieldKey;
+          if (pendingSelectAtStart !== null && !selectContinues) return failed("UNEXPECTED_ACTIVITY");
+          // Between a typeahead's (or a dropdown's) calls the page runs, and its own untrusted events
+          // are expected; only the applicant's own (trusted) input stops it.
           const writerEpochCurrent = [(): boolean =>
             typeaheadContinues
               ? pendingAtStart !== null && pendingAtStart.trustedEpoch === trustedApplicantEpoch
+              : selectContinues
+              ? pendingSelectAtStart !== null && pendingSelectAtStart.trustedEpoch === trustedApplicantEpoch
               : candidate !== undefined && candidate.writerEpoch === applicantStateEpoch][0];
           if (
             !candidate ||
@@ -3588,7 +3967,23 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (!sealedTargetField) return failed("TARGET_INVALID");
           const isTypeaheadTarget = sealedTargetField.constraints.typeahead === true;
           if (typeaheadContinues && !isTypeaheadTarget) return failed("TARGET_INVALID");
-          const liveFieldType = isTypeaheadTarget
+          // The sealed reading says whether the field is a react-select dropdown, and which kind; the
+          // live control must still be one of that kind, closed unless Fill itself has it open.
+          const sealedSelectMode = sealedTargetField.constraints.customSelect;
+          const isSelectTarget = sealedSelectMode !== undefined;
+          if (selectContinues && !isSelectTarget) return failed("TARGET_INVALID");
+          const liveSelect = isSelectTarget && target.control instanceof NativeHTMLInputElement
+            ? reactSelectParts(context, target.control, (input) => nativeApply(nativeInputTypeGet, input, []) as string)
+            : null;
+          const liveFieldType = isSelectTarget
+            ? target.fieldType === "TEXT" &&
+              liveSelect !== null &&
+              liveSelect.mode === sealedSelectMode &&
+              target.control instanceof NativeHTMLInputElement &&
+              (selectContinues || reactSelectClosed(context, target.control))
+              ? "TEXT"
+              : null
+            : isTypeaheadTarget
             ? target.fieldType === "TEXT" &&
               isTypeaheadInput(context, target.control, (input) => nativeApply(nativeInputTypeGet, input, []) as string)
               ? "TEXT"
@@ -3832,6 +4227,242 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
             if (nativeNow() < pending.deadline) return stillPending();
             return settleTypeahead(failed("WRITE_FAILED"));
+          }
+
+          // Greenhouse's react-select dropdowns (the owner's grant, "Yes, build all four",
+          // 2026-12-03). The page actions, all on this one dropdown and all untrusted:
+          // - typing the saved answer's first part into its search input (one native value set and
+          //   one input event, exactly as the typeahead types); nothing for a dropdown that can't be
+          //   typed into;
+          // - keydown and keyup ArrowDown on its input, only if its list is still closed: react-select
+          //   opens it (Greenhouse opens it on the keyup);
+          // - one click on the one option of the list it opened that is the saved answer, cancelled
+          //   before it is sent: react-select picks that option. No pointerdown, mousedown or mouseup
+          //   (react-select would move the focus on them), and never Enter (a page listener could
+          //   submit the form on it);
+          // - leaving the field to the applicant, keydown and keyup Escape on its input, only while
+          //   its list is open: react-select closes the list and clears the search Fill typed.
+          if (isSelectTarget) {
+            if (
+              !(target.control instanceof NativeHTMLInputElement) ||
+              target.choices.length !== 0 ||
+              liveSelect === null ||
+              sealedSelectMode === undefined
+            ) return failed("TARGET_INVALID");
+            const selectInput = target.control;
+            const selectParts = liveSelect;
+            const savedAnswer = (request.proposal as Readonly<{ value: string }>).value;
+            const selectOpenKeys = [["keydown", "ArrowDown"], ["keyup", "ArrowDown"]] as const;
+            const selectCloseKeys = [["keydown", "Escape"], ["keyup", "Escape"]] as const;
+            const sendSelectKeys = [(closing: boolean): void => {
+              const selectKeys = closing ? selectCloseKeys : selectOpenKeys;
+              for (const [keyType, keyName] of selectKeys) {
+                charge(context);
+                const keyEvent = new NativeKeyboardEvent(keyType, {
+                  key: keyName,
+                  code: keyName,
+                  bubbles: true,
+                  cancelable: true,
+                  composed: false,
+                  view: protectedWindow
+                });
+                nativeApply(nativeDispatchEvent, selectInput, [keyEvent]);
+              }
+            }][0];
+            const selectValue = [(): string => nativeApply(nativeInputValueGet, selectInput, []) as string][0];
+            const selectOpen = [(): boolean => ariaTokenFor(context, selectInput, "aria-expanded") === "true"][0];
+            const settleSelect = [(result: Record<string, unknown>): Record<string, unknown> => {
+              pendingSelect = null;
+              if (candidate) candidate.writerEpoch = applicantStateEpoch;
+              return result;
+            }][0];
+            const selectPending = [(): Record<string, unknown> => {
+              if (candidate) candidate.writerEpoch = applicantStateEpoch;
+              return plain([["status", "PENDING"]]);
+            }][0];
+
+            let pending = selectContinues ? pendingSelectAtStart : null;
+            if (
+              pending !== null &&
+              (
+                pending.input !== selectInput ||
+                pending.saved !== savedAnswer ||
+                pending.fieldFingerprint !== request.fieldFingerprint ||
+                pending.mode !== selectParts.mode
+              )
+            ) return failed("UNEXPECTED_ACTIVITY");
+
+            // Fill leaves the field to the applicant: it closes the list it opened and undoes only
+            // its own typing (a search still exactly as Fill typed it), then answers with `leaving`
+            // once the list is closed, or after PROTECTED_SELECT_CLOSE_WAIT_MS.
+            const leaveSelect = [(
+              leaving: "NO_MATCHING_OPTION" | "UNWRITABLE" | "FIELD_UNVERIFIED"
+            ): Record<string, unknown> => {
+              if (pending === null) return settleSelect(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              pending.phase = "CLOSING";
+              pending.leaving = leaving;
+              // Never past the longest a caller keeps asking (both waits and this one).
+              pending.deadline = Math.min(
+                nativeNow() + limits.selectCloseWaitMs,
+                pending.startedAt + limits.typeaheadOptionWaitMs + limits.typeaheadConfirmWaitMs + limits.selectCloseWaitMs
+              );
+              if (pending.typed.length > 0 && !selectOpen() && selectValue() === pending.typed) {
+                if (!typeaheadSetValue(selectInput, "")) return failed("UNEXPECTED_ACTIVITY");
+              }
+              if (selectOpen()) {
+                pending.closeKeysSent = true;
+                sendSelectKeys(true);
+              }
+              return selectPending();
+            }][0];
+
+            if (pending === null) {
+              if (
+                nativeApply(nativeInputReadOnlyGet, selectInput, []) ||
+                nativeApply(nativeInputDisabledGet, selectInput, []) ||
+                nativeApply(nativeMatches, selectInput, [":disabled"])
+              ) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              // One try per field: a pick Fill sent before was never confirmed.
+              if (activatedSelectFields.has(target.normalizedFieldKey)) {
+                return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              }
+              // A value already chosen (by the applicant, or by the page: the phone widget sets the
+              // phone's Country) is kept. Anything else shown is the applicant's too.
+              if (reactSelectShown(context, selectParts, selectInput).kind !== "EMPTY") {
+                return plain([["status", "PRESERVED_EXISTING"]]);
+              }
+              // A search being typed, or a list already open: the applicant is using it.
+              if (selectValue().length > 0 || !reactSelectClosed(context, selectInput)) {
+                return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              }
+              const savedParts = placeParts(context, savedAnswer);
+              const typed = selectParts.mode === "SEARCHABLE" ? savedAnswer.split(",")[0].trim() : "";
+              if (savedParts.length === 0 || (selectParts.mode === "SEARCHABLE" && typed.length === 0)) {
+                return plain([["status", "MANUAL"], ["reason", "NO_MATCHING_OPTION"]]);
+              }
+              // Every element already on the page, recorded before anything is sent.
+              const existingElements = typeaheadPageElements(context);
+              if (existingElements === null) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
+              pending = {
+                candidateId: candidate.id,
+                normalizedFieldKey: target.normalizedFieldKey,
+                fieldFingerprint: target.fieldFingerprint,
+                input: selectInput,
+                mode: selectParts.mode,
+                saved: savedAnswer,
+                savedParts,
+                typed,
+                trustedEpoch: trustedApplicantEpoch,
+                startedAt: nativeNow(),
+                existingElements,
+                phase: "OPENING",
+                deadline: nativeNow() + limits.typeaheadOptionWaitMs,
+                chosen: null,
+                closeKeysSent: false,
+                leaving: null
+              };
+              pendingSelect = pending;
+              mutationStarted = true;
+              if (typed.length > 0) {
+                if (!typeaheadSetValue(selectInput, typed)) return failed("UNEXPECTED_ACTIVITY");
+                drainRecords(context);
+                const typedGraph = extractGraph(context);
+                const typedFields = flattened(context, typedGraph);
+                if (
+                  !typedFields ||
+                  !sameGraph(context, candidate, typedGraph, typedFields) ||
+                  typedFields[target.fieldIndex]?.control !== selectInput ||
+                  selectValue() !== typed
+                ) return failed("UNEXPECTED_ACTIVITY");
+                candidate.semanticReferenceIds = typedGraph.references.semanticReferenceIds;
+                candidate.nativeLabelControls = typedGraph.references.nativeLabelControls;
+                candidate.nativeLabels = typedGraph.references.nativeLabels;
+                refreshObservation(context);
+              }
+              if (!selectOpen()) sendSelectKeys(false);
+              return selectPending();
+            }
+
+            if (pending.phase === "CLOSING") {
+              if (selectOpen()) {
+                if (!pending.closeKeysSent) {
+                  pending.closeKeysSent = true;
+                  sendSelectKeys(true);
+                  return selectPending();
+                }
+                if (nativeNow() < pending.deadline) return selectPending();
+              }
+              return settleSelect(
+                pending.leaving === "FIELD_UNVERIFIED"
+                  ? plain([["status", "FAILED"], ["reason", "FIELD_UNVERIFIED"]])
+                  : plain([["status", "MANUAL"], ["reason", pending.leaving ?? "UNWRITABLE"]])
+              );
+            }
+
+            if (pending.phase === "OPENING") {
+              // Someone else changed the search Fill typed: it is theirs now, untouched.
+              if (pending.typed.length > 0 && selectValue() !== pending.typed) {
+                return settleSelect(plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]));
+              }
+              // The wait for the list ends at its deadline: nothing is picked after it.
+              if (nativeNow() >= pending.deadline) return leaveSelect("NO_MATCHING_OPTION");
+              const openList = reactSelectListbox(context, selectInput, selectParts);
+              // Fill picks only from a list the page made after Fill began, holding nothing that was
+              // on the page before.
+              if (openList === null || pending.existingElements.has(openList)) return selectPending();
+              if (typeaheadListHoldsExisting(context, openList, pending.existingElements)) return leaveSelect("UNWRITABLE");
+              const listed = selectOptions(context, openList);
+              const selectMatch = listed === null ? null : matchSelectOption(context, listed, pending.savedParts);
+              if (selectMatch === null) return selectPending();
+              if (!isSafeTypeaheadActivation(context, selectMatch.option, openList)) return leaveSelect("UNWRITABLE");
+              // From here on a later Fill never picks in this field again (see activatedSelectFields).
+              pending.phase = "CHOSEN";
+              pending.chosen = selectMatch;
+              pending.deadline = nativeNow() + limits.typeaheadConfirmWaitMs;
+              activatedSelectFields.add(pending.normalizedFieldKey);
+              const selectOption = selectMatch.option;
+              if (
+                selectInput.isConnected &&
+                reactSelectListbox(context, selectInput, selectParts) === openList &&
+                openList.contains(selectOption) &&
+                isSafeTypeaheadActivation(context, selectOption, openList)
+              ) {
+                const optionBox = selectOption.getBoundingClientRect();
+                const selectClick = new NativeMouseEvent("click", {
+                  bubbles: true,
+                  cancelable: true,
+                  composed: false,
+                  view: protectedWindow,
+                  detail: 1,
+                  button: 0,
+                  buttons: 0,
+                  clientX: optionBox.left + optionBox.width / 2,
+                  clientY: optionBox.top + optionBox.height / 2
+                });
+                // Cancelled before it is sent: no activation behaviour runs anywhere on its way. The
+                // dropdown's own listener still sees the click.
+                nativeApply(nativePreventDefault, selectClick, []);
+                nativeApply(nativeDispatchEvent, selectOption, [selectClick]);
+              }
+              return selectPending();
+            }
+
+            // CHOSEN: the dropdown must show Fill's pick, its list closed and its search cleared.
+            const shownNow = reactSelectShown(context, selectParts, selectInput);
+            if (
+              pending.chosen !== null &&
+              shownNow.kind === "VALUE" &&
+              !selectOpen() &&
+              selectValue().length === 0 &&
+              selectShowsChoice(context, shownNow.text, pending.chosen, pending.savedParts, selectParts.valueContainer)
+            ) {
+              activatedSelectFields.delete(pending.normalizedFieldKey);
+              return settleSelect(plain([["status", "FILLED"]]));
+            }
+            if (nativeNow() < pending.deadline) return selectPending();
+            // The pick can't be confirmed: only this field failed. Fill closes the list if it is
+            // still open, and the candidate stays live for the rest.
+            return leaveSelect("FIELD_UNVERIFIED");
           }
 
           // Fix 1: the written field's own box, taken before the write. A reaction that stays in
@@ -4308,6 +4939,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         if (!candidates.delete(value.candidateId as number)) return "MISSING";
         if (pendingTypeahead !== null && pendingTypeahead.candidateId === value.candidateId) pendingTypeahead = null;
+        if (pendingSelect !== null && pendingSelect.candidateId === value.candidateId) pendingSelect = null;
         refreshAfterCandidateRemoval(context);
         return "DISPOSED";
       },
@@ -4361,6 +4993,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         disposed = true;
         candidates.clear();
         pendingTypeahead = null;
+        pendingSelect = null;
         for (const observer of rootObservers.values()) {
           nativeApply(nativeDisconnect, observer, []);
         }

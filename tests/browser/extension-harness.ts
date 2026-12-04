@@ -397,12 +397,17 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
       const offered = packet.answers
         .filter((answer) => answer.proposal !== null)
         .filter((answer) => answer.proposal?.kind !== "DOCUMENT_REFERENCE" || input.attachDocuments === true);
+      // As fill-attempt.ts: the react-select dropdowns, then the location typeahead, go last.
       const ordered = projectVerifiedFillCandidates(offered.map((answer) => ({
         normalizedFieldKey: answer.normalizedFieldKey,
         fieldFingerprint: "0".repeat(64),
         fieldType: answer.fieldType,
         proposal: answer.proposal as never
-      })));
+      })), (candidate) => {
+        const constraints = fields.find((field) => field.normalizedFieldKey === candidate.normalizedFieldKey)?.constraints;
+        if (constraints?.customSelect !== undefined) return "CUSTOM_SELECT";
+        return constraints?.typeahead === true ? "TYPEAHEAD" : null;
+      });
       const eligibleFields = ordered
         .map((candidate) => offered.find((answer) => answer.normalizedFieldKey === candidate.normalizedFieldKey)!)
         .map((answer) => {

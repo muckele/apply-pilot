@@ -1232,3 +1232,145 @@ test("the typeahead marker is only ever true, only on a text input, and survives
   moved.forms[0].sections[0].fields[1 - locationIndex].constraints.typeahead = true;
   assert.throws(() => parseNormalizedApplicationFormSnapshot(moved));
 });
+
+// Greenhouse's react-select dropdowns (the owner's Figma trial, 2026-12-03): the reader marks a
+// react-select combobox (`constraints.customSelect`: SEARCHABLE when it can be typed into, FIXED
+// when it can only be opened). Only the applicant's saved Country, location, work authorization
+// and sponsorship may keep it. Every other react-select (EEO, "worked here before", anything
+// unknown) is normalized exactly as before: an unsupported custom combobox, so nothing proposes
+// for it and no answer is ever written for it.
+test("a react-select keeps its marker only for Country, location, work authorization and sponsorship", () => {
+  const kept = [
+    ["Country*", "contact.address.country"],
+    ["Location (City)*", "contact.location"],
+    ["Are you authorized to work in the country for which you applied?*", "eligibility.work_authorization"],
+    ["Will you now or in the future require sponsorship to work in the United States?", "eligibility.sponsorship"]
+  ] as const;
+  for (const [question, semanticFieldKey] of kept) {
+    for (const mode of ["SEARCHABLE", "FIXED"] as const) {
+      const built = build(report([
+        field({ question, fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: mode } })
+      ])).snapshot.forms[0].sections[0].fields[0];
+      assert.equal(built.fieldType, "TEXT", question);
+      assert.equal(built.semanticFieldKey, semanticFieldKey, question);
+      assert.equal(built.permittedDisposition, "PROPOSABLE", question);
+      assert.equal(built.constraints.customSelect, mode, question);
+    }
+  }
+
+  for (const question of [
+    "Gender",
+    "Veteran Status",
+    "Disability Status",
+    "Are you Hispanic/Latino?",
+    "Race/Ethnicity",
+    "Have you ever worked for Acme Synthetic before, as an employee or a contractor/consultant?",
+    "How did you hear about us?",
+    "Email",
+    "LinkedIn Profile",
+    null
+  ]) {
+    const other = build(report([
+      field({ question, fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } })
+    ])).snapshot.forms[0].sections[0].fields[0];
+    assert.equal(other.fieldType, "UNSUPPORTED", String(question));
+    assert.equal(other.unsupportedReason, "CUSTOM_COMBOBOX", String(question));
+    assert.notEqual(other.permittedDisposition, "PROPOSABLE", String(question));
+    assert.deepEqual(other.constraints, { ...EMPTY_CONSTRAINTS }, String(question));
+  }
+  // EEO stays excluded by policy (the classifier's own reason), as it was before.
+  for (const question of ["Gender", "Veteran Status", "Disability Status"]) {
+    const eeo = build(report([
+      field({ question, fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } })
+    ])).snapshot.forms[0].sections[0].fields[0];
+    assert.equal(eeo.permittedDisposition, "EXCLUDED", question);
+    assert.equal(eeo.dispositionReason, "POLICY_EXCLUDED", question);
+  }
+});
+
+// The owner's Figma form asks the location twice: "Location (City)" from a react-select and "From
+// where do you intend to work?" as text. They are two fields, not one ambiguous question.
+test("a react-select is its own field beside a text field with the same meaning", () => {
+  const built = build(report([
+    field({ question: "Location (City)*", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } }),
+    field({
+      question: "From where do you intend to work?*",
+      helpText: "Please list city and state. (ie: San Francisco, CA)",
+      fieldType: "TEXT",
+      autocomplete: null
+    })
+  ]));
+  const fields = built.snapshot.forms[0].sections[0].fields;
+  assert.equal(built.ambiguousQuestionCount, 0);
+  assert.equal(fields.length, 2);
+  assert.ok(fields.every((candidate) => candidate.semanticFieldKey === "contact.location"));
+  assert.notEqual(fields[0].normalizedFieldKey, fields[1].normalizedFieldKey);
+  assert.deepEqual(parseNormalizedApplicationFormSnapshot(structuredClone(built.snapshot)), built.snapshot);
+  // Two react-selects with the same meaning are still ambiguous: neither is a unique field.
+  const twice = build(report([
+    field({ question: "Country", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } }),
+    field({ question: "Country of residence", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } })
+  ]));
+  assert.equal(twice.uniqueFieldCount, 0);
+  assert.equal(twice.ambiguousQuestionCount, 2);
+});
+
+test("the react-select marker is only SEARCHABLE or FIXED, only on a text input, and survives verification", () => {
+  for (const customSelect of [true, "", "searchable", "OPEN"]) {
+    assert.equal(
+      applicationFormInspectionReportSchema.safeParse(report([field({ question: "Country", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect } })])).success,
+      false,
+      JSON.stringify(customSelect)
+    );
+  }
+  for (const fieldType of ["EMAIL", "URL", "TEXTAREA", "TEL", "UNSUPPORTED"]) {
+    assert.equal(
+      applicationFormInspectionReportSchema.safeParse(report([field({
+        question: "Country",
+        fieldType,
+        unsupportedReason: fieldType === "UNSUPPORTED" ? "CUSTOM_COMBOBOX" : null,
+        autocomplete: null,
+        constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" }
+      })])).success,
+      false,
+      fieldType
+    );
+  }
+  // A react-select is never also a typeahead.
+  assert.equal(
+    applicationFormInspectionReportSchema.safeParse(report([field({
+      question: "Location",
+      fieldType: "TEXT",
+      autocomplete: null,
+      constraints: { ...EMPTY_CONSTRAINTS, typeahead: true, customSelect: "SEARCHABLE" }
+    })])).success,
+    false
+  );
+
+  const built = build(report([
+    field({ question: "Country", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } }),
+    field({ question: "School", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "SEARCHABLE" } }),
+    field({ question: "Location (City)", fieldType: "TEXT", autocomplete: null, constraints: { ...EMPTY_CONSTRAINTS, customSelect: "FIXED" } })
+  ]));
+  assert.deepEqual(parseNormalizedApplicationFormSnapshot(structuredClone(built.snapshot)), built.snapshot);
+  assert.deepEqual(verifyNormalizedApplicationFormSnapshot({
+    authoritativeApplyHost: "jobs.example.com",
+    snapshot: structuredClone(built.snapshot),
+    expectedFormFingerprint: built.formFingerprint
+  }), built.snapshot);
+
+  // A stored snapshot cannot move the marker onto another field, change it, or drop it.
+  type Mutable = { forms: Array<{ sections: Array<{ fields: Array<{ constraints: Record<string, unknown> }> }> }> };
+  const fields = built.snapshot.forms[0].sections[0].fields;
+  const countryIndex = fields.findIndex((candidate) => candidate.semanticFieldKey === "contact.address.country");
+  const unsupportedIndex = fields.findIndex((candidate) => candidate.fieldType === "UNSUPPORTED");
+  const dropped = structuredClone(built.snapshot) as unknown as Mutable;
+  delete dropped.forms[0].sections[0].fields[countryIndex].constraints.customSelect;
+  assert.throws(() => parseNormalizedApplicationFormSnapshot(dropped));
+  const changed = structuredClone(built.snapshot) as unknown as Mutable;
+  changed.forms[0].sections[0].fields[countryIndex].constraints.customSelect = "OPEN";
+  assert.throws(() => parseNormalizedApplicationFormSnapshot(changed));
+  const moved = structuredClone(built.snapshot) as unknown as Mutable;
+  moved.forms[0].sections[0].fields[unsupportedIndex].constraints.customSelect = "SEARCHABLE";
+  assert.throws(() => parseNormalizedApplicationFormSnapshot(moved));
+});

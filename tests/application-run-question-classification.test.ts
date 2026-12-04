@@ -35,7 +35,7 @@ test("classifier exports the complete closed V1 value sets and version", () => {
   // Version 4: QA-2c reads a combined "Resume/CV" upload label as the résumé.
   // Version 5: the location typeahead's labels and format help.
   // Version 6: where the applicant will work from is their saved location.
-  assert.equal(CLASSIFIER_VERSION, 6);
+  assert.equal(CLASSIFIER_VERSION, 7);
   assert.deepEqual(APPLICATION_QUESTION_CLASSIFICATIONS, [
     "CONTACT",
     "PROFESSIONAL_LINK",
@@ -3284,6 +3284,27 @@ test("where the applicant will work from is their saved location", () => {
   }
   // Re-check R2: the job's words in a section heading don't block a plain Location field.
   assert.deepEqual(classify("Location", { sectionHeading: "About the role" }), location);
+});
+
+// Version 7 (2026-12-03, the owner's Figma form on Greenhouse): the phone is a fieldset with the
+// legend "Phone" holding a react-select "Country" and the number. That Country is the applicant's
+// own saved Country, not a second phone number.
+test("a Country picker under a plain Phone heading is the applicant's saved Country", () => {
+  const country = { classification: "CONTACT", semanticFieldKey: "contact.address.country", permittedDisposition: "PROPOSABLE", dispositionReason: null };
+  for (const [question, sectionHeading] of [
+    ["Country*", "Phone"],
+    ["Country", "Phone"],
+    ["Country", "Phone number"],
+    ["Country*", null]
+  ] as const) {
+    assert.deepEqual(classify(question, { sectionHeading }), country, `${question} | ${sectionHeading}`);
+  }
+  // The number itself is still the phone.
+  assert.equal(classify("Phone*", { sectionHeading: "Phone", fieldType: "TEL" }).semanticFieldKey, "contact.phone");
+  // Anyone else's phone, or a heading that says more, is never the applicant's Country.
+  for (const sectionHeading of ["Emergency contact phone", "Reference phone number", "Your manager's phone", "Phone and citizenship"]) {
+    assert.notEqual(classify("Country", { sectionHeading }).permittedDisposition, "PROPOSABLE", sectionHeading);
+  }
 });
 
 test("relocation, other people's places, offices and other meanings in the help never become the saved location", () => {

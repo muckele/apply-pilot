@@ -770,7 +770,7 @@
 
   // lib/browser-extension/panel-model.ts
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
-  var LOCATION_NOT_MATCHED_NOTE = "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
+  var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
@@ -842,7 +842,7 @@
         aiWritten: isAiWritten(answer),
         required: answer.required,
         state,
-        note: state !== "LEFT_FOR_YOU" ? null : notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : notes[answer.normalizedFieldKey] === "FIELD_UNVERIFIED" ? CHECK_FIELD_NOTE : null
+        note: state !== "LEFT_FOR_YOU" ? null : notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? NO_MATCHING_CHOICE_NOTE : notes[answer.normalizedFieldKey] === "FIELD_UNVERIFIED" ? CHECK_FIELD_NOTE : null
       });
     });
   }

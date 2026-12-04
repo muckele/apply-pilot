@@ -8,10 +8,11 @@ import type { FieldNote, FieldResult, FillOutcome } from "@/lib/browser-extensio
 // Pure: what the side panel shows for one tab. Bundled into the side panel.
 
 export const AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
-// The location typeahead found no single suggestion matching the saved location, so it left the
-// field empty for the user.
-export const LOCATION_NOT_MATCHED_NOTE =
-  "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
+// The location typeahead, or a react-select dropdown (Greenhouse's Country, location, and yes/no
+// questions), found no single choice matching the saved answer, so it left the field empty for
+// the user.
+export const NO_MATCHING_CHOICE_NOTE =
+  "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
 // Fix 1: Fill filled this field (typed, picked, ticked or attached), but the form's own widget
 // changed it afterwards, so Apply Pilot couldn't confirm it. The rest of the form was still filled.
 export const CHECK_FIELD_NOTE =
@@ -142,7 +143,7 @@ function rowsFor(
       note: state !== "LEFT_FOR_YOU"
         ? null
         : notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION"
-          ? LOCATION_NOT_MATCHED_NOTE
+          ? NO_MATCHING_CHOICE_NOTE
           : notes[answer.normalizedFieldKey] === "FIELD_UNVERIFIED"
             ? CHECK_FIELD_NOTE
             : null

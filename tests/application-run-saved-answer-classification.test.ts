@@ -27,7 +27,7 @@ function proposable(classification: string, semanticFieldKey: string) {
 }
 
 test("QA-1 (3), QA-2c (4), the location typeahead (5) and work-from questions (6) bump the classifier version so older inspections go stale", () => {
-  assert.equal(CLASSIFIER_VERSION, 6);
+  assert.equal(CLASSIFIER_VERSION, 7);
 });
 
 test("a plain Name label asks for the applicant's full name", () => {

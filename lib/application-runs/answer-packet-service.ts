@@ -53,7 +53,11 @@ import {
   classifyApplicationQuestion,
   type ApplicationQuestionClassification
 } from "@/lib/application-runs/question-classification";
-import { selectJurisdictionMatches } from "@/lib/application-runs/saved-answer-jurisdiction";
+import {
+  jobLocationCountry,
+  refersToJobCountry,
+  selectJurisdictionMatches
+} from "@/lib/application-runs/saved-answer-jurisdiction";
 import { assertRunTransition } from "@/lib/application-runs/state-machine";
 import {
   WRITTEN_ANSWER_SOURCE_TYPE,
@@ -131,7 +135,8 @@ export type LockedAnswerPacketRun = {
   fillAttemptId: string | null;
   fillLeaseExpiresAt: Date | null;
   application: { id: string; userId: string; jobPostingId: string };
-  jobPosting: { id: string; userId: string };
+  // The job's location names its country for "the country for which you applied" (saved-answer-jurisdiction).
+  jobPosting: { id: string; userId: string; location?: string | null };
 };
 
 type StoredInspection = {
@@ -492,7 +497,7 @@ async function lockOwnedRun(
     where: { id: runId, userId },
     include: {
       application: { select: { id: true, userId: true, jobPostingId: true } },
-      jobPosting: { select: { id: true, userId: true } }
+      jobPosting: { select: { id: true, userId: true, location: true } }
     }
   });
   if (!run) throw runNotFound();
@@ -509,7 +514,7 @@ async function readOwnedRun(
     where: { id: runId, userId },
     include: {
       application: { select: { id: true, userId: true, jobPostingId: true } },
-      jobPosting: { select: { id: true, userId: true } }
+      jobPosting: { select: { id: true, userId: true, location: true } }
     }
   });
   if (!run) throw runNotFound();
@@ -990,10 +995,18 @@ function sourceMatchesKey(
 // A saved work-authorization or sponsorship answer is about one country (QA-1).
 const COUNTRY_SCOPED_CLASSIFICATIONS = new Set<ApplicationQuestionClassification>(["WORK_AUTHORIZATION", "SPONSORSHIP"]);
 
+// "The country for which you applied" (the owner's Figma form, 2026-12-03) is the job's own
+// country, the one its location names (saved-answer-jurisdiction.ts). That country is part of the
+// packet's input for such a question: a job that moves country rebuilds the packet.
+function jobCountryFingerprint(jobCountry: string | null): string {
+  return hashText(`apply-pilot:job-country:v1\0${jobCountry ?? ""}`);
+}
+
 function eligibleSources(
   field: NormalizedApplicationFormField,
   candidates: readonly AnswerVaultRow[],
-  expectedCategory: AnswerVaultSourceCategory
+  expectedCategory: AnswerVaultSourceCategory,
+  jobCountry: string | null
 ): Readonly<{ considered: AnswerVaultRow[]; matching: AnswerVaultRow[] }> {
   if (field.semanticFieldKey === null) return { considered: [], matching: [] };
   const considered: AnswerVaultRow[] = [];
@@ -1002,7 +1015,7 @@ function eligibleSources(
     let tier = candidates.filter((candidate) => sourceMatchesKey(candidate, field, expectedCategory, key));
     considered.push(...tier);
     if (COUNTRY_SCOPED_CLASSIFICATIONS.has(field.classification)) {
-      tier = selectJurisdictionMatches(field.question ?? field.normalizedQuestion, tier);
+      tier = selectJurisdictionMatches(field.question ?? field.normalizedQuestion, tier, { jobCountry });
     }
     if (matching.length === 0 && tier.length > 0) matching = tier;
   }
@@ -1051,11 +1064,23 @@ function proposalForSavedValue(
     frozenField: frozenField(field)
   };
   if (field.fieldType !== "SELECT_ONE") {
+    // A react-select (the owner's Figma form, 2026-12-03) takes the saved answer's text, and the
+    // world picks the one option that matches it. Only the location may name more than one part
+    // ("City, Region"); for any other one the world allows exact matches only, so a saved answer
+    // with a comma is left to the applicant.
+    if (
+      field.constraints.customSelect !== undefined &&
+      field.semanticFieldKey !== "contact.location" &&
+      value.includes(",")
+    ) {
+      throw new Error("A saved answer for a react-select must be one part.");
+    }
     // Fix 3: the saved location typed into a text field reads "City, ST". The location typeahead
-    // keeps the saved line: it only matches the form's own suggestions with it.
+    // and react-select keep the saved line: they only match the form's own suggestions with it.
     const typed = field.semanticFieldKey === "contact.location" &&
       field.fieldType === "TEXT" &&
-      field.constraints.typeahead !== true
+      field.constraints.typeahead !== true &&
+      field.constraints.customSelect === undefined
       ? cityAndRegionCode(value, country)
       : value;
     return parseCompatibleApplicationAnswerProposal({ kind: "SCALAR", value: typed }, identity);
@@ -1073,13 +1098,16 @@ function proposalForSavedValue(
 function answerVaultResolution(
   field: NormalizedApplicationFormField,
   candidates: readonly AnswerVaultRow[],
-  sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }>
+  sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }>,
+  jobCountry: string | null
 ): CandidateAnswer {
   const expectedCategory = sourceCategoryFor(field);
   if (!expectedCategory) return assertDisposition(field, downgradedAnswer(field, "NO_ELIGIBLE_SOURCE"));
   // A contact field the applicant has not confirmed keeps saying so (D034).
   const noSourceReason = expectedCategory === "CONTACT" ? "UNCONFIRMED_APPLICANT_CONTACT" : "NO_ELIGIBLE_SOURCE";
-  const { considered, matching } = eligibleSources(field, candidates, expectedCategory);
+  const { considered, matching } = eligibleSources(field, candidates, expectedCategory, jobCountry);
+  const asksJobCountry = COUNTRY_SCOPED_CLASSIFICATIONS.has(field.classification) &&
+    refersToJobCountry(field.question ?? field.normalizedQuestion);
   // A location typed as "City, ST" also depends on the saved Country rows (Fix 3, re-check R4):
   // a change to them makes the packet stale.
   const countryRows = field.semanticFieldKey === "contact.location" ? savedCountryRows(candidates) : [];
@@ -1098,7 +1126,7 @@ function answerVaultResolution(
   });
   sourceLookups.push({
     normalizedFieldKey: field.normalizedFieldKey,
-    candidateSourceFingerprints: fingerprinted
+    candidateSourceFingerprints: asksJobCountry ? [...fingerprinted, jobCountryFingerprint(jobCountry)] : fingerprinted
   });
   if (matching.length === 0) return assertDisposition(field, downgradedAnswer(field, noSourceReason));
   if (matching.length > 1) return assertDisposition(field, downgradedAnswer(field, "AMBIGUOUS_SOURCE"));
@@ -1237,6 +1265,8 @@ async function buildCandidatePacket(
   const resume = needsResume ? await lockResume(tx, input.run) : null;
   const coverLetter = needsCoverLetter ? await lockCoverLetter(tx, input.run) : null;
   const sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }> = [];
+  // The one country the job's location names, for "the country for which you applied".
+  const jobCountry = jobLocationCountry(input.run.jobPosting.location ?? null);
   const documentReferences: Array<{ artifactType: "RESUME" | "COVER_LETTER"; documentId: string; contentHash: string }> = [];
   if (resume && input.run.resumeContentHash) {
     documentReferences.push({ artifactType: "RESUME", documentId: resume.id, contentHash: input.run.resumeContentHash });
@@ -1265,7 +1295,7 @@ async function buildCandidatePacket(
     if (field.classification === "DOCUMENT") {
       return documentResolution(field, input.run, resume, coverLetter);
     }
-    return answerVaultResolution(field, vaultRows, sourceLookups);
+    return answerVaultResolution(field, vaultRows, sourceLookups, jobCountry);
   });
 
   const policyProjection = {

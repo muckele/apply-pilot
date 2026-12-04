@@ -102,14 +102,65 @@ function sameCountries(left: readonly string[], right: readonly string[]): boole
   return left.length === right.length && left.every((code, index) => code === right[index]);
 }
 
+// A question about the job's own country that doesn't name it (the owner's Figma form on
+// Greenhouse, 2026-12-03: "Are you authorized to work in the country for which you applied?").
+const JOB_PLACES = ["job", "role", "position", "opening", "vacancy"] as const;
+const JOB_COUNTRY_PHRASES: readonly Phrase[] = [
+  ["country", "for", "which", "you", "applied"],
+  ["country", "for", "which", "you", "are", "applying"],
+  ["country", "you", "applied"],
+  ["country", "you", "are", "applying"],
+  ["country", "you", "re", "applying"],
+  ["this", "country"],
+  ...JOB_PLACES.flatMap((place): Phrase[] => [
+    ["country", "where", "this", place],
+    ["country", "where", "the", place],
+    ["country", "in", "which", "this", place],
+    ["country", "in", "which", "the", place],
+    ["country", "of", "this", place],
+    ["country", "of", "the", place]
+  ])
+];
+
+export function refersToJobCountry(question: string): boolean {
+  const words = tokens(question);
+  return JOB_COUNTRY_PHRASES.some((phrase) => containsPhrase(words, phrase));
+}
+
+// The one country a job's location names ("United States", "Remote - US", "London, UK"), or null
+// when it names none ("San Francisco, CA", "Remote") or more than one. In a location, a bare "US"
+// is the country, never the pronoun.
+export function jobLocationCountry(location: string | null): string | null {
+  if (location === null) return null;
+  const found = new Set(extractQuestionJurisdictions(location));
+  if (tokens(location).includes("us")) found.add("US");
+  return found.size === 1 ? [...found][0] : null;
+}
+
+export type JurisdictionContext = Readonly<{
+  // The one country the job's location names (jobLocationCountry), if any.
+  jobCountry?: string | null;
+}>;
+
 // Saved answers naming exactly the form question's countries come first. Otherwise a saved answer
 // applies only where one side names no country. A saved answer for another country never applies.
+// A question about the job's own country that doesn't name it takes only the saved answer for the
+// one country the job's location names; with none or more than one, nothing applies.
 export function selectJurisdictionMatches<T extends Readonly<{ question: string }>>(
   fieldQuestion: string,
-  candidates: readonly T[]
+  candidates: readonly T[],
+  context: JurisdictionContext = {}
 ): T[] {
-  const wanted = extractQuestionJurisdictions(fieldQuestion);
   const named = candidates.map((candidate) => ({ candidate, countries: extractQuestionJurisdictions(candidate.question) }));
+  const asked = extractQuestionJurisdictions(fieldQuestion);
+  if (asked.length === 0 && refersToJobCountry(fieldQuestion)) {
+    const jobCountry = context.jobCountry ?? null;
+    if (jobCountry === null) return [];
+    return named
+      .filter(({ countries }) => sameCountries(countries, [jobCountry]))
+      .map(({ candidate }) => candidate);
+  }
+  const wanted = asked;
   const exact = named.filter(({ countries }) => sameCountries(countries, wanted));
   if (exact.length > 0) return exact.map(({ candidate }) => candidate);
   return named
