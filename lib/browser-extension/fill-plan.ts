@@ -1,4 +1,8 @@
-import { FILL_ELIGIBLE_FIELD_TYPES, type FillEligibleFieldType } from "@/lib/application-runs/fill-attempt-domain";
+import {
+  FIELD_ONLY_FILL_ERROR,
+  FILL_ELIGIBLE_FIELD_TYPES,
+  type FillEligibleFieldType
+} from "@/lib/application-runs/fill-attempt-domain";
 import {
   verifyFillDocumentDelivery,
   type FillDocumentArtifactType,
@@ -300,7 +304,14 @@ export async function resolveDocumentWrites(
   return Object.freeze({ writes: resolved, leftForUser });
 }
 
-function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; errorCode: StoppedEarlyCode | null } {
+// Fix 1: the world wrote the field, the page's reaction stayed inside that field, and its value
+// can't be confirmed. Only that field failed ("check this question"); the Fill goes on. The
+// content script keeps writing after it, and so does this plan.
+export function isFieldOnlyWorldFailure(value: unknown): boolean {
+  return isRecord(value) && value.status === "FAILED" && value.reason === "FIELD_UNVERIFIED";
+}
+
+function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; errorCode: StoppedEarlyCode | null; fieldOnly?: true } {
   if (isRecord(value)) {
     if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
     if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
@@ -308,6 +319,7 @@ function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; 
     if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
       return { result: "MANUAL", errorCode: null };
     }
+    if (isFieldOnlyWorldFailure(value)) return { result: "FAILED", errorCode: FIELD_ONLY_FILL_ERROR, fieldOnly: true };
     if (value.status === "FAILED") {
       if (value.reason === "CANDIDATE_INVALID" || value.reason === "TARGET_INVALID") {
         return { result: "FAILED", errorCode: "FILL_TARGET_TRUST_LOST" };
@@ -345,8 +357,9 @@ export function stoppedBeforeWriting(acquisition: AcquisitionLike, errorCode: St
 }
 
 // `results` is what the content script returned, in eligibleFields order. It stops after the
-// first FAILED, so a shorter list than expected without a FAILED is itself a failure. Fields in
-// `leftForUser` were never sent to the page and end MANUAL.
+// first FAILED other than a field-only one (FIELD_UNVERIFIED), so a shorter list than expected
+// without such a FAILED is itself a failure. Fields in `leftForUser` were never sent to the page
+// and end MANUAL.
 export function finalizeBodyFromResults(
   acquisition: AcquisitionLike,
   tabResults: readonly unknown[],
@@ -369,7 +382,7 @@ export function finalizeBodyFromResults(
     if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
     const mapped = mapWorldWriteResult(results[index]);
     steps[index] = { stepKey: steps[index].stepKey, result: mapped.result, errorCode: mapped.errorCode };
-    if (mapped.result === "FAILED") return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
+    if (mapped.result === "FAILED" && mapped.fieldOnly !== true) return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
   }
   if (results.length !== steps.length) return body(acquisition, steps, "FILL_INTERNAL");
   return body(acquisition, steps, null);

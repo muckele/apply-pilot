@@ -18,6 +18,7 @@ import type {
   ProtectedCandidateFieldWriteResult
 } from "@/lib/application-browser/protected-browser-session";
 import {
+  FIELD_ONLY_FILL_ERROR,
   FILL_ELIGIBLE_FIELD_TYPES,
   reconcileFillFinalization,
   type FillEligibleFieldType,
@@ -272,6 +273,8 @@ function sha256Hex(bytes: Uint8Array): string {
 function mapWriterResult(value: ProtectedCandidateFieldWriteResult): Readonly<{
   result: "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED";
   errorCode: StoppedEarlyFillError | null;
+  // Fix 1: only this field failed (FIELD_UNVERIFIED); Fill goes on with the rest.
+  fieldOnly?: true;
 }> {
   if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
   if (value.status === "PRESERVED_EXISTING") {
@@ -279,6 +282,9 @@ function mapWriterResult(value: ProtectedCandidateFieldWriteResult): Readonly<{
   }
   if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
     return { result: "MANUAL", errorCode: null };
+  }
+  if (value.status === "FAILED" && value.reason === "FIELD_UNVERIFIED") {
+    return { result: "FAILED", errorCode: FIELD_ONLY_FILL_ERROR, fieldOnly: true };
   }
   if (value.status === "FAILED") {
     if (value.reason === "CANDIDATE_INVALID" || value.reason === "TARGET_INVALID") {
@@ -920,7 +926,11 @@ export function createGuardedFillOrchestrationService(dependencies: Dependencies
           result: mapped.result,
           errorCode: mapped.errorCode
         };
-        if (mapped.result === "FAILED") {
+        // A field-only failure leaves this field for the user to check and goes on (Fix 1). The
+        // companion stays stricter than the extension: before each field, assertCurrent requires
+        // the form to read exactly as published, so a field whose own help text changed (the
+        // world adopted it) stops the companion at the next field (FILL_TARGET_TRUST_LOST).
+        if (mapped.result === "FAILED" && mapped.fieldOnly !== true) {
           return finalize(
             input,
             acquired,

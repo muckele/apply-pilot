@@ -1240,6 +1240,65 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         return null;
       }][0];
+      // Fix 2 (the owner's Greenhouse run, 2026-12-03): Greenhouse's résumé input sits in a
+      // <div role="group" aria-labelledby> whose label is the question ("Resume/CV"), while the
+      // input's own <label for> is the text of the button beside it ("Attach"). A file input whose
+      // own label is missing, or is only an upload action (a button's text in the same group, or a
+      // word such as "Attach" or "Upload"), is named by its nearest group inside its form (a
+      // fieldset by its legend, an element with role group by aria-labelledby or aria-label) when
+      // that group holds no other field, shown or hidden. Anything less clear keeps the input's
+      // own label.
+      const fileActionLabels = new Set([
+        "attach", "attach file", "attach a file", "upload", "upload file", "upload a file", "browse",
+        "choose file", "choose a file", "select file", "select a file", "add file", "add a file"
+      ]);
+      const actionText = [(text: string | null): string | null => {
+        if (text === null) return null;
+        chargeString(context, text);
+        return text.toLowerCase().replace(/\s+/gu, " ").replace(/[\s*]+$/u, "").trim();
+      }][0];
+      const fileGroupQuestion = [(
+        control: HTMLInputElement,
+        form: HTMLFormElement | HTMLDivElement,
+        ownQuestion: string | null
+      ): string | null => {
+        let group: Element | null = null;
+        for (let current = control.parentElement; current && current !== form; current = current.parentElement) {
+          charge(context);
+          if (current instanceof HTMLFieldSetElement || hasRole(context, current, "group")) {
+            group = current;
+            break;
+          }
+        }
+        if (group === null) return null;
+        const ownAction = actionText(ownQuestion);
+        let ownIsAction = ownAction === null || ownAction.length === 0 || fileActionLabels.has(ownAction);
+        let otherField = false;
+        visitElements(group, false, (element) => {
+          if (otherField || element === control) return;
+          if (
+            isQuestionLikeNative(element) ||
+            (element instanceof HTMLElement && meteredContentEditable(context, element)) ||
+            roleTokens(context, element).some((role) => typeaheadNeighbourQuestionRoles.has(role))
+          ) {
+            otherField = true;
+            return;
+          }
+          if (
+            !ownIsAction &&
+            (element instanceof HTMLButtonElement || hasRole(context, element, "button")) &&
+            isVisible(element) &&
+            actionText(boundedElementText(element, limits.text.question)) === ownAction
+          ) ownIsAction = true;
+        });
+        if (otherField || !ownIsAction) return null;
+        if (group instanceof HTMLFieldSetElement) {
+          const legend = directLegend(group);
+          return legend ? boundedElementText(legend, limits.text.question) : null;
+        }
+        return ariaReferencedText(group, "aria-labelledby", limits.text.question) ??
+          boundedAttribute(group, "aria-label", limits.text.question);
+      }][0];
       const questionForCustom = [(control: Element): string | null =>
         ariaReferencedText(control, "aria-labelledby", limits.text.question) ??
         boundedAttribute(control, "aria-label", limits.text.question)][0];
@@ -1947,11 +2006,12 @@ function installProtectedBrowserWorld(input: Readonly<{
             // Ashby résumé input also lists formats such as .odt). Without DOCX an unknown entry
             // could be a wildcard, so the field stays the applicant's (QA-2c).
             const unknownWithoutDocx = restrictions.unknown && !restrictions.accepted.includes("DOCX");
+            const fileQuestion = fileGroupQuestion(source, form, question) ?? question;
             // A directory picker (webkitdirectory) selects many files: never a single upload.
             const field = unknownWithoutDocx || source.hasAttribute("webkitdirectory") ? unsupportedField(
-              question, helpText, "UNSUPPORTED_CONTROL", required
+              fileQuestion, helpText, "UNSUPPORTED_CONTROL", required
             ) : {
-              question,
+              question: fileQuestion,
               helpText,
               fieldType: "FILE_UPLOAD",
               unsupportedReason: null,
@@ -2107,13 +2167,23 @@ function installProtectedBrowserWorld(input: Readonly<{
       choices: readonly SealedWriterChoice[];
       choicesByKey: ReadonlyMap<string, SealedWriterChoice>;
     }>;
+    // A reading's parts, each as canonical text: the forms and sections with their titles and
+    // field counts, and every field's own report (also without its help text), in flattened order.
+    type ReadingShape = Readonly<{
+      structure: string;
+      fields: readonly string[];
+      fieldsWithoutHelp: readonly string[];
+    }>;
     type Candidate = Readonly<{
       id: number;
-      reportCanonical: string;
       fields: readonly FlatField[];
       nodes: readonly Node[];
       ownerDocument: Document;
     }> & {
+      // The reading the candidate stands for. It changes only when a write's own field changed
+      // its own reading (see adoptFieldOwnReading); everything else must stay exactly as read.
+      reportCanonical: string;
+      shape: ReadingShape;
       semanticReferenceIds: readonly string[];
       nativeLabelControls: readonly Element[];
       nativeLabels: readonly HTMLLabelElement[];
@@ -2880,11 +2950,19 @@ function installProtectedBrowserWorld(input: Readonly<{
       candidate: Candidate,
       graph: ExtractedGraph,
       fields: readonly FlatField[]
+    ): boolean =>
+      candidate.reportCanonical === nativeStringify(graph.report) &&
+      sameElements(context, candidate, fields)
+    ][0];
+    // The candidate's forms, fields and choices are the same elements, all still in this document.
+    const sameElements = [(
+      context: OperationContext,
+      candidate: Candidate,
+      fields: readonly FlatField[]
     ): boolean => {
       if (
         candidate.ownerDocument !== document ||
         candidate.stickyDetached ||
-        candidate.reportCanonical !== nativeStringify(graph.report) ||
         candidate.fields.length !== fields.length
       ) return false;
       for (let index = 0; index < fields.length; index += 1) {
@@ -2911,6 +2989,150 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
       }
       return true;
+    }][0];
+    const readingShape = [(context: OperationContext, report: ExtractedGraph["report"]): ReadingShape => {
+      const forms: unknown[] = [];
+      const fields: string[] = [];
+      const fieldsWithoutHelp: string[] = [];
+      for (const form of report.forms) {
+        charge(context);
+        const sections: unknown[] = [];
+        for (const section of form.sections) {
+          charge(context);
+          sections.push([section.heading, section.fields.length]);
+          // Each field's text is already bounded by the reading's own limits; one charge each.
+          for (const field of section.fields) {
+            charge(context);
+            fields.push(nativeStringify(field));
+            fieldsWithoutHelp.push(nativeStringify({ ...field, helpText: null }));
+          }
+        }
+        forms.push([form.title, sections]);
+      }
+      return nativeFreeze({
+        structure: nativeStringify([report.schemaVersion, forms]),
+        fields: nativeFreeze(fields),
+        fieldsWithoutHelp: nativeFreeze(fieldsWithoutHelp)
+      });
+    }][0];
+    // Fix 1 (the owner's Greenhouse run, 2026-12-03): what a written field owns. A widget's own
+    // reaction to Fill's write (a phone field that reformats the number and sets its country
+    // picker, a validation note) happens here, and is that field's, not the whole form's. The box
+    // is the control itself; the nearest fieldset, or element with role group or radiogroup, around
+    // it inside its form, if that holds no other field Fill may write; and each element the control
+    // names with aria-controls or aria-owns that holds no such field. Returns the flattened indexes
+    // of the fields whose controls sit in the box, the written field's own always among them.
+    const fieldOwnBox = [(
+      context: OperationContext,
+      fields: readonly FlatField[],
+      fieldIndex: number
+    ): ReadonlySet<number> => {
+      const written = fields[fieldIndex];
+      const isInside = [(node: Node, root: Element): boolean => {
+        for (let current: Node | null | false = node; current && current !== document; current = composedParent(current)) {
+          charge(context);
+          if (current === root) return true;
+        }
+        return false;
+      }][0];
+      const otherWritable: Element[] = [];
+      for (let index = 0; index < fields.length; index += 1) {
+        charge(context);
+        if (index === fieldIndex || !(limits.writableFieldTypes as readonly string[]).includes(fields[index].fieldType)) continue;
+        otherWritable.push(fields[index].control);
+        for (const choice of fields[index].choices) {
+          charge(context);
+          otherWritable.push(choice);
+        }
+      }
+      const holdsOtherWritable = [(root: Element): boolean =>
+        otherWritable.some((element) => isInside(element, root))][0];
+      const roots: Element[] = [written.control];
+      for (
+        let current: Node | null | false = composedParent(written.control);
+        current && current !== document && current !== written.ownerForm;
+        current = composedParent(current)
+      ) {
+        charge(context);
+        if (!(current instanceof NativeElement)) continue;
+        if (
+          current instanceof HTMLFieldSetElement ||
+          hasRole(context, current, "group") ||
+          hasRole(context, current, "radiogroup")
+        ) {
+          if (!holdsOtherWritable(current)) roots.push(current);
+          break;
+        }
+      }
+      for (const attribute of ["aria-controls", "aria-owns"]) {
+        charge(context);
+        const raw = written.control.getAttribute(attribute);
+        if (raw === null || raw.length > 4_096) continue;
+        chargeString(context, raw);
+        for (const id of raw.trim().split(/\s+/u)) {
+          if (!id) continue;
+          charge(context);
+          chargeString(context, id);
+          const named = document.getElementById(id);
+          if (named !== null && !holdsOtherWritable(named)) roots.push(named);
+        }
+      }
+      const box = new Set<number>([fieldIndex]);
+      for (let index = 0; index < fields.length; index += 1) {
+        charge(context);
+        if (roots.some((root) => isInside(fields[index].control, root))) box.add(index);
+      }
+      return box;
+    }][0];
+    // After a write: the reading is the candidate's everywhere outside the written field's own box
+    // (fieldOwnBox). The same forms, sections and fields, the same elements, and every other
+    // field's report exactly as it was. Inside the box a field's report may differ only in its help
+    // text (a widget's validation note, or the placeholder its own picker named). Returns the
+    // reading to adopt (its shape only when it changed), or null when anything else changed.
+    type FieldOwnReading = Readonly<{ canonical: string; shape: ReadingShape | null }>;
+    const readingOutsideFieldUnchanged = [(
+      context: OperationContext,
+      candidate: Candidate,
+      graph: ExtractedGraph,
+      fields: readonly FlatField[],
+      box: ReadonlySet<number>
+    ): FieldOwnReading | null => {
+      if (!sameElements(context, candidate, fields)) return null;
+      const canonical = nativeStringify(graph.report);
+      if (canonical === candidate.reportCanonical) return { canonical, shape: null };
+      const shape = readingShape(context, graph.report);
+      if (
+        shape.structure !== candidate.shape.structure ||
+        shape.fields.length !== candidate.shape.fields.length
+      ) return null;
+      for (let index = 0; index < shape.fields.length; index += 1) {
+        charge(context);
+        if (
+          box.has(index)
+            ? shape.fieldsWithoutHelp[index] !== candidate.shape.fieldsWithoutHelp[index]
+            : shape.fields[index] !== candidate.shape.fields[index]
+        ) return null;
+      }
+      return { canonical, shape };
+    }][0];
+    // Only after readingOutsideFieldUnchanged and every other check: the candidate now stands for
+    // the reading as it is, so the next write compares against the field's own new help text.
+    const adoptFieldOwnReading = [(candidate: Candidate, reading: FieldOwnReading): void => {
+      if (reading.shape === null) return;
+      candidate.reportCanonical = reading.canonical;
+      candidate.shape = reading.shape;
+    }][0];
+    // A phone widget may show the number Fill typed in its own format ("+1 909 555 0100" as
+    // "+1 909-555-0100"). It is the same number when both hold only digits, spaces and phone
+    // punctuation, the digits are the same and in the same order, and a leading "+" is neither added
+    // nor dropped.
+    const phoneTextPattern = /^\+?[0-9 ().\-/ ]+$/u;
+    const samePhoneNumber = [(written: string, shown: string): boolean => {
+      if (!phoneTextPattern.test(written) || !phoneTextPattern.test(shown)) return false;
+      const writtenDigits = written.replace(/[^0-9]/gu, "");
+      return writtenDigits.length > 0 &&
+        writtenDigits === shown.replace(/[^0-9]/gu, "") &&
+        written.startsWith("+") === shown.startsWith("+");
     }][0];
     const exactInput = [(value: unknown, keys: readonly string[]): value is Record<string, unknown> => {
       if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
@@ -2940,6 +3162,7 @@ function installProtectedBrowserWorld(input: Readonly<{
           const candidate: Candidate = {
             id,
             reportCanonical: nativeStringify(graph.report),
+            shape: readingShape(context, graph.report),
             fields,
             nodes: candidateNodes(context, fields),
             ownerDocument: document,
@@ -3611,6 +3834,13 @@ function installProtectedBrowserWorld(input: Readonly<{
             return settleTypeahead(failed("WRITE_FAILED"));
           }
 
+          // Fix 1: the written field's own box, taken before the write. A reaction that stays in
+          // it is the field's; the field is then judged by its own value, and a value that can't be
+          // verified fails only this field (FIELD_UNVERIFIED), leaving the candidate live for the
+          // rest. Anything outside it still fails the whole Fill.
+          const ownBox = fieldOwnBox(context, currentFields, target.fieldIndex);
+          const fieldUnverified = [(): Record<string, unknown> => plain([["status", "FAILED"], ["reason", "FIELD_UNVERIFIED"]])][0];
+
           if (isCheckable) {
             const ownerForm = currentFields[target.fieldIndex].ownerForm;
             const members: HTMLInputElement[] = [];
@@ -3739,27 +3969,32 @@ function installProtectedBrowserWorld(input: Readonly<{
             drainRecords(context);
             const postGraph = extractGraph(context);
             const postFields = flattened(context, postGraph);
+            const checkableReading = postFields
+              ? readingOutsideFieldUnchanged(context, candidate, postGraph, postFields, ownBox)
+              : null;
             if (
               ownedWriterEventWindow !== owned ||
               owned.unexpected ||
               owned.index !== owned.expected.length ||
               !postFields ||
-              !sameGraph(context, candidate, postGraph, postFields) ||
+              checkableReading === null ||
               postFields[target.fieldIndex]?.control !== target.control
             ) return failed("UNEXPECTED_ACTIVITY");
-            // Verify the value: exactly the approved members are ticked, and nothing else in a
-            // radio group became ticked.
-            const selectedSet = new Set<Element>(selected);
-            for (const member of members) {
-              charge(context);
-              if (Boolean(nativeApply(nativeInputCheckedGet, member, [])) !== selectedSet.has(member)) {
-                return failed("UNEXPECTED_ACTIVITY");
-              }
-            }
+            // Nothing outside the field's group became ticked: that would be outside its box.
             for (const other of outsideMembers) {
               charge(context);
               if (nativeApply(nativeInputCheckedGet, other, [])) return failed("UNEXPECTED_ACTIVITY");
             }
+            // Verify the value: exactly the approved members are ticked.
+            const selectedSet = new Set<Element>(selected);
+            let checkableShown = true;
+            for (const member of members) {
+              charge(context);
+              if (Boolean(nativeApply(nativeInputCheckedGet, member, [])) !== selectedSet.has(member)) {
+                checkableShown = false;
+              }
+            }
+            adoptFieldOwnReading(candidate, checkableReading);
             candidate.semanticReferenceIds = postGraph.references.semanticReferenceIds;
             candidate.nativeLabelControls = postGraph.references.nativeLabelControls;
             candidate.nativeLabels = postGraph.references.nativeLabels;
@@ -3769,7 +4004,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
             candidate.writerEpoch = applicantStateEpoch;
             ownedWriterEventWindow = null;
-            return plain([["status", "FILLED"]]);
+            return checkableShown ? plain([["status", "FILLED"]]) : fieldUnverified();
           }
 
           if (target.fieldType === "FILE_UPLOAD") {
@@ -3852,21 +4087,26 @@ function installProtectedBrowserWorld(input: Readonly<{
             drainRecords(context);
             const postGraph = extractGraph(context);
             const postFields = flattened(context, postGraph);
+            const fileReading = postFields
+              ? readingOutsideFieldUnchanged(context, candidate, postGraph, postFields, ownBox)
+              : null;
             if (
               ownedWriterEventWindow !== owned ||
               owned.unexpected ||
               owned.index !== owned.expected.length ||
               !postFields ||
-              !sameGraph(context, candidate, postGraph, postFields) ||
+              fileReading === null ||
               postFields[target.fieldIndex]?.control !== target.control
             ) return failed("WRITE_FAILED");
-            // Verify the value: the input holds exactly the one File this write built.
+            // Verify the value: the input holds exactly the one File this write built. A widget
+            // that took the file and emptied its input fails this field only (possibly delivered,
+            // never attached again, and the user is told to check it).
             const postFiles = nativeApply(nativeInputFilesGet, fileInput, []) as FileList | null;
-            if (
-              postFiles === null ||
-              nativeApply(nativeFileListLengthGet, postFiles, []) !== 1 ||
-              nativeApply(nativeFileListItem, postFiles, [0]) !== file
-            ) return failed("WRITE_FAILED");
+            const fileShown =
+              postFiles !== null &&
+              nativeApply(nativeFileListLengthGet, postFiles, []) === 1 &&
+              nativeApply(nativeFileListItem, postFiles, [0]) === file;
+            adoptFieldOwnReading(candidate, fileReading);
             candidate.semanticReferenceIds = postGraph.references.semanticReferenceIds;
             candidate.nativeLabelControls = postGraph.references.nativeLabelControls;
             candidate.nativeLabels = postGraph.references.nativeLabels;
@@ -3876,7 +4116,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
             candidate.writerEpoch = applicantStateEpoch;
             ownedWriterEventWindow = null;
-            return plain([["status", "FILLED"]]);
+            return fileShown ? plain([["status", "FILLED"]]) : fieldUnverified();
           }
 
           if (!isSelect) {
@@ -3926,18 +4166,24 @@ function installProtectedBrowserWorld(input: Readonly<{
             drainRecords(context);
             const postGraph = extractGraph(context);
             const postFields = flattened(context, postGraph);
+            const textReading = postFields
+              ? readingOutsideFieldUnchanged(context, candidate, postGraph, postFields, ownBox)
+              : null;
             if (
               ownedWriterEventWindow !== owned ||
               owned.unexpected ||
               owned.index !== owned.expected.length ||
               !postFields ||
-              !sameGraph(context, candidate, postGraph, postFields) ||
+              textReading === null ||
               postFields[target.fieldIndex]?.control !== target.control
             ) return failed("UNEXPECTED_ACTIVITY");
             const postValue = target.fieldType === "TEXTAREA"
               ? nativeApply(nativeTextAreaValueGet, target.control, []) as string
               : nativeApply(nativeInputValueGet, target.control, []) as string;
-            if (postValue !== proposalValue) return failed("UNEXPECTED_ACTIVITY");
+            // A phone widget may show the same number in its own format.
+            const textShown = postValue === proposalValue ||
+              (target.fieldType === "TEL" && samePhoneNumber(proposalValue, postValue));
+            adoptFieldOwnReading(candidate, textReading);
             candidate.semanticReferenceIds = postGraph.references.semanticReferenceIds;
             candidate.nativeLabelControls = postGraph.references.nativeLabelControls;
             candidate.nativeLabels = postGraph.references.nativeLabels;
@@ -3947,7 +4193,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
             candidate.writerEpoch = applicantStateEpoch;
             ownedWriterEventWindow = null;
-            return plain([["status", "FILLED"]]);
+            return textShown ? plain([["status", "FILLED"]]) : fieldUnverified();
           }
 
           if (!(target.control instanceof NativeHTMLSelectElement)) return failed("TARGET_INVALID");
@@ -4013,23 +4259,28 @@ function installProtectedBrowserWorld(input: Readonly<{
           drainRecords(context);
           const postGraph = extractGraph(context);
           const postFields = flattened(context, postGraph);
+          const selectReading = postFields
+            ? readingOutsideFieldUnchanged(context, candidate, postGraph, postFields, ownBox)
+            : null;
           if (
             ownedWriterEventWindow !== owned ||
             owned.unexpected ||
             owned.index !== owned.expected.length ||
             !postFields ||
-            !sameGraph(context, candidate, postGraph, postFields) ||
+            selectReading === null ||
             postFields[target.fieldIndex]?.control !== target.control
           ) return failed("UNEXPECTED_ACTIVITY");
-          let postSelected: SealedWriterChoice | null = null;
+          // Verify the value: the approved option, and only it, is selected.
+          let selectedCount = 0;
+          let proposedSelected = false;
           for (const choice of target.choices) {
             charge(context);
             if (nativeApply(nativeOptionSelectedGet, choice.option, [])) {
-              if (postSelected !== null) return failed("UNEXPECTED_ACTIVITY");
-              postSelected = choice;
+              selectedCount += 1;
+              if (choice === proposedChoice) proposedSelected = true;
             }
           }
-          if (postSelected !== proposedChoice) return failed("UNEXPECTED_ACTIVITY");
+          adoptFieldOwnReading(candidate, selectReading);
           candidate.semanticReferenceIds = postGraph.references.semanticReferenceIds;
           candidate.nativeLabelControls = postGraph.references.nativeLabelControls;
           candidate.nativeLabels = postGraph.references.nativeLabels;
@@ -4039,7 +4290,7 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           candidate.writerEpoch = applicantStateEpoch;
           ownedWriterEventWindow = null;
-          return plain([["status", "FILLED"]]);
+          return selectedCount === 1 && proposedSelected ? plain([["status", "FILLED"]]) : fieldUnverified();
         } catch (error) {
           if (isWorkExhaustion(error)) failClosedWorkExhaustion();
           return failed(mutationStarted ? "WRITE_FAILED" : "CANDIDATE_INVALID");

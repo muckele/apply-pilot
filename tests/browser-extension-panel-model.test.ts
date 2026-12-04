@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
-import { AI_WRITTEN_LABEL, buildPanelModel, LOCATION_NOT_MATCHED_NOTE, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
+import {
+  AI_WRITTEN_LABEL,
+  buildPanelModel,
+  CHECK_FIELD_NOTE,
+  LOCATION_NOT_MATCHED_NOTE,
+  type ExtensionTabState
+} from "@/lib/browser-extension/panel-model";
 
 const RUN = {
   id: "clz8w7m9a0002qwer1234tyui",
@@ -196,4 +202,18 @@ test("a location the form's suggestions didn't match is left for the user, with 
   for (const entry of model.rows) if (entry !== name) assert.equal(entry.note, null);
   // Before a Fill there is no note.
   for (const entry of buildPanelModel({ ...state, phase: "ARMED", outcome: null }).rows) assert.equal(entry.note, null);
+});
+
+test("a field whose own widget changed Fill's answer is left for the user to check, and the form still counts as filled (Fix 1)", () => {
+  const state = filled({ [key("a")]: "FAILED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED" });
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = { ...state.outcome, fieldNotes: { [key("a")]: "FIELD_UNVERIFIED" } };
+  const model = buildPanelModel(state);
+  assert.equal(model.tone, "ok", "not a stop: the rest of the form was filled");
+  const name = model.leftForYou.find((entry) => entry.question === "Name");
+  assert.ok(name);
+  assert.equal(name.note, CHECK_FIELD_NOTE);
+  assert.match(CHECK_FIELD_NOTE, /Check it/);
+  assert.doesNotMatch(CHECK_FIELD_NOTE, /typed/, "the same note serves file and choice fields");
+  for (const entry of model.rows) if (entry !== name) assert.equal(entry.note, null);
 });

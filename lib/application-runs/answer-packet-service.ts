@@ -46,6 +46,7 @@ import {
   parseExecutionTargetUrl,
   type ExecutionTarget
 } from "@/lib/application-runs/host-policy";
+import { cityAndRegionCode } from "@/lib/application-runs/location-line";
 import { assertAutomationCapability, type AutomationEnv } from "@/lib/application-runs/policy";
 import {
   CLASSIFIER_VERSION,
@@ -1010,7 +1011,36 @@ function eligibleSources(
 
 // A dropdown takes the one enabled option whose text is the saved answer; otherwise it stays
 // manual (D035 D-I guard rails). Text fields take the saved answer exactly as saved.
-function proposalForSavedValue(field: NormalizedApplicationFormField, value: string): ApplicationAnswerProposal {
+// The applicant's one saved Country answer (sign-up's "Country" contact row), or null when there
+// is none or more than one. It only decides whether a saved region is a U.S. state or a Canadian
+// province (Fix 3); it is never typed.
+function savedCountry(candidates: readonly AnswerVaultRow[]): string | null {
+  const countries = savedCountryRows(candidates);
+  return countries.length === 1 ? countries[0].answer : null;
+}
+
+function savedCountryRows(candidates: readonly AnswerVaultRow[]): AnswerVaultRow[] {
+  return candidates.filter((candidate) => {
+    if (candidate.category !== "CONTACT") return false;
+    try {
+      return classifyApplicationQuestion({
+        question: canonicalizeFormComparisonText(sanitizeFormDisplayText(candidate.question)),
+        sectionHeading: null,
+        helpText: null,
+        autocomplete: null,
+        fieldType: "TEXT"
+      }).semanticFieldKey === "contact.address.country";
+    } catch {
+      return false;
+    }
+  });
+}
+
+function proposalForSavedValue(
+  field: NormalizedApplicationFormField,
+  value: string,
+  country: string | null = null
+): ApplicationAnswerProposal {
   const identity = {
     expectedField: {
       normalizedFieldKey: field.normalizedFieldKey,
@@ -1021,7 +1051,14 @@ function proposalForSavedValue(field: NormalizedApplicationFormField, value: str
     frozenField: frozenField(field)
   };
   if (field.fieldType !== "SELECT_ONE") {
-    return parseCompatibleApplicationAnswerProposal({ kind: "SCALAR", value }, identity);
+    // Fix 3: the saved location typed into a text field reads "City, ST". The location typeahead
+    // keeps the saved line: it only matches the form's own suggestions with it.
+    const typed = field.semanticFieldKey === "contact.location" &&
+      field.fieldType === "TEXT" &&
+      field.constraints.typeahead !== true
+      ? cityAndRegionCode(value, country)
+      : value;
+    return parseCompatibleApplicationAnswerProposal({ kind: "SCALAR", value: typed }, identity);
   }
   const wanted = canonicalizeFormComparisonText(value).trim();
   const options = field.choices.filter(
@@ -1043,7 +1080,10 @@ function answerVaultResolution(
   // A contact field the applicant has not confirmed keeps saying so (D034).
   const noSourceReason = expectedCategory === "CONTACT" ? "UNCONFIRMED_APPLICANT_CONTACT" : "NO_ELIGIBLE_SOURCE";
   const { considered, matching } = eligibleSources(field, candidates, expectedCategory);
-  const fingerprinted = considered.flatMap((candidate) => {
+  // A location typed as "City, ST" also depends on the saved Country rows (Fix 3, re-check R4):
+  // a change to them makes the packet stale.
+  const countryRows = field.semanticFieldKey === "contact.location" ? savedCountryRows(candidates) : [];
+  const fingerprinted = [...considered, ...countryRows.filter((row) => !considered.includes(row))].flatMap((candidate) => {
     try {
       return [computeApplicationAnswerSourceFingerprint({
         sourceType: "ANSWER_VAULT",
@@ -1067,7 +1107,11 @@ function answerVaultResolution(
   let proposal: ApplicationAnswerProposal;
   let sourceFingerprint: string;
   try {
-    proposal = proposalForSavedValue(field, candidate.answer);
+    proposal = proposalForSavedValue(
+      field,
+      candidate.answer,
+      field.semanticFieldKey === "contact.location" ? savedCountry(candidates) : null
+    );
     sourceFingerprint = computeApplicationAnswerSourceFingerprint({
       sourceType: "ANSWER_VAULT",
       sourceId: candidate.id,

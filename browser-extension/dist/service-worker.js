@@ -168,6 +168,7 @@
     "FILL_WRITE_FAILED",
     "FILL_INTERNAL"
   ];
+  var FIELD_ONLY_FILL_ERROR = "FILL_WRITE_FAILED";
   var eligibleFieldTypes = new Set(FILL_ELIGIBLE_FIELD_TYPES);
   var fillStepResults = new Set(FILL_STEP_RESULTS);
   var fillErrorCodes = new Set(FILL_ERROR_CODES);
@@ -449,6 +450,9 @@
     }
     return Object.freeze({ writes: resolved, leftForUser });
   }
+  function isFieldOnlyWorldFailure(value) {
+    return isRecord2(value) && value.status === "FAILED" && value.reason === "FIELD_UNVERIFIED";
+  }
   function mapWorldWriteResult(value) {
     if (isRecord2(value)) {
       if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
@@ -456,6 +460,7 @@
       if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
         return { result: "MANUAL", errorCode: null };
       }
+      if (isFieldOnlyWorldFailure(value)) return { result: "FAILED", errorCode: FIELD_ONLY_FILL_ERROR, fieldOnly: true };
       if (value.status === "FAILED") {
         if (value.reason === "CANDIDATE_INVALID" || value.reason === "TARGET_INVALID") {
           return { result: "FAILED", errorCode: "FILL_TARGET_TRUST_LOST" };
@@ -500,7 +505,7 @@
       if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
       const mapped = mapWorldWriteResult(results[index]);
       steps[index] = { stepKey: steps[index].stepKey, result: mapped.result, errorCode: mapped.errorCode };
-      if (mapped.result === "FAILED") return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
+      if (mapped.result === "FAILED" && mapped.fieldOnly !== true) return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
     }
     if (results.length !== steps.length) return body(acquisition, steps, "FILL_INTERNAL");
     return body(acquisition, steps, null);
@@ -603,6 +608,7 @@
       const value = result;
       const write = writes[index];
       if (write && value?.status === "MANUAL" && value.reason === "NO_MATCHING_OPTION") notes[write.normalizedFieldKey] = "NO_MATCHING_OPTION";
+      if (write && value?.status === "FAILED" && value.reason === "FIELD_UNVERIFIED") notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
     });
     return notes;
   }
@@ -765,6 +771,7 @@
   // lib/browser-extension/panel-model.ts
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var LOCATION_NOT_MATCHED_NOTE = "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
+  var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
     "SPONSORSHIP",
@@ -835,7 +842,7 @@
         aiWritten: isAiWritten(answer),
         required: answer.required,
         state,
-        note: state === "LEFT_FOR_YOU" && notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : null
+        note: state !== "LEFT_FOR_YOU" ? null : notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : notes[answer.normalizedFieldKey] === "FIELD_UNVERIFIED" ? CHECK_FIELD_NOTE : null
       });
     });
   }

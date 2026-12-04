@@ -149,8 +149,7 @@ test("verified candidate projection keeps canonical order, puts attachments last
     }
   ];
 
-  // A widget that takes the file and empties its input ends the attachment as WRITE_FAILED,
-  // which stops the Fill: attachments go last so they never cost the user the other answers.
+  // Attachments go after every other answer, so they never cost the user the other answers.
   assert.deepEqual(projectVerifiedFillCandidates(candidates), [
     candidates[0],
     candidates[3],
@@ -159,6 +158,153 @@ test("verified candidate projection keeps canonical order, puts attachments last
     candidates[8],
     candidates[4]
   ]);
+});
+
+test("phone numbers go after the attachments: their widgets react most to Fill (Fix 1)", () => {
+  const scalar = (value: string) => ({ kind: "SCALAR" as const, value });
+  const candidates = [
+    { normalizedFieldKey: fieldKey(1), fieldFingerprint: "a".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Sam") },
+    { normalizedFieldKey: fieldKey(2), fieldFingerprint: "b".repeat(64), fieldType: "TEL" as const, proposal: scalar("+1 909 555 0100") },
+    {
+      normalizedFieldKey: fieldKey(3),
+      fieldFingerprint: "c".repeat(64),
+      fieldType: "FILE_UPLOAD" as const,
+      proposal: { kind: "DOCUMENT_REFERENCE" as const, artifactType: "RESUME" as const, documentId: "resume-1", contentHash: "f".repeat(64) }
+    },
+    { normalizedFieldKey: fieldKey(4), fieldFingerprint: "d".repeat(64), fieldType: "TEXTAREA" as const, proposal: scalar("Why I want to join") },
+    { normalizedFieldKey: fieldKey(5), fieldFingerprint: "e".repeat(64), fieldType: "TEL" as const, proposal: scalar("909 555 0101") }
+  ];
+  assert.deepEqual(
+    projectVerifiedFillCandidates(candidates).map((candidate) => candidate.normalizedFieldKey),
+    [fieldKey(1), fieldKey(4), fieldKey(3), fieldKey(2), fieldKey(5)]
+  );
+});
+
+test("a field-only failure (FIELD_UNVERIFIED) is one FAILED step that Fill went past (Fix 1)", () => {
+  const checkIt = { result: "FAILED", errorCode: "FILL_WRITE_FAILED" } as const;
+  // Completed: the phone's own widget changed it, and everything else was written.
+  const completed = {
+    fillAttemptId: ATTEMPT_ID,
+    outcome: "COMPLETED",
+    errorCode: null,
+    steps: [
+      { stepKey: stepKey(1), result: "FILLED", errorCode: null },
+      { stepKey: stepKey(2), ...checkIt },
+      { stepKey: stepKey(3), ...checkIt },
+      { stepKey: stepKey(4), result: "MANUAL", errorCode: null }
+    ]
+  } as const;
+  assert.deepEqual(
+    reconcileFillFinalization({ fillAttemptId: ATTEMPT_ID, persistedSteps: PERSISTED_IDENTITIES, assertion: completed }).steps
+      .map((step) => [step.status, step.redactedValueSummary, step.errorCategory]),
+    [
+      ["SUCCEEDED", "FILLED", null],
+      ["FAILED", "FAILED", "FILL_WRITE_FAILED"],
+      ["FAILED", "FAILED", "FILL_WRITE_FAILED"],
+      ["SKIPPED", "MANUAL", null]
+    ]
+  );
+  // Stopped later, in a field or before one, or by stale evidence: the field-only failure stays.
+  for (const [errorCode, steps] of [
+    ["FILL_UNEXPECTED_MUTATION", [
+      { stepKey: stepKey(1), ...checkIt },
+      { stepKey: stepKey(2), result: "FILLED", errorCode: null },
+      { stepKey: stepKey(3), result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION" },
+      { stepKey: stepKey(4), result: "NOT_ATTEMPTED", errorCode: null }
+    ]],
+    ["FILL_TARGET_TRUST_LOST", [
+      { stepKey: stepKey(1), result: "FILLED", errorCode: null },
+      { stepKey: stepKey(2), ...checkIt },
+      { stepKey: stepKey(3), result: "NOT_ATTEMPTED", errorCode: null },
+      { stepKey: stepKey(4), result: "NOT_ATTEMPTED", errorCode: null }
+    ]],
+    ["FILL_WRITE_FAILED", [
+      { stepKey: stepKey(1), ...checkIt },
+      { stepKey: stepKey(2), result: "FILLED", errorCode: null },
+      { stepKey: stepKey(3), result: "FILLED", errorCode: null },
+      { stepKey: stepKey(4), ...checkIt }
+    ]],
+    ["FILL_STALE", [
+      { stepKey: stepKey(1), ...checkIt },
+      { stepKey: stepKey(2), result: "NOT_ATTEMPTED", errorCode: null },
+      { stepKey: stepKey(3), result: "NOT_ATTEMPTED", errorCode: null },
+      { stepKey: stepKey(4), result: "NOT_ATTEMPTED", errorCode: null }
+    ]]
+  ] as const) {
+    const assertion = { fillAttemptId: ATTEMPT_ID, outcome: "STOPPED_EARLY", errorCode, steps };
+    assert.equal(
+      reconcileFillFinalization({ fillAttemptId: ATTEMPT_ID, persistedSteps: PERSISTED_IDENTITIES, assertion }).outcome,
+      "STOPPED_EARLY",
+      errorCode
+    );
+    assert.deepEqual(deriveTerminalFillAttemptOutcome({
+      state: "READY_FOR_USER_SUBMISSION",
+      fillAttemptId: ATTEMPT_ID,
+      errorCategory: errorCode,
+      canonicalStepKeys: steps.map((step) => step.stepKey),
+      steps: steps.map((step) => ({
+        stepKey: step.stepKey,
+        ...mapFillStepResultToPersistence({ result: step.result, errorCode: step.errorCode })
+      }))
+    }), { outcome: "STOPPED_EARLY", errorCode }, errorCode);
+  }
+  assert.deepEqual(deriveTerminalFillAttemptOutcome({
+    state: "READY_FOR_USER_SUBMISSION",
+    fillAttemptId: ATTEMPT_ID,
+    errorCategory: null,
+    canonicalStepKeys: completed.steps.map((step) => step.stepKey),
+    steps: completed.steps.map((step) => ({
+      stepKey: step.stepKey,
+      ...mapFillStepResultToPersistence({ result: step.result, errorCode: step.errorCode })
+    }))
+  }), { outcome: "COMPLETED", errorCode: null });
+
+  // Any other failure still ends the attempt: never in a completed one, never before the stop.
+  for (const assertion of [
+    { ...completed, steps: completed.steps.map((step, index) => index === 1 ? { ...step, errorCode: "FILL_UNEXPECTED_MUTATION" } : step) },
+    { ...completed, steps: completed.steps.map((step, index) => index === 1 ? { ...step, errorCode: "FILL_TARGET_TRUST_LOST" } : step) },
+    { ...completed, steps: completed.steps.map((step, index) => index === 3 ? { ...step, result: "NOT_ATTEMPTED" } : step) },
+    {
+      fillAttemptId: ATTEMPT_ID,
+      outcome: "STOPPED_EARLY",
+      errorCode: "FILL_INTERNAL",
+      steps: [
+        { stepKey: stepKey(1), result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION" },
+        { stepKey: stepKey(2), result: "FAILED", errorCode: "FILL_INTERNAL" },
+        { stepKey: stepKey(3), result: "NOT_ATTEMPTED", errorCode: null },
+        { stepKey: stepKey(4), result: "NOT_ATTEMPTED", errorCode: null }
+      ]
+    },
+    {
+      fillAttemptId: ATTEMPT_ID,
+      outcome: "STOPPED_EARLY",
+      errorCode: "FILL_STALE",
+      steps: [
+        { stepKey: stepKey(1), ...checkIt },
+        { stepKey: stepKey(2), result: "FAILED", errorCode: "FILL_STALE" },
+        { stepKey: stepKey(3), result: "NOT_ATTEMPTED", errorCode: null },
+        { stepKey: stepKey(4), result: "NOT_ATTEMPTED", errorCode: null }
+      ]
+    },
+    {
+      // A stopped attempt must show where it stopped.
+      fillAttemptId: ATTEMPT_ID,
+      outcome: "STOPPED_EARLY",
+      errorCode: "FILL_INTERNAL",
+      steps: [
+        { stepKey: stepKey(1), ...checkIt },
+        { stepKey: stepKey(2), result: "FILLED", errorCode: null },
+        { stepKey: stepKey(3), result: "FILLED", errorCode: null },
+        { stepKey: stepKey(4), result: "FILLED", errorCode: null }
+      ]
+    }
+  ]) {
+    assertDomainRejects(() => reconcileFillFinalization({
+      fillAttemptId: ATTEMPT_ID,
+      persistedSteps: PERSISTED_IDENTITIES,
+      assertion
+    }));
+  }
 });
 
 test("only a document reference fills a file upload, and a document reference fills nothing else", () => {
@@ -427,7 +573,8 @@ test("normal finalization rejects identity, coverage, order, and deterministic s
       { stepKey: stepKey(2), result: "FILLED", errorCode: null },
       ...validStopped.steps.slice(2)
     ] },
-    { ...validStopped, steps: validStopped.steps.map((step, index) => index === 1 ? { ...step, errorCode: "FILL_WRITE_FAILED" } : step) },
+    // A FAILED step whose code is neither the stop's nor the field-only one (Fix 1).
+    { ...validStopped, steps: validStopped.steps.map((step, index) => index === 1 ? { ...step, errorCode: "FILL_UNEXPECTED_MUTATION" } : step) },
     { ...validStopped, steps: validStopped.steps.map((step, index) => index === 2 ? { ...step, errorCode: "FILL_INTERNAL" } : step) },
     { ...validStopped, outcome: "COMPLETED", errorCode: null, steps: validStopped.steps },
     { ...validStopped, outcome: "UNKNOWN" }

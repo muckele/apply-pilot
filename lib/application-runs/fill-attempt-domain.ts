@@ -54,6 +54,17 @@ export type FillAttemptOutcome = (typeof FILL_ATTEMPT_OUTCOMES)[number];
 export type FillErrorCode = (typeof FILL_ERROR_CODES)[number];
 export type StoppedEarlyFillError = (typeof STOPPED_EARLY_FILL_ERRORS)[number];
 
+// Fix 1 (2026-12-03, the owner's Greenhouse run): a field whose own widget changed what Fill
+// wrote, with nothing outside that field touched (the protected world's FIELD_UNVERIFIED), fails
+// alone: "check this question". Fill goes on with the rest. Its step is FAILED with this code and
+// may stand anywhere before the end of an attempt, in a COMPLETED one too. A FAILED step with any
+// other code still ends the attempt.
+export const FIELD_ONLY_FILL_ERROR = "FILL_WRITE_FAILED" as const satisfies StoppedEarlyFillError;
+
+export function isFieldOnlyFillFailure(step: Readonly<{ result: unknown; errorCode: unknown }>): boolean {
+  return step.result === "FAILED" && step.errorCode === FIELD_ONLY_FILL_ERROR;
+}
+
 const eligibleFieldTypes = new Set<string>(FILL_ELIGIBLE_FIELD_TYPES);
 const fillStepResults = new Set<string>(FILL_STEP_RESULTS);
 const fillErrorCodes = new Set<string>(FILL_ERROR_CODES);
@@ -131,11 +142,15 @@ export function projectVerifiedFillCandidates(
       // Unticked is a checkbox's empty state, so an approved "no" has nothing to write.
       !(candidate.proposal.kind === "BOOLEAN" && candidate.proposal.value === false)
   );
-  // Attachments go last: a widget that takes the file and empties its input ends that step
-  // WRITE_FAILED, which stops the Fill, and it must not cost the user the other answers.
+  // Order: every other answer first, in form order, written answers included; then the
+  // attachments; then phone numbers, whose widgets (intl-tel-input on Greenhouse) react most to
+  // Fill's write. The location typeahead goes after all of these (fill-attempt.ts). A widget's
+  // reaction inside its own field now fails only that field (Fix 1), but a reaction anywhere else
+  // still stops the Fill, so what is worth most is written before the fragile widgets.
   return [
-    ...eligible.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD"),
-    ...eligible.filter((candidate) => candidate.fieldType === "FILE_UPLOAD")
+    ...eligible.filter((candidate) => candidate.fieldType !== "FILE_UPLOAD" && candidate.fieldType !== "TEL"),
+    ...eligible.filter((candidate) => candidate.fieldType === "FILE_UPLOAD"),
+    ...eligible.filter((candidate) => candidate.fieldType === "TEL")
   ];
 }
 
@@ -241,40 +256,45 @@ function hasUniqueValues(values: readonly string[]): boolean {
   return new Set(values).size === values.length;
 }
 
-function isValidStoppedStepPattern(
-  steps: readonly FillFinalizationStepAssertion[],
+// A step Fill went through: filled, kept, left to the user, or a field-only failure (Fix 1).
+function isWentThroughStep(step: Readonly<{ result: FillStepResult; errorCode: FillErrorCode | null }>): boolean {
+  return (successfulFillStepResults.has(step.result) && step.errorCode === null) || isFieldOnlyFillFailure(step);
+}
+
+export function isValidCompletedStepPattern(
+  steps: readonly Readonly<{ result: FillStepResult; errorCode: FillErrorCode | null }>[]
+): boolean {
+  return steps.length > 0 && steps.every(isWentThroughStep);
+}
+
+// Steps Fill went through, then the stop: at most one FAILED step with the stopping error, then
+// any NOT_ATTEMPTED steps. The stop is there: the FAILED step, or at least one NOT_ATTEMPTED.
+export function isValidStoppedStepPattern(
+  steps: readonly Readonly<{ result: FillStepResult; errorCode: FillErrorCode | null }>[],
   stoppingError: StoppedEarlyFillError
 ): boolean {
-  let tailStarted = false;
-  let failedCount = 0;
-
-  for (const step of steps) {
-    if (successfulFillStepResults.has(step.result)) {
-      if (tailStarted || step.errorCode !== null) return false;
-      continue;
-    }
-    if (step.result === "FAILED") {
-      if (tailStarted || step.errorCode !== stoppingError) return false;
-      tailStarted = true;
-      failedCount += 1;
-      continue;
-    }
-    if (step.result === "NOT_ATTEMPTED") {
-      if (step.errorCode !== null) return false;
-      tailStarted = true;
-      continue;
-    }
-    return false;
+  let end = steps.length;
+  while (end > 0 && steps[end - 1].result === "NOT_ATTEMPTED") {
+    if (steps[end - 1].errorCode !== null) return false;
+    end -= 1;
   }
-
-  return tailStarted && failedCount <= 1;
+  let stopped = end < steps.length;
+  if (end > 0 && steps[end - 1].result === "FAILED" && steps[end - 1].errorCode === stoppingError) {
+    end -= 1;
+    stopped = true;
+  }
+  if (!stopped) return false;
+  for (let index = 0; index < end; index += 1) {
+    if (!isWentThroughStep(steps[index])) return false;
+  }
+  return true;
 }
 
 export function isValidEvidenceStaleStopPattern(
   steps: readonly FillFinalizationStepAssertion[]
 ): boolean {
   return steps.some((step) => step.result === "NOT_ATTEMPTED") &&
-    steps.every((step) => step.result !== "FAILED") &&
+    steps.every((step) => step.result !== "FAILED" || isFieldOnlyFillFailure(step)) &&
     isValidStoppedStepPattern(steps, "FILL_STALE");
 }
 
@@ -310,9 +330,7 @@ export function reconcileFillFinalization(input: {
 
   if (
     assertion.outcome === "COMPLETED"
-      ? assertion.steps.some(
-          (step) => !successfulFillStepResults.has(step.result) || step.errorCode !== null
-        )
+      ? !isValidCompletedStepPattern(assertion.steps)
       : assertion.errorCode === "FILL_STALE"
         ? !isValidEvidenceStaleStopPattern(assertion.steps)
         : !isValidStoppedStepPattern(assertion.steps, assertion.errorCode as StoppedEarlyFillError)
@@ -430,8 +448,8 @@ export function deriveTerminalFillAttemptOutcome(input: unknown): TerminalFillAt
     }
 
     if (input.errorCategory === null) {
-      return steps.every(
-        (step) => successfulFillStepResults.has(step.result) && step.errorCategory === null
+      return isValidCompletedStepPattern(
+        steps.map((step) => ({ result: step.result, errorCode: step.errorCategory }))
       )
         ? { outcome: "COMPLETED", errorCode: null }
         : unavailableOutcome();

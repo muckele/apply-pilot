@@ -17,6 +17,7 @@ import {
   type VerifiedCurrentAnswerPacket
 } from "@/lib/application-runs/answer-packet-service";
 import { createApplicationRunFillAttemptService } from "@/lib/application-runs/fill-attempt";
+import { extensionUnreviewedFillKind } from "@/lib/application-runs/saved-answer-fill";
 import {
   FORM_INSPECTION_SCHEMA_VERSION,
   canonicalizeFormComparisonText,
@@ -883,10 +884,10 @@ test("owner-safe choice projection preserves the pinned packet hash and exact re
     inspectionReport: choiceInspection
   }));
 
-  // Pinned for classifier v5 (location typeahead). The v4 pin was ab1dc21d…, the v3 pin 949d8f7a…,
-  // the v2 pin 39c13d14… and the v1
+  // Pinned for classifier v6 (work-from location). The v5 pin was bb44f93f…, the v4 pin ab1dc21d…,
+  // the v3 pin 949d8f7a…, the v2 pin 39c13d14… and the v1
   // pin d8a1d062…; the radio field stays excluded, so the only input change is the version.
-  assert.equal(first.packetHash, "bb44f93f71001fb16e06383194849d63f26882a8eab625665def8e0d754d0270");
+  assert.equal(first.packetHash, "8ab9ccabdb27322492c4d9ae24400d2ac81dda032bbb03538f246ad18b5a5ae8");
   assert.deepEqual(first.packet.answers[0].choices, [
     {
       key: "a9c9e34d4cb7ae5e7596dd4f6f096bd7f0ca2f8bec27df13977ef599a51badc7",
@@ -2329,4 +2330,100 @@ test("a Location typeahead is proposed from the saved Location answer; other typ
   assert.equal(school.disposition, "UNSUPPORTED");
   assert.equal(school.dispositionReason, "UNSUPPORTED_CONTROL");
   assert.equal(school.proposal, null);
+});
+
+// Fix 3 (2026-12-03, the owner's Figma form on Greenhouse): "From where do you intend to work?"
+// (help "Please list city and state. (ie: San Francisco, CA)") and similar text questions take the
+// saved Location line as "City, ST". An extension Fill types it without a separate OK, like the
+// other saved answers.
+test("where the applicant will work from is filled from the saved Location line, as City, ST", async () => {
+  for (const [saved, country, expected] of [
+    ["Fontana, CA", "United States", "Fontana, CA"],
+    ["Fontana, California", "United States", "Fontana, CA"],
+    ["Toronto,  Ontario", "Canada", "Toronto, ON"],
+    ["Washington, District of Columbia", "United States", "Washington, DC"],
+    ["London, England", "United Kingdom", "London, England"],
+    ["United States", "United States", "United States"],
+    // Security review F3: a region is shortened only in its own country.
+    ["Tbilisi, Georgia", "Georgia", "Tbilisi, Georgia"],
+    ["Harper, Maryland", "Liberia", "Harper, Maryland"],
+    ["Toronto, Ontario", "United States", "Toronto, Ontario"],
+    ["Fontana, California", null, "Fontana, California"]
+  ] as const) {
+    // One location question per form: two fields asking the same thing are ambiguous.
+    for (const [question, helpText, key] of [
+      ["From where do you intend to work? *", "Please list city and state. (ie: San Francisco, CA)", "from where do you intend to work"],
+      ["Current location (City, State)", null, "current location (city, state)"]
+    ] as const) {
+      const database = new FakeAnswerPacketDatabase({
+        vault: [
+          vaultRow("v-city", "CONTACT", "City", "Fontana"),
+          ...(country === null ? [] : [vaultRow("v-country", "CONTACT", "Country", country)]),
+          vaultRow("v-location", "CONTACT", "Location", saved)
+        ]
+      });
+      await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+        inspectionReport: report([field({ question, helpText, fieldType: "TEXT", autocomplete: null })])
+      }));
+      const answer = database.state.packetAnswers.find((row) => String(row.normalizedQuestion).startsWith(key));
+      assert.ok(answer, `no packet answer for ${key}`);
+      assert.equal(answer.classification, "CONTACT", `${saved}: ${key}`);
+      assert.equal(answer.semanticFieldKey, "contact.location", `${saved}: ${key}`);
+      assert.equal(answer.disposition, "PROPOSABLE", `${saved}: ${key}`);
+      assert.equal(answer.sourceType, "ANSWER_VAULT");
+      assert.deepEqual(answer.sourceIds, ["v-location"]);
+      assert.deepEqual(answer.proposal, { kind: "SCALAR", value: expected }, `${saved}: ${key}`);
+      assert.equal(
+        extensionUnreviewedFillKind({
+          sourceType: answer.sourceType as string,
+          sourceIds: answer.sourceIds as string[],
+          classification: answer.classification as string,
+          fieldType: answer.fieldType as string,
+          proposal: answer.proposal
+        }, { resumeVersionId: null, coverLetterVersionId: null }),
+        "SAVED_ANSWER"
+      );
+    }
+  }
+});
+
+test("changing only the saved Country makes a City, ST answer's packet stale (re-check R4)", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-country", "CONTACT", "Country", "United States"),
+      vaultRow("v-location", "CONTACT", "Location", "Tbilisi, Georgia")
+    ]
+  });
+  const packetService = service(database);
+  const inspectionReport = report([field({ question: "Current location (City, State)", fieldType: "TEXT", autocomplete: null })]);
+  await packetService.publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport }));
+  const answer = () => database.state.packetAnswers.at(-1);
+  assert.deepEqual(answer()?.proposal, { kind: "SCALAR", value: "Tbilisi, GA" });
+
+  const country = database.state.vault.find((row) => row.id === "v-country")!;
+  country.answer = "Georgia";
+  country.updatedAt = new Date("2026-08-24T00:00:00.000Z");
+  const changed = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport,
+    expectedStateVersion: 5,
+    expectedFormInspectionVersion: 1,
+    expectedAnswerPacketVersion: 1
+  }));
+  assert.equal(changed.replayed, false, "not a replay: the Country the answer depends on changed");
+  assert.notEqual(database.state.packets[1].inputHash, database.state.packets[0].inputHash);
+  assert.deepEqual(answer()?.proposal, { kind: "SCALAR", value: "Tbilisi, Georgia" });
+});
+
+test("a relocation question is not answered from the saved Location line", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [vaultRow("v-location", "CONTACT", "Location", "Fontana, California")]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport: report([
+      field({ question: "Where are you willing to relocate?", fieldType: "TEXT", autocomplete: null })
+    ])
+  }));
+  const answer = answerFor(database, "where are you willing to relocate?");
+  assert.equal(answer.classification, "RELOCATION");
+  assert.notDeepEqual(answer.sourceIds, ["v-location"]);
 });

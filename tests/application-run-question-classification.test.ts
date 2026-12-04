@@ -33,7 +33,9 @@ test("classifier exports the complete closed V1 value sets and version", () => {
   // Version 2: contact fields are proposable from confirmed applicant details (D034).
   // Version 3: QA-1 (D039) adds more labels and the applicant's own saved answers.
   // Version 4: QA-2c reads a combined "Resume/CV" upload label as the résumé.
-  assert.equal(CLASSIFIER_VERSION, 5);
+  // Version 5: the location typeahead's labels and format help.
+  // Version 6: where the applicant will work from is their saved location.
+  assert.equal(CLASSIFIER_VERSION, 6);
   assert.deepEqual(APPLICATION_QUESTION_CLASSIFICATIONS, [
     "CONTACT",
     "PROFESSIONAL_LINK",
@@ -3254,5 +3256,73 @@ test("someone else's contact details are never proposable", () => {
   ];
   for (const [question, overrides] of cases) {
     assert.notEqual(classify(question, overrides).permittedDisposition, "PROPOSABLE", question);
+  }
+});
+
+// Version 6 (2026-12-03, the owner's Figma form on Greenhouse): where the applicant will work from
+// is their own saved location. Relocation questions stay relocation, and anything about someone
+// else's place, an office, or another meaning in the help stays out.
+test("where the applicant will work from is their saved location", () => {
+  const location = { classification: "CONTACT", semanticFieldKey: "contact.location", permittedDisposition: "PROPOSABLE", dispositionReason: null };
+  const cases: ReadonlyArray<readonly [string, string | null]> = [
+    ["From where do you intend to work? ", "Please list city and state. (ie: San Francisco, CA)"],
+    ["From where do you intend to work?*", null],
+    ["Where do you intend to work from?", null],
+    ["Where do you plan to work from?", null],
+    ["Where will you be working from?", null],
+    ["Where will you work from?", null],
+    ["Where are you working from?", null],
+    ["Where are you located?", "Please list city and state (e.g. Austin, TX)"],
+    ["Current location (City, State)", null],
+    ["Current location (City, State, Country)", null],
+    ["Location", "City and state, for example Austin, Texas"],
+    // Re-check R2: a react-select placeholder named as help is not about the job.
+    ["Location (City)", "Start typing to search"]
+  ];
+  for (const [question, helpText] of cases) {
+    assert.deepEqual(classify(question, { helpText }), location, `${question} | ${helpText}`);
+  }
+  // Re-check R2: the job's words in a section heading don't block a plain Location field.
+  assert.deepEqual(classify("Location", { sectionHeading: "About the role" }), location);
+});
+
+test("relocation, other people's places, offices and other meanings in the help never become the saved location", () => {
+  assert.deepEqual(classify("Where are you willing to relocate?"), {
+    classification: "RELOCATION",
+    semanticFieldKey: "relocation.willingness",
+    permittedDisposition: "PROPOSABLE",
+    dispositionReason: null
+  });
+  for (const [question, helpText] of [
+    ["Where will your manager work from?", null],
+    ["Where is your reference located?", null],
+    ["Work location", null],
+    ["Office location", null],
+    ["Which office will you work from?", null],
+    ["Work phone", null],
+    ["From where do you intend to work?", "Please list your manager's city and state"],
+    ["From where do you intend to work?", "Please list city and state (ie: your reference's office)"],
+    ["From where do you intend to work?", "Please list city and state (ie: your manager)"],
+    ["From where do you intend to work?", "Please list city and state (ie: office location)"],
+    ["From where do you intend to work?", "Please list city and state (ie: Austin, TX, phone 555 0100)"],
+    ["From where do you intend to work?", "Please list city and state. Also: do you need sponsorship?"],
+    ["From where do you intend to work?", "Do you need sponsorship to work there?"],
+    // Security review F1: moving, a future place, or the job's own place.
+    ["From where do you intend to work?", "If you plan to relocate, list your new city and state"],
+    ["Where will you be working from?", "If relocating, enter the city you will move to"],
+    ["Where will you be working from?", "Tell us if you plan to relocate"],
+    ["Location", "Enter the city and state where the role is based, e.g. Austin TX"],
+    ["Location", "If relocating, enter the city you will move to"],
+    ["Current location (City, State)", "Where will you be once hired?"],
+    // Re-check R1: a "work from" question takes only format help.
+    ["Where will you be working from?", "If you are changing cities, list your new city and state"],
+    ["Where will you be working from?", "List the city you will live in once you join us"],
+    ["Where will you be working from?", "Where you will be after your transfer"],
+    ["From where do you intend to work?", "Your home office address"],
+    ["Location", "City where you'll commute to"]
+  ] as const) {
+    const result = classify(question, { helpText });
+    assert.notEqual(result.semanticFieldKey, "contact.location", `${question} | ${helpText}`);
+    assert.notEqual(result.classification, "CONTACT", `${question} | ${helpText}`);
   }
 });

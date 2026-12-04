@@ -521,6 +521,34 @@ test("in-field protected failures map closed errors onto only the current step",
   }
 });
 
+test("a field-only failure (FIELD_UNVERIFIED) fails that step and the Fill goes on (Fix 1)", async () => {
+  const value = harness({
+    writes: [{ status: "FAILED", reason: "FIELD_UNVERIFIED" }, { status: "FILLED" }, { status: "FILLED" }]
+  });
+  await value.execute();
+  assert.equal(value.writeRequests.length, 3, "every field is still written");
+  assert.equal(value.finalizations[0].outcome, "COMPLETED");
+  assert.equal(value.finalizations[0].errorCode, null);
+  assert.deepEqual(value.finalizations[0].steps, [
+    { stepKey: `fill:${ATTEMPT_ID}:${FIELD_KEYS[0]}`, result: "FAILED", errorCode: "FILL_WRITE_FAILED" },
+    { stepKey: `fill:${ATTEMPT_ID}:${FIELD_KEYS[1]}`, result: "FILLED", errorCode: null },
+    { stepKey: `fill:${ATTEMPT_ID}:${FIELD_KEYS[2]}`, result: "FILLED", errorCode: null }
+  ]);
+  // A later stop still stops, keeping the field-only failure before it.
+  const stopped = harness({
+    writes: [{ status: "FAILED", reason: "FIELD_UNVERIFIED" }, { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" }]
+  });
+  await stopped.execute();
+  assert.equal(stopped.writeRequests.length, 2);
+  assert.equal(stopped.finalizations[0].outcome, "STOPPED_EARLY");
+  assert.equal(stopped.finalizations[0].errorCode, "FILL_UNEXPECTED_MUTATION");
+  assert.deepEqual(stopped.finalizations[0].steps.map((step) => [step.result, step.errorCode]), [
+    ["FAILED", "FILL_WRITE_FAILED"],
+    ["FAILED", "FILL_UNEXPECTED_MUTATION"],
+    ["NOT_ATTEMPTED", null]
+  ]);
+});
+
 test("target loss between fields is a pre-field trust stop with no second writer call", async () => {
   const value = harness({
     targetUrlAfterWrite: "https://jobs.example.test/changed",

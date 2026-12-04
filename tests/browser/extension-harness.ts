@@ -21,7 +21,7 @@ import {
   createPublishApplicationRunFormInspectionRouteHandlers
 } from "@/lib/application-runs/http/form-inspection";
 import { createApplicationRunActorResolver } from "@/lib/application-runs/http/run-actor";
-import { FILL_ELIGIBLE_FIELD_TYPES } from "@/lib/application-runs/fill-attempt-domain";
+import { FILL_ELIGIBLE_FIELD_TYPES, projectVerifiedFillCandidates } from "@/lib/application-runs/fill-attempt-domain";
 import { buildNormalizedApplicationFormInspection } from "@/lib/application-runs/form-inspection";
 import { parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { draftedPacketAnswer, writtenAnswerDraftsFor, type WrittenAnswerDrafts } from "@/lib/application-runs/written-answer-packet";
@@ -392,11 +392,19 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
       const packet = packetFor(run);
       const attemptId = randomUUID();
       const fields = run.normalized!.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
-      // As the real server: a file field only for a client that attaches documents, and last.
-      const eligibleFields = packet.answers
+      // As the real server: a file field only for a client that attaches documents, in the
+      // server's own order (attachments after the other answers, phone numbers after those).
+      const offered = packet.answers
         .filter((answer) => answer.proposal !== null)
-        .filter((answer) => answer.proposal?.kind !== "DOCUMENT_REFERENCE" || input.attachDocuments === true)
-        .sort((left, right) => Number(left.fieldType === "FILE_UPLOAD") - Number(right.fieldType === "FILE_UPLOAD"))
+        .filter((answer) => answer.proposal?.kind !== "DOCUMENT_REFERENCE" || input.attachDocuments === true);
+      const ordered = projectVerifiedFillCandidates(offered.map((answer) => ({
+        normalizedFieldKey: answer.normalizedFieldKey,
+        fieldFingerprint: "0".repeat(64),
+        fieldType: answer.fieldType,
+        proposal: answer.proposal as never
+      })));
+      const eligibleFields = ordered
+        .map((candidate) => offered.find((answer) => answer.normalizedFieldKey === candidate.normalizedFieldKey)!)
         .map((answer) => {
           const field = fields.find((candidate) => candidate.normalizedFieldKey === answer.normalizedFieldKey)!;
           return {

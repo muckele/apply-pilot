@@ -314,15 +314,17 @@ test("a replaced input means nothing is attached", async () => {
   }
 });
 
-test("a widget that refuses the file returns WRITE_FAILED: its listeners may already have the bytes", async () => {
+test("a widget that refuses the file fails that field (its listeners may already have the bytes), and nothing else", async () => {
   const value = await fileFixture();
   try {
+    // Fix 1: the widget emptied its own input and changed nothing else, so only this field
+    // failed. It maps to FILL_WRITE_FAILED like WRITE_FAILED: possibly delivered, never sent again.
     assert.deepEqual(
       await value.session.writeCandidateField(
         value.correlated.candidate,
         requestFor(fieldFor(value, "Writing sample"), fileProposal())
       ),
-      { status: "FAILED", reason: "WRITE_FAILED" }
+      { status: "FAILED", reason: "FIELD_UNVERIFIED" }
     );
     assert.deepEqual(await attachedFiles(value.page, "refusing"), []);
     assertNoInteractionAuthority(await value.traps());

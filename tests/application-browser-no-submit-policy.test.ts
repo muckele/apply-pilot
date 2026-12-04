@@ -38,8 +38,8 @@ const BASELINE_MISMATCH_MESSAGE =
  * included in that reviewed change. Manual editing is intentional friction.
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
-  [SESSION_PATH]: "0ea5753c8eb78e09f99a868bd69e752fa4494debd3ccaf0d53a06395106c3b32",
-  [WORLD_PATH]: "7775794aac6e8d72f3334da48ced023d83ecaf9b889e18241be7199519ee9d1e"
+  [SESSION_PATH]: "0226e120f459a5107b845ff63e90037e585eedc70e4996df2b756d8271794068",
+  [WORLD_PATH]: "0842941c7d312e35240e31bc1ee406c5a06d5640948d083ccc200f57f9c25a00"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [

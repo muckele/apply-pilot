@@ -41,8 +41,9 @@ export type FillGateCode = (typeof FILL_GATE_CODES)[number];
 
 export type FieldResult = "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" | "NOT_ATTEMPTED";
 // Why the page left a field for the user, when the reason is worth saying: the location
-// typeahead found no single suggestion matching the saved location.
-export type FieldNote = "NO_MATCHING_OPTION";
+// typeahead found no single suggestion matching the saved location, or the field's own widget
+// changed what Fill typed so it couldn't be confirmed (Fix 1).
+export type FieldNote = "NO_MATCHING_OPTION" | "FIELD_UNVERIFIED";
 
 export type FillOutcome =
   | Readonly<{
@@ -77,6 +78,7 @@ function fieldNotes(writes: readonly WorldWriteRequest[], results: readonly unkn
     const value = result as { status?: unknown; reason?: unknown } | null;
     const write = writes[index];
     if (write && value?.status === "MANUAL" && value.reason === "NO_MATCHING_OPTION") notes[write.normalizedFieldKey] = "NO_MATCHING_OPTION";
+    if (write && value?.status === "FAILED" && value.reason === "FIELD_UNVERIFIED") notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
   });
   return notes;
 }

@@ -143,7 +143,15 @@ const HIGHLIGHT = "3px solid #d97706";
             result = world.writeCandidateField({ candidateId, request });
           }
           results.push(result);
-          if ((result as { status?: unknown } | null)?.status === "FAILED") break;
+          // Go on only after a known answer: filled, kept, left to the user, or a field-only
+          // failure (FIELD_UNVERIFIED: the world proved nothing outside that field changed, so
+          // the field is left for the user to check). Anything else stops here.
+          const outcome = result as { status?: unknown; reason?: unknown } | null;
+          const goesOn = outcome?.status === "FILLED" ||
+            outcome?.status === "PRESERVED_EXISTING" ||
+            (outcome?.status === "MANUAL" && (outcome.reason === "UNWRITABLE" || outcome.reason === "NO_MATCHING_OPTION")) ||
+            (outcome?.status === "FAILED" && outcome.reason === "FIELD_UNVERIFIED");
+          if (!goesOn) break;
         }
         return { verified: true, results };
       }

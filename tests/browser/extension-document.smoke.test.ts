@@ -83,13 +83,24 @@ function documentRequests(runId: string) {
   return harness.records.filter((record) => record.path.startsWith(`/api/application-runs/${runId}/fill-attempt/documents/`));
 }
 
-test("Greenhouse-shaped form: Apply attaches the approved résumé, last, with its exact bytes", async () => {
+// The résumé's step and where it came in the Fill: after every other answer, then the phone.
+function resumeStep(runId: string, finalize: Finalize): { result: string; index: number; last: string } {
+  const fields = harness.runs.get(runId)!.normalized!.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
+  const fieldOf = (stepKey: string) => fields.find((field) => stepKey.endsWith(`:${field.normalizedFieldKey}`))!;
+  const index = finalize.steps.findIndex((step) => fieldOf(step.stepKey).fieldType === "FILE_UPLOAD");
+  return { result: finalize.steps[index].result, index, last: fieldOf(finalize.steps.at(-1)!.stepKey).fieldType };
+}
+
+test("Greenhouse-shaped form: Apply attaches the approved résumé, after the other answers and before the phone, with its exact bytes", async () => {
   const before = documentRequests(RUN_IDS.greenhouse).length;
   const applyPage = await harness.openApplyPage();
   const tab = await harness.pressApply(applyPage, "apply-greenhouse");
   const finalize = await finalizedRun(RUN_IDS.greenhouse);
   assert.equal(finalize.outcome, "COMPLETED");
-  assert.equal(finalize.steps.at(-1)?.result, "FILLED", "the résumé is the last step");
+  const resume = resumeStep(RUN_IDS.greenhouse, finalize);
+  assert.equal(resume.result, "FILLED");
+  assert.equal(resume.index, finalize.steps.length - 2, "the résumé comes just before the phone");
+  assert.equal(resume.last, "TEL", "the phone, whose widget reacts most, goes last");
   assert.deepEqual(await attached(tab, "resume"), approvedResume());
   assert.equal(await tab.inputValue("#first_name"), "Sam");
   assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
@@ -149,7 +160,7 @@ test("an input that already holds the applicant's own file is kept", async () =>
   const tab = await harness.pressApply(applyPage, "apply-greenhouse");
   const finalize = await finalizedRun(RUN_IDS.greenhouse);
   assert.equal(finalize.outcome, "COMPLETED");
-  assert.equal(finalize.steps.at(-1)?.result, "PRESERVED_EXISTING");
+  assert.equal(resumeStep(RUN_IDS.greenhouse, finalize).result, "PRESERVED_EXISTING");
   const kept = await attached(tab, "resume") as { count: number; name: string };
   assert.equal(kept.count, 1);
   assert.equal(kept.name, "my-own-resume.pdf");

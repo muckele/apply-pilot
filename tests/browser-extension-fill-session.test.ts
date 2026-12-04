@@ -375,6 +375,23 @@ test("a location the form's suggestions didn't match is noted for the panel", as
   assert.deepEqual(h.finalized().steps.map((step) => step.result), ["MANUAL"]);
 });
 
+test("a field whose own widget changed Fill's answer is noted, and the Fill completes (Fix 1)", async () => {
+  const h = harness();
+  h.tab.write = async (writes) => {
+    h.log.push(`write:${writes.length}`);
+    return { verified: true, results: [{ status: "FAILED", reason: "FIELD_UNVERIFIED" }] };
+  };
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.equal(outcome.phase, "FILLED");
+  if (outcome.phase !== "FILLED") return;
+  assert.deepEqual(outcome.fieldResults, { [KEY_NAME]: "FAILED" });
+  assert.deepEqual(outcome.fieldNotes, { [KEY_NAME]: "FIELD_UNVERIFIED" });
+  assert.equal(outcome.stoppedCode, null);
+  assert.equal(h.finalized().outcome, "COMPLETED");
+  const steps = h.finalized().steps as unknown as Array<{ result: string; errorCode: string | null }>;
+  assert.deepEqual(steps.map((step) => [step.result, step.errorCode]), [["FAILED", "FILL_WRITE_FAILED"]]);
+});
+
 test("a filled field carries no note", async () => {
   const h = harness();
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
