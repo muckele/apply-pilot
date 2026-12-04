@@ -196,36 +196,84 @@ export function namedCountry(value: string): string | null {
   return partCountry(tokens(value));
 }
 
+// A state or province code that is also the code of a country Fill knows (Israel's IL, Germany's
+// DE, India's IN, the Netherlands' NL…) names neither (focused review 1): "Tel Aviv, IL" is not
+// Illinois. "CA" stays California, the owner's ruling ("San Francisco, CA" is the United States).
+const AMBIGUOUS_REGION_CODES = new Set(
+  COUNTRY_PHRASES
+    .map(([code]) => code.toLowerCase())
+    .filter((code) => code !== "ca" && (US_STATE_CODES.has(code) || CA_PROVINCE_CODES.has(code)))
+);
+
+function isAmbiguousRegionCode(words: readonly string[] | undefined): boolean {
+  return words !== undefined && words.length === 1 && AMBIGUOUS_REGION_CODES.has(words[0]);
+}
+
+function regionCountry(words: readonly string[] | undefined): string | null {
+  return words === undefined || isAmbiguousRegionCode(words) ? null : partRegionCountry(words);
+}
+
+// The countries one place of a location names (its whole parts, and names inside other parts), or
+// null when the place is unclear.
+function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named: Set<string>; inside: Set<string> }> | null {
+  const named = new Set<string>();
+  const inside = new Set<string>();
+  for (let index = 0; index < parts.length; index += 1) {
+    const words = parts[index];
+    const region = regionCountry(words);
+    if (region !== null) {
+      named.add(region);
+      continue;
+    }
+    if (isAmbiguousRegionCode(words)) continue;
+    const country = partCountry(words);
+    if (country !== null) {
+      const next = parts[index + 1];
+      const nextRegion = regionCountry(next);
+      const afterNext = parts[index + 2];
+      // A one-word town named like a country right before its state, which ends the place or is
+      // followed only by its own country ("Mexico, MO", "Mexico, MO, United States").
+      if (
+        words.length === 1 &&
+        nextRegion !== null &&
+        (afterNext === undefined || (partCountry(afterNext) === nextRegion && parts[index + 3] === undefined))
+      ) continue;
+      // A country right before a code that may be another country's ("Peru, IN") is unclear,
+      // unless the code is that country's own ("Germany, DE").
+      if (isAmbiguousRegionCode(next) && next![0] !== country.toLowerCase()) return null;
+      named.add(country);
+      continue;
+    }
+    for (const code of extractQuestionJurisdictions(words.join(" "))) inside.add(code);
+    if (words.includes("us")) inside.add("US");
+  }
+  return { named, inside };
+}
+
 // The one country a job's location names ("United States", "Remote - US", "London, UK",
 // "San Francisco, CA", "Toronto, ON"), or null when it names none ("Remote") or more than one.
 // - A country counts only as a whole part of the location (security review 1): "New South Wales"
 //   and "Northern Ireland" name no country, and a part that holds another country's name inside it
 //   makes the location too unclear to use. In a location, a bare "US" is the country, never the
 //   pronoun.
-// - A US state or Canadian province, by code or name, names its country (re-check R3).
-// - A town named like a country right before its state or province ("Mexico, MO", "Peru, IN") is
-//   that town, not the country (re-check R4).
+// - A US state or Canadian province, by code or name, names its country (re-check R3), except a
+//   code that is also a country's code (focused review 1).
+// - A town named like a country right before its state or province ("Mexico, MO") is that town,
+//   not the country (re-check R4).
+// - Several places ("New York, NY; London") must each name a country, all the same one.
 export function jobLocationCountry(location: string | null): string | null {
   if (location === null) return null;
+  const places = location
+    .split(LOCATION_PLACE_SEPARATORS)
+    .map((place) => place.split(LOCATION_PART_SEPARATORS).map(tokens).filter((words) => words.length > 0))
+    .filter((parts) => parts.length > 0);
   const named = new Set<string>();
   const inside = new Set<string>();
-  for (const place of location.split(LOCATION_PLACE_SEPARATORS)) {
-    const parts = place.split(LOCATION_PART_SEPARATORS).map(tokens).filter((words) => words.length > 0);
-    parts.forEach((words, index) => {
-      const region = partRegionCountry(words);
-      if (region !== null) {
-        named.add(region);
-        return;
-      }
-      const country = partCountry(words);
-      if (country !== null) {
-        const next = parts[index + 1];
-        if (next === undefined || partRegionCountry(next) === null) named.add(country);
-        return;
-      }
-      for (const code of extractQuestionJurisdictions(words.join(" "))) inside.add(code);
-      if (words.includes("us")) inside.add("US");
-    });
+  for (const parts of places) {
+    const found = placeCountries(parts);
+    if (found === null || (places.length > 1 && found.named.size === 0)) return null;
+    for (const code of found.named) named.add(code);
+    for (const code of found.inside) inside.add(code);
   }
   if (named.size !== 1) return null;
   const [country] = [...named];

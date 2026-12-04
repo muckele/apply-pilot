@@ -644,7 +644,13 @@ test("a call after every wait has passed settles at once, closing the list Fill 
 // fieldset around them, is the phone's own Country picker: never picked (the page moves the cursor
 // into the phone box when one is chosen). The other dropdowns still fill.
 test("a Country dropdown in the same section as a phone box, with no phone fieldset, is never picked", async () => {
-  for (const wrapInFieldset of [false, true]) {
+  // Focused review 5: a yes/no question about working in a country is no Country picker, even
+  // worded without "Are you…".
+  for (const [wrapInFieldset, workLabel] of [
+    [false, WORK_AUTH],
+    [true, WORK_AUTH],
+    [false, "Legally authorized to work in this country?"]
+  ] as const) {
     const fixture = await openForm(greenhouseForm({
       wrapInFieldset,
       fields: [
@@ -655,7 +661,7 @@ test("a Country dropdown in the same section as a phone box, with no phone field
           label: "Location (City)",
           field: { id: "candidate-location", kind: "async", options: [...LOCATIONS], placeholder: "", hideDropdownIndicator: true, clearable: true, delayMs: 300 }
         },
-        workAuthField()
+        { kind: "select", label: workLabel, field: { id: "question_1004", kind: "fixed", options: [...YES_NO] } }
       ]
     }));
     try {
@@ -670,7 +676,7 @@ test("a Country dropdown in the same section as a phone box, with no phone field
       assert.equal(await fixture.page.evaluate(() => document.activeElement?.id), "first_name");
       // A yes/no question about the job's country, and the location, are not Country pickers.
       assert.deepEqual((await writeSelect(fixture, "Location (City)*", "Fontana, CA")).result, { status: "FILLED" }, String(wrapInFieldset));
-      assert.deepEqual((await writeSelect(fixture, WORK_AUTH_READ, "Yes")).result, { status: "FILLED" }, String(wrapInFieldset));
+      assert.deepEqual((await writeSelect(fixture, `${workLabel}*`, "Yes")).result, { status: "FILLED" }, workLabel);
       assert.equal((await shown(fixture, "country")).value, null);
       assertNothingElse(await traps(fixture), fixture, { focus: before.focus });
     } finally {

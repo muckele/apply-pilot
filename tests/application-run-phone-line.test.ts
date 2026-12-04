@@ -41,6 +41,15 @@ test("a number that already has a country code, an unknown country or an unusual
     ["909 555 0100", "Atlantis"],
     ["909 555 0100", "California"],
     ["909 555 0100", "Remote"],
+    // Focused review 3: another country's code already in front, or a number that can't be the
+    // saved country's, is never given a second code.
+    ["44 7700 900123", "Germany"],
+    ["33 6 12 34 56 78", "Germany"],
+    ["1 909 555 0100", "United Kingdom"],
+    ["4930 123456", "United States"],
+    ["7700 900123", "United States"],
+    ["909 155 0100", "United States"],
+    ["123456 / 654321", "United Kingdom"],
     // Anything but digits, spaces and phone punctuation.
     ["909 555 0100 ext. 12", "United States"],
     ["909 555 0100 x12", "United States"],

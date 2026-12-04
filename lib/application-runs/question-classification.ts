@@ -4543,17 +4543,36 @@ const SAVED_ANSWER_NEGATION_TOKENS = [
   "not", "no", "never", "nor", "neither", "without", "unable", "cannot", "cant", "dont", "doesnt",
   "isnt", "arent", "wont", "wouldnt", "t", "nt"
 ] as const;
-// And words that do it with no negation at all (re-check R2): "Are you exempt from needing
-// sponsorship?", "Is sponsorship unnecessary for you?", "free from", "independent of".
+// And words that do it with no negation at all (re-check R2, focused review 2): "Are you exempt
+// from needing sponsorship?", "Is sponsorship unnecessary for you?", "Do you lack
+// authorization…?", "absent sponsorship", "optional", "free from", "independent of".
 const SAVED_ANSWER_REVERSING_TOKENS = [
-  "exempt", "exempted", "exemption", "exemptions", "unnecessary", "unneeded", "needless"
+  "exempt", "exempted", "exemption", "exemptions", "unnecessary", "unneeded", "needless", "lack", "lacks",
+  "lacking", "absent", "absence", "optional", "unauthorized", "unauthorised", "ineligible", "waive", "waived",
+  "waiver", "waivable"
 ] as const;
 const SAVED_ANSWER_REVERSING_PHRASES: readonly Tokens[] = [
   ["free", "from"],
   ["free", "of"],
   ["independent", "of"],
-  ["independently", "of"]
+  ["independent", "from"],
+  ["independently", "of"],
+  ["independently", "from"]
 ];
+// Help that only says how to answer ("Please answer Yes or No", "Select one"). Any other help on a
+// work-authorization or sponsorship question keeps it for the applicant (focused review 2): help
+// can turn the question around in words no list can foresee ("Select Yes only if you are already
+// authorized").
+const SAVED_ANSWER_FORMAT_HELP_TOKENS = new Set([
+  "please", "answer", "select", "choose", "pick", "one", "option", "an", "a", "yes", "no", "or", "y", "n",
+  "question", "below", "from", "the", "list",
+  // "Yes/No" and "Y/N" read with the slash joining the words.
+  "yesno", "noyes", "yn"
+]);
+
+function isAnswerFormatHelp(tokens: Tokens): boolean {
+  return withoutTrailingAnswerList(tokens).every((token) => SAVED_ANSWER_FORMAT_HELP_TOKENS.has(token));
+}
 // A trailing list of the two answers ("(Yes/No)", "Yes or No", "Y/N") names the choices; it is
 // not the question asked the other way round (re-check R7).
 const SAVED_ANSWER_TRAILING_ANSWER_LISTS: readonly Tokens[] = [
@@ -4592,10 +4611,12 @@ function savedAnswerMeaning(
   let found = false;
   const conflicting = { conflicting: true, found: false } as const;
   // Help can turn the question around too ("Visa sponsorship required?" with "Answer Yes if you do
-  // not require sponsorship"): any negation in it keeps these two for the applicant (re-check R2).
+  // not require sponsorship"): help other than the answers' format keeps these two for the
+  // applicant (re-check R2, focused review 2). A generic label's help is its question, read below.
   if (
     (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
-    turnsSavedAnswerAround(evidence.help)
+    !isGenericQuestion(evidence.question) &&
+    !isAnswerFormatHelp(evidence.help)
   ) return conflicting;
   for (const tokens of lanes) {
     if (namesAnotherProtectedTopic(result.semanticFieldKey ?? "", tokens)) return conflicting;

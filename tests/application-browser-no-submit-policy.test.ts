@@ -1182,7 +1182,11 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
 // - (re-check R5) each key send is a statement directly under its guard `if`, with no loop
 //   between; ArrowDown is sent at one place only, where Fill first starts on the dropdown; and the
 //   writer's `target`, `typed`, `savedAnswer` and `savedPlace` are each a const bound only with its
-//   reviewed initializer, never re-bound by a loop, parameter or destructuring.
+//   reviewed initializer, never re-bound by a loop, parameter or destructuring;
+// - (focused review, finding 4) no key send and no leaveSelect call inside a loop or a callback;
+//   leaveSelect called at its four places only; Escape only under "not sent yet, and the list is
+//   open", with the flag set right before it; the key loop is sendSelectKeys' own and the only
+//   loop around the key event; and `request`, `liveSelect`, `selectParts` and `pending` pinned too.
 //
 // These rules are a best-effort syntax scan of one file, not a proof. They catch the plain forms
 // and the indirect forms listed below (security reviews, finding 5 and re-check R3), but
@@ -1278,14 +1282,19 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
   // or assigned to.
   const pinnedSelectNames = new Set([
     "selectInput", "selectOption", "selectMatch", "keyEvent", "selectClick", "selectKeys",
-    "selectOpenKeys", "selectCloseKeys", "sendSelectKeys", "keyType", "keyName"
+    "selectOpenKeys", "selectCloseKeys", "sendSelectKeys", "keyType", "keyName", "leaveSelect", "leftSelect"
   ]);
   let sendSelectKeysDeclarations = 0;
   let selectOpenSends = 0;
   // Names the dropdown's page actions rest on, pinned inside the writer (re-check R5): each bound
   // only by `const`, only with one of these initializers, and only this many times. No parameter,
   // destructured binding, loop variable or catch clause there may take the name.
-  const PINNED_WRITER_BINDINGS: Readonly<Record<string, Readonly<{ initializers: readonly string[]; count: number; detail: string }>>> = {
+  const PINNED_WRITER_BINDINGS: Readonly<Record<string, Readonly<{
+    initializers: readonly string[];
+    count: number;
+    detail: string;
+    allowLet?: true;
+  }>>> = {
     target: {
       initializers: ["candidate.writerTargets.get(request.normalizedFieldKey)"],
       count: 1,
@@ -1308,7 +1317,81 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
       initializers: ["(request.proposal as Readonly<{ value: string }>).value"],
       count: 1,
       detail: "savedPlace may only be the approved proposal's value"
+    },
+    // The focused review's finding 4.
+    request: {
+      initializers: ["value.request"],
+      count: 1,
+      detail: "request may only be the caller's request"
+    },
+    liveSelect: {
+      initializers: [
+        "isSelectTarget && target.control instanceof NativeHTMLInputElement ? reactSelectParts(context, target.control, (input) => nativeApply(nativeInputTypeGet, input, []) as string) : null"
+      ],
+      count: 1,
+      detail: "liveSelect may only be the live dropdown's own parts"
+    },
+    selectParts: {
+      initializers: ["liveSelect"],
+      count: 1,
+      detail: "selectParts may only be the live dropdown's own parts"
+    },
+    pending: {
+      initializers: [
+        "pendingTypeahead",
+        "typeaheadContinues ? pendingAtStart : null",
+        "selectContinues ? pendingSelectAtStart : null"
+      ],
+      count: 3,
+      allowLet: true,
+      detail: "pending may only be the dropdown's or the typeahead's own pending state"
     }
+  };
+  let leaveSelectCalls = 0;
+  // Whether a call sits in a loop, or in a function passed to another call, inside the writer.
+  const insideLoopOrCallback = (node: ts.Node): boolean => {
+    for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+      if (ts.isMethodDeclaration(current)) return false;
+      if (ts.isIterationStatement(current, false)) return true;
+      if (
+        ts.isFunctionLike(current) &&
+        current.parent !== undefined &&
+        ts.isCallExpression(current.parent) &&
+        current.parent.arguments.some((argument) => argument === current)
+      ) return true;
+    }
+    return false;
+  };
+  // The loops around a node, inside its own function.
+  const loopsAround = (node: ts.Node): ts.IterationStatement[] => {
+    const found: ts.IterationStatement[] = [];
+    for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
+      if (ts.isFunctionLike(current)) break;
+      if (ts.isIterationStatement(current, false)) found.push(current);
+    }
+    return found;
+  };
+  // The dropdown's key loop is a statement of sendSelectKeys' own body, and the only loop around
+  // the key event's construction and dispatch.
+  const isOwnKeyLoop = (node: ts.Node): boolean => {
+    const loops = loopsAround(node);
+    const loop = loops[0];
+    if (loops.length !== 1 || !ts.isForOfStatement(loop) || !ts.isIdentifier(loop.expression) || loop.expression.text !== "selectKeys") {
+      return false;
+    }
+    const body = loop.parent;
+    const arrow = body?.parent;
+    const list = arrow?.parent;
+    const access = list?.parent;
+    const declaration = access?.parent;
+    return (
+      body !== undefined && ts.isBlock(body) &&
+      arrow !== undefined && ts.isArrowFunction(arrow) && arrow.body === body &&
+      list !== undefined && ts.isArrayLiteralExpression(list) && list.elements.length === 1 &&
+      access !== undefined && ts.isElementAccessExpression(access) &&
+      declaration !== undefined && ts.isVariableDeclaration(declaration) &&
+      ts.isIdentifier(declaration.name) && declaration.name.text === "sendSelectKeys"
+    );
   };
   const pinnedWriterBindingCounts = new Map<string, Set<string>>();
   const pinnedWriterBindingTotals = new Map<string, number>();
@@ -1807,6 +1890,7 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
           !keyName || !ts.isIdentifier(keyName) || keyName.text !== "keyName" ||
           !codeName || !ts.isIdentifier(codeName) || codeName.text !== "keyName" ||
           !loop || !ts.isIdentifier(loop.expression) || loop.expression.text !== "selectKeys" ||
+          !isOwnKeyLoop(node) ||
           !binding || binding.getText(source) !== "[keyType, keyName]" ||
           // Exactly these properties: no keyCode, which, charCode or anything spread in.
           node.arguments?.length !== 2 ||
@@ -1877,6 +1961,17 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
           ? directGuard.includes("selectOpen()")
           : closing === ts.SyntaxKind.FalseKeyword && directGuard.length === 1 && directGuard[0] === "!selectOpen()";
         if (!directlyGuarded) addViolation(node, "sendSelectKeys must sit directly under its guard, with no loop between");
+        if (call && insideLoopOrCallback(call)) addViolation(node, "sendSelectKeys may not be called inside a loop or a callback");
+        // Escape goes out once per dropdown: its guard is exactly "not sent yet, and the list is
+        // open", and the flag is set right before it.
+        if (closing === ts.SyntaxKind.TrueKeyword) {
+          const then = directIf?.thenStatement;
+          const statements = then && ts.isBlock(then) ? then.statements.map((statement) => statement.getText(source)) : [];
+          if (
+            JSON.stringify([...directGuard].sort()) !== JSON.stringify(["!pending.closeKeysSent", "selectOpen()"]) ||
+            JSON.stringify(statements) !== JSON.stringify(["pending.closeKeysSent = true;", "sendSelectKeys(true);"])
+          ) addViolation(node, "Escape may be sent only once, where the list is open");
+        }
         // ArrowDown opens the list once, where Fill first starts on the dropdown.
         if (closing === ts.SyntaxKind.FalseKeyword) {
           selectOpenSends += 1;
@@ -1903,11 +1998,15 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
       if (binds) {
         pinnedWriterBindingTotals.set(node.text, (pinnedWriterBindingTotals.get(node.text) ?? 0) + 1);
         const list = ts.isVariableDeclaration(parent) ? parent.parent : undefined;
-        const initializer = ts.isVariableDeclaration(parent) ? parent.initializer?.getText(source) : undefined;
+        const initializer = ts.isVariableDeclaration(parent) ? parent.initializer?.getText(source).replace(/\s+/gu, " ") : undefined;
         const loopVariable = list !== undefined && (ts.isForOfStatement(list.parent) || ts.isForInStatement(list.parent) || ts.isForStatement(list.parent));
+        const declaredKind = list !== undefined && ts.isVariableDeclarationList(list)
+          ? (list.flags & ts.NodeFlags.Const ? "const" : list.flags & ts.NodeFlags.Let ? "let" : "var")
+          : null;
         if (
           !ts.isVariableDeclaration(parent) ||
-          !list || !ts.isVariableDeclarationList(list) || !(list.flags & ts.NodeFlags.Const) ||
+          !list || !ts.isVariableDeclarationList(list) ||
+          !(declaredKind === "const" || (declaredKind === "let" && pin.allowLet === true)) ||
           loopVariable ||
           initializer === undefined || !pin.initializers.includes(initializer)
         ) {
@@ -1919,12 +2018,22 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
           pinnedWriterBindingCounts.set(node.text, seen);
         }
       }
+      // A `let` pin (the pending state) is only ever set to a fresh state object.
       if (
         ts.isBinaryExpression(parent) &&
         parent.left === node &&
         parent.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
-        parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+        parent.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+        !(pin.allowLet === true && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isObjectLiteralExpression(parent.right))
       ) addViolation(node, pin.detail);
+    }
+    // Leaving the field (which may send Escape) happens at its four reviewed places only, never in
+    // a loop or a callback (focused review, finding 4).
+    if (ts.isIdentifier(node) && node.text === "leaveSelect" && ts.isCallExpression(node.parent) && node.parent.expression === node) {
+      leaveSelectCalls += 1;
+      if (!enclosingWriter(node) || insideLoopOrCallback(node.parent)) {
+        addViolation(node, "leaveSelect may not be called inside a loop or a callback");
+      }
     }
     // The typeahead's one value write, shared by the dropdown, types only into its own input.
     if (
@@ -2047,6 +2156,7 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
           eventName !== "keyEvent" ||
           !loop || !ts.isIdentifier(loop.expression) || loop.expression.text !== "selectKeys"
         ) addViolation(node, "the dropdown's keys must be dispatched only to its own input, from selectKeys");
+        if (!isOwnKeyLoop(node)) addViolation(node, "the dropdown's key loop must be sendSelectKeys' own, with no other loop");
       }
       if (eventName === "selectClick" || (target && ts.isIdentifier(target) && target.text === "selectOption")) {
         selectClickSites += 1;
@@ -2125,6 +2235,7 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
   if (selectOptionDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one selectOption`);
   if (selectInputDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one selectInput`);
   if (sendSelectKeysDeclarations !== 1) violations.add(`${WORLD_PATH}: exactly one sendSelectKeys`);
+  if (leaveSelectCalls !== 4) violations.add(`${WORLD_PATH}: leaveSelect may be called only at its four reviewed places (found ${leaveSelectCalls})`);
   if (selectOpenSends !== 1) violations.add(`${WORLD_PATH}: ArrowDown may be sent only where Fill first opens the list (found ${selectOpenSends} sends)`);
   for (const [name, pin] of Object.entries(PINNED_WRITER_BINDINGS)) {
     if ((pinnedWriterBindingTotals.get(name) ?? 0) !== pin.count) {
@@ -2470,6 +2581,52 @@ test("representative widened activations, other page actions and other events ar
       "changing the saved answer",
       "const savedAnswer = (request.proposal as Readonly<{ value: string }>).value;",
       /savedAnswer may only be the approved proposal's value/u
+    ],
+    // The focused review's bypasses of the R5 rules (finding 4).
+    [
+      "a loop around the Escape guard",
+      "              if (!pending.closeKeysSent && selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+      /may not be called inside a loop or a callback/u
+    ],
+    [
+      "a loop around the ArrowDown guard",
+      "              if (!selectOpen()) sendSelectKeys(false);",
+      /may not be called inside a loop or a callback/u
+    ],
+    [
+      "Escape sent from a callback",
+      "                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+      /may not be called inside a loop or a callback/u
+    ],
+    [
+      "a loop around the key loop",
+      "              for (const [keyType, keyName] of selectKeys) {",
+      /the dropdown's key loop must be sendSelectKeys' own, with no other loop/u
+    ],
+    [
+      "a forged request",
+      "            const selectInput = target.control;",
+      /request may only be the caller's request/u
+    ],
+    [
+      "leaving the field in a loop",
+      '              if (nativeNow() >= pending.deadline) return leaveSelect("NO_MATCHING_OPTION");',
+      /may not be called inside a loop or a callback/u
+    ],
+    [
+      "Escape on every poll",
+      "              if (!pending.closeKeysSent && selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+      /Escape may be sent only once, where the list is open/u
+    ],
+    [
+      "a dropdown read as another kind",
+      "            const selectParts = liveSelect;",
+      /selectParts may only be the live dropdown's own parts/u
+    ],
+    [
+      "a shadowed pending",
+      "              if (!selectOpen()) sendSelectKeys(false);",
+      /pending may only be the dropdown's or the typeahead's own pending state/u
     ]
   ];
   const replacements: Record<string, string> = {
@@ -2502,7 +2659,23 @@ test("representative widened activations, other page actions and other events ar
     "an extra ArrowDown after the pick":
       "                nativeApply(nativeDispatchEvent, selectOption, [selectClick]);\n              }\n              if (!selectOpen()) sendSelectKeys(false);",
     "changing what Fill types": 'const typed = savedAnswer + " extra";',
-    "changing the saved answer": 'const savedAnswer = (request.proposal as Readonly<{ value: string }>).value + " extra";'
+    "changing the saved answer": 'const savedAnswer = (request.proposal as Readonly<{ value: string }>).value + " extra";',
+    "a loop around the Escape guard":
+      "              for (let round = 0; round < 3; round += 1) if (!pending.closeKeysSent && selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+    "a loop around the ArrowDown guard":
+      "              for (let round = 0; round < 3; round += 1) if (!selectOpen()) sendSelectKeys(false);",
+    "Escape sent from a callback":
+      "                pending.closeKeysSent = true;\n                [0, 1, 2].forEach(() => { if (!pending!.closeKeysSent && selectOpen()) { pending!.closeKeysSent = true; sendSelectKeys(true); } });\n              }\n              return selectPending();",
+    "a loop around the key loop": "              for (const round of [0, 1, 2]) for (const [keyType, keyName] of selectKeys) {",
+    "a forged request":
+      '            const request = { ...value.request, proposal: { kind: "SCALAR", value: "Yes" } };\n            const selectInput = target.control;',
+    "leaving the field in a loop":
+      '              for (let round = 0; round < 3; round += 1) leaveSelect("NO_MATCHING_OPTION");\n              if (nativeNow() >= pending.deadline) return leaveSelect("NO_MATCHING_OPTION");',
+    "Escape on every poll":
+      "              if (selectOpen()) {\n                pending.closeKeysSent = true;\n                sendSelectKeys(true);\n              }\n              return selectPending();",
+    "a dropdown read as another kind": '            const selectParts = { ...liveSelect, mode: "SEARCHABLE" as const };',
+    "a shadowed pending":
+      "              if (!selectOpen()) sendSelectKeys(false);\n              { const pending = null; if (pending === null) { if (!selectOpen()) sendSelectKeys(false); } }"
   };
   for (const [label, original, expected] of variants) {
     assert.ok(source.includes(original.replaceAll("\\n", "\n")), `${label}: fixture anchor exists`);

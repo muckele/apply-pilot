@@ -126,10 +126,34 @@ test("a job's location names its country only when it names exactly one", () => 
     ["Hybrid in Canada", "CA"],
     // Re-check R4: a town named like a country, right before its state, is a town.
     ["Mexico, MO", "US"],
-    ["Peru, IN", "US"],
     ["Poland, OH", "US"],
     ["Turkey, TX", "US"],
     ["Mexico, MO, United States", "US"],
+    // Focused review 1: a code that is also a country's code (Israel's IL, Germany's DE, India's
+    // IN…) names neither, unless another part names the country. "Peru, IN" is unclear too.
+    ["Tel Aviv, IL", null],
+    ["Berlin, DE", null],
+    ["Bengaluru, IN", null],
+    ["Bogota, CO", null],
+    ["Buenos Aires, AR", null],
+    ["Jakarta, ID", null],
+    ["Rabat, MA", null],
+    ["Amsterdam, NL", null],
+    ["Monterrey, NL", null],
+    ["Lima, PE", null],
+    ["Peru, IN", null],
+    ["Chicago, IL", null],
+    ["Chicago, IL, United States", "US"],
+    ["Berlin, DE, Germany", "DE"],
+    ["Germany, DE", "DE"],
+    ["Chicago, Illinois", "US"],
+    // A country named before a later place's state is that place's country, not a town.
+    ["Toronto, Canada, New York, NY", null],
+    ["London, United Kingdom, New York, NY", null],
+    // Several places, one of which names no country, are unclear.
+    ["New York, NY; London", null],
+    ["Remote - US / EMEA", null],
+    ["New York, NY | San Francisco, CA", "US"],
     // A state or province beside another country, or two countries' regions, is unclear.
     ["Perth, WA, Australia", null],
     ["Ontario, CA", null],

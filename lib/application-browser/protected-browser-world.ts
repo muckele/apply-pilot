@@ -752,9 +752,10 @@ function installProtectedBrowserWorld(input: Readonly<{
     //   question (Greenhouse's <fieldset class="phone-input">). The walk stops at the first group
     //   that holds another question (re-check R7): one fieldset around the whole form is not the
     //   phone's;
-    // - or its question names a country and isn't a yes/no question ("Country", "Country of
-    //   residence"; not "Are you authorized to work in this country?"), and a phone input is in
-    //   the same section of the reading (re-check R6: a phone group with no fieldset).
+    // - or its question names a country and isn't a yes/no question or about working there
+    //   ("Country", "Country of residence"; not "Are you authorized to work in this country?" or
+    //   "Legally authorized to work in this country?"), and a phone input is in the same section
+    //   of the reading (re-check R6: a phone group with no fieldset; focused review 5).
     // `inputType` is the caller's type read.
     const isPhoneCountryPicker = [(
       context: OperationContext,
@@ -792,10 +793,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     const countryWord = /(?:^|[^\p{L}\p{N}])countr(?:y|ies)(?:[^\p{L}\p{N}]|$)/iu;
     const yesNoQuestion = /^[^\p{L}\p{N}]*(?:am|are|is|was|were|do|does|did|will|would|can|could|have|has|had|should|shall|may|must)(?:[^\p{L}\p{N}]|$)/iu;
+    const workQuestion = /(?:^|[^\p{L}\p{N}])(?:work|working|authori[sz]\p{L}*|eligib\p{L}*|legal\p{L}*|sponsor\p{L}*|visas?|permit\p{L}*)(?:[^\p{L}\p{N}]|$)/iu;
     const namesCountryPicker = [(context: OperationContext, question: string | null): boolean => {
       if (question === null) return false;
       chargeString(context, question);
-      return countryWord.test(question) && !yesNoQuestion.test(question);
+      return countryWord.test(question) && !yesNoQuestion.test(question) && !workQuestion.test(question);
     }][0];
     // Closed: react-select names no list until it opens.
     const reactSelectClosed = [(context: OperationContext, input: HTMLInputElement): boolean =>
@@ -4342,7 +4344,7 @@ function installProtectedBrowserWorld(input: Readonly<{
               if (pending.typed.length > 0 && !selectOpen() && selectValue() === pending.typed) {
                 if (!typeaheadSetValue(selectInput, "")) return failed("UNEXPECTED_ACTIVITY");
               }
-              if (selectOpen()) {
+              if (!pending.closeKeysSent && selectOpen()) {
                 pending.closeKeysSent = true;
                 sendSelectKeys(true);
               }
