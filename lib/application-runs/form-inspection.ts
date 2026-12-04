@@ -423,6 +423,10 @@ const decimalConstraintSchema = z
   })
   .nullable();
 
+export const CUSTOM_SELECT_MODES = ["SEARCHABLE", "FIXED"] as const;
+export type CustomSelectMode = (typeof CUSTOM_SELECT_MODES)[number];
+const customSelectModeSchema = z.enum(CUSTOM_SELECT_MODES);
+
 const inspectionConstraintSchema = z
   .object({
     minLength: nonnegativeLengthConstraintSchema.nullable(),
@@ -434,7 +438,11 @@ const inspectionConstraintSchema = z
     multiple: z.boolean(),
     // A text input that is an ARIA combobox naming its suggestion list (the location typeahead).
     // Present only when true, so every other field keeps its identity.
-    typeahead: z.literal(true).optional()
+    typeahead: z.literal(true).optional(),
+    // A react-select combobox (Greenhouse's dropdowns): SEARCHABLE when its input takes typing,
+    // FIXED when its list can only be opened. Present only on one, so every other field keeps its
+    // identity.
+    customSelect: customSelectModeSchema.optional()
   })
   .strict();
 
@@ -503,6 +511,12 @@ const inspectionFieldSchema = z
     if (field.constraints.typeahead === true && field.fieldType !== "TEXT") {
       context.addIssue({ code: z.ZodIssueCode.custom, path: ["constraints"], message: "Only a text input can be a typeahead." });
     }
+    if (field.constraints.customSelect !== undefined && field.fieldType !== "TEXT") {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["constraints"], message: "Only a text input can be a react-select." });
+    }
+    if (field.constraints.customSelect !== undefined && field.constraints.typeahead !== undefined) {
+      context.addIssue({ code: z.ZodIssueCode.custom, path: ["constraints"], message: "A react-select is not a typeahead." });
+    }
   });
 
 const inspectionSectionSchema = z
@@ -554,11 +568,25 @@ export type NormalizedApplicationFormConstraints = Readonly<{
   multiple: boolean;
   // The applicant's location typeahead only (see LOCATION_TYPEAHEAD_SEMANTIC_KEY).
   typeahead?: true;
+  // A react-select dropdown, only with one of CUSTOM_SELECT_SEMANTIC_KEYS.
+  customSelect?: CustomSelectMode;
 }>;
 
 // The one meaning a typeahead may have: the applicant's own location, chosen from the form's
 // suggestion list. Any other typeahead is normalized as an unsupported custom combobox.
 export const LOCATION_TYPEAHEAD_SEMANTIC_KEY = "contact.location";
+
+// The meanings a react-select dropdown may have (the owner's rules, 2026-12-03): the applicant's
+// saved Country, their saved location, and their saved work authorization and sponsorship for a
+// named country. Fill types or opens, and picks the one option that is the saved answer. Any other
+// react-select (EEO, "have you worked here before", anything unknown) is normalized exactly as
+// before: an unsupported custom combobox, so nothing proposes for it and nothing is written.
+export const CUSTOM_SELECT_SEMANTIC_KEYS: ReadonlyMap<string, ApplicationQuestionClassification> = new Map([
+  ["contact.address.country", "CONTACT"],
+  ["contact.location", "CONTACT"],
+  ["eligibility.work_authorization", "WORK_AUTHORIZATION"],
+  ["eligibility.sponsorship", "SPONSORSHIP"]
+]);
 
 export type NormalizedApplicationFormChoice = Readonly<{
   key: string;
@@ -628,7 +656,8 @@ const normalizedConstraintSchema = z
     step: z.string().max(64).nullable(),
     acceptedFileTypes: z.array(acceptedFileTypeSchema).max(APPLICATION_FORM_ACCEPTED_FILE_TYPES.length),
     multiple: z.boolean(),
-    typeahead: z.literal(true).optional()
+    typeahead: z.literal(true).optional(),
+    customSelect: customSelectModeSchema.optional()
   })
   .strict();
 const normalizedChoiceSchema = z
@@ -827,7 +856,8 @@ function normalizeConstraints(
     step,
     acceptedFileTypes: [...new Set(constraints.acceptedFileTypes)].sort(compareCodeUnits),
     multiple: constraints.multiple,
-    ...(fieldType === "TEXT" && constraints.typeahead === true ? { typeahead: true as const } : {})
+    ...(fieldType === "TEXT" && constraints.typeahead === true ? { typeahead: true as const } : {}),
+    ...(fieldType === "TEXT" && constraints.customSelect !== undefined ? { customSelect: constraints.customSelect } : {})
   };
 }
 
@@ -862,13 +892,18 @@ export function deriveNormalizedFieldKey(input: {
   sectionHeading: string;
   normalizedQuestion: string;
   fieldType: ApplicationFormFieldType;
+  // A react-select dropdown is its own field even beside a text field with the same meaning (the
+  // owner's Figma form asks "Location (City)" from a dropdown and "From where do you intend to
+  // work?" as text). Absent for every other field, so their keys are unchanged.
+  customSelect?: CustomSelectMode;
 }): string {
   return hashDomainSeparated("application-form-field-key:v1\0", {
     fieldType: input.fieldType,
     formTitle: input.formTitle,
     identity: input.semanticFieldKey ?? input.normalizedQuestion,
     sectionHeading: input.sectionHeading,
-    semanticFieldKey: input.semanticFieldKey
+    semanticFieldKey: input.semanticFieldKey,
+    ...(input.customSelect !== undefined ? { customSelect: input.customSelect } : {})
   });
 }
 
@@ -1023,9 +1058,21 @@ export function buildNormalizedApplicationFormInspection(input: {
         });
         // A typeahead is writable only as the applicant's own location. Any other one is exactly
         // what the reader reported before it knew typeaheads: an unsupported custom combobox.
+        // A react-select is writable only with one of CUSTOM_SELECT_SEMANTIC_KEYS. Any other one is
+        // exactly what the reader reported before it knew react-selects: an unsupported custom
+        // combobox (so EEO questions stay excluded, and nothing unknown is ever drafted).
         if (
-          normalizedConstraints.typeahead === true &&
-          classification.semanticFieldKey !== LOCATION_TYPEAHEAD_SEMANTIC_KEY
+          (
+            normalizedConstraints.typeahead === true &&
+            classification.semanticFieldKey !== LOCATION_TYPEAHEAD_SEMANTIC_KEY
+          ) ||
+          (
+            normalizedConstraints.customSelect !== undefined &&
+            (
+              classification.semanticFieldKey === null ||
+              CUSTOM_SELECT_SEMANTIC_KEYS.get(classification.semanticFieldKey) !== classification.classification
+            )
+          )
         ) {
           fieldType = "UNSUPPORTED";
           unsupportedReason = "CUSTOM_COMBOBOX";
@@ -1044,7 +1091,8 @@ export function buildNormalizedApplicationFormInspection(input: {
           formTitle: normalizedFormTitle,
           sectionHeading: normalizedSectionHeading,
           normalizedQuestion,
-          fieldType
+          fieldType,
+          ...(normalizedConstraints.customSelect !== undefined ? { customSelect: normalizedConstraints.customSelect } : {})
         });
         const choices: NormalizedApplicationFormChoice[] = duplicateChoices
           ? []
@@ -1303,6 +1351,18 @@ function assertNormalizedConstraintsCanonical(field: NormalizedApplicationFormFi
   ) {
     rejectNonCanonicalSnapshot("Only the applicant's location may be a typeahead.");
   }
+  if (
+    constraints.customSelect !== undefined &&
+    (
+      !customSelectModeSchema.safeParse(constraints.customSelect).success ||
+      field.fieldType !== "TEXT" ||
+      constraints.typeahead !== undefined ||
+      field.semanticFieldKey === null ||
+      CUSTOM_SELECT_SEMANTIC_KEYS.get(field.semanticFieldKey) !== field.classification
+    )
+  ) {
+    rejectNonCanonicalSnapshot("Only a saved Country, location, work authorization or sponsorship may be a react-select.");
+  }
 }
 
 function assertCanonicalSnapshot(snapshot: NormalizedApplicationFormSnapshot): void {
@@ -1415,7 +1475,8 @@ function assertCanonicalSnapshot(snapshot: NormalizedApplicationFormSnapshot): v
           formTitle: normalizedFormTitle,
           sectionHeading: normalizedSectionHeading,
           normalizedQuestion,
-          fieldType: field.fieldType
+          fieldType: field.fieldType,
+          ...(field.constraints.customSelect !== undefined ? { customSelect: field.constraints.customSelect } : {})
         });
         if (field.normalizedFieldKey !== expectedFieldKey) {
           rejectNonCanonicalSnapshot("Snapshot field identity is inconsistent.");

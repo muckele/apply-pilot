@@ -315,7 +315,7 @@ function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; 
   if (isRecord(value)) {
     if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
     if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
-    // NO_MATCHING_OPTION: the location typeahead found no single suggestion for the saved location.
+    // NO_MATCHING_OPTION: the location typeahead or a react-select dropdown found no single choice for the saved answer.
     if (value.status === "MANUAL" && (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")) {
       return { result: "MANUAL", errorCode: null };
     }

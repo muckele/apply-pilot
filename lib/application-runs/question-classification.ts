@@ -62,7 +62,12 @@ export type ApplicationAnswerDispositionReason =
 //    form on Greenhouse, with help "Please list city and state. (ie: San Francisco, CA)"),
 //    "Current location (City, State)" and format help with a short place example are the
 //    applicant's own location too. Relocation questions stay relocation.
-export const CLASSIFIER_VERSION = 6 as const;
+// 7: Greenhouse's react-select dropdowns: a "Country" picker under a plain "Phone" heading (its
+//    phone fieldset) is the applicant's saved Country, and a work-authorization or sponsorship
+//    question asked the other way round ("Can you work without sponsorship?") is never answered
+//    from the saved yes or no. Older readings go stale and are read again, now with the
+//    react-select marker.
+export const CLASSIFIER_VERSION = 7 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -2246,9 +2251,19 @@ function isCompatibleContextObservation(
       base.semanticFieldKey !== null &&
       LOCATION_CONTACT_KEYS.has(base.semanticFieldKey) &&
       observation.result.classification === "CONTACT" &&
-      observation.result.semanticFieldKey === "contact.location")
+      observation.result.semanticFieldKey === "contact.location") ||
+    // Version 7: Greenhouse's phone is a fieldset whose legend is only "Phone", holding the
+    // Country picker and the number. That heading over "Country" groups the two.
+    (observation.source === "section" &&
+      base.classification === "CONTACT" &&
+      base.semanticFieldKey === "contact.address.country" &&
+      observation.result.classification === "CONTACT" &&
+      observation.result.semanticFieldKey === "contact.phone" &&
+      PLAIN_PHONE_HEADINGS.some((heading) => sameTokens(observation.tokens, heading)))
   );
 }
+
+const PLAIN_PHONE_HEADINGS: readonly Tokens[] = [["phone"], ["phone", "number"]];
 
 function containsApplicantOrientation(tokens: Tokens): boolean {
   return containsAnyToken(tokens, ["you", "your", "applicant", "candidate"]);
@@ -4523,6 +4538,103 @@ function namesAnotherProtectedTopic(semanticFieldKey: string, tokens: Tokens): b
   );
 }
 
+// Words that turn a yes/no question around ("n't" leaves "t" or "nt" behind).
+const SAVED_ANSWER_NEGATION_TOKENS = [
+  "not", "no", "never", "nor", "neither", "without", "unable", "cannot", "cant", "dont", "doesnt",
+  "isnt", "arent", "wont", "wouldnt", "t", "nt"
+] as const;
+// And words that do it with no negation at all (re-check R2, focused review 2): "Are you exempt
+// from needing sponsorship?", "Is sponsorship unnecessary for you?", "Do you lack
+// authorization…?", "absent sponsorship", "optional", "free from", "independent of".
+const SAVED_ANSWER_REVERSING_TOKENS = [
+  "exempt", "exempted", "exemption", "exemptions", "unnecessary", "unneeded", "needless", "lack", "lacks",
+  "lacking", "absent", "absence", "optional", "unauthorized", "unauthorised", "ineligible", "waive", "waived",
+  "waiver", "waivable"
+] as const;
+const SAVED_ANSWER_REVERSING_PHRASES: readonly Tokens[] = [
+  ["free", "from"],
+  ["free", "of"],
+  ["independent", "of"],
+  ["independent", "from"],
+  ["independently", "of"],
+  ["independently", "from"]
+];
+// Help that only says how to answer ("Please answer Yes or No", "Select one"). Any other help on a
+// work-authorization or sponsorship question keeps it for the applicant (focused review 2): help
+// can turn the question around in words no list can foresee ("Select Yes only if you are already
+// authorized").
+const SAVED_ANSWER_FORMAT_HELP_TOKENS = new Set([
+  "please", "answer", "select", "choose", "pick", "one", "option", "an", "a", "yes", "no", "or", "y", "n",
+  "question", "below", "from", "the", "list",
+  // "Yes/No" and "Y/N" read with the slash joining the words.
+  "yesno", "noyes", "yn"
+]);
+
+function isAnswerFormatHelp(tokens: Tokens): boolean {
+  return withoutTrailingAnswerList(tokens).every((token) => SAVED_ANSWER_FORMAT_HELP_TOKENS.has(token));
+}
+// A trailing list of the two answers ("(Yes/No)", "Yes or No", "Y/N") names the choices; it is
+// not the question asked the other way round (re-check R7).
+const SAVED_ANSWER_TRAILING_ANSWER_LISTS: readonly Tokens[] = [
+  ["yes", "no"],
+  ["yes", "or", "no"],
+  ["no", "yes"],
+  ["no", "or", "yes"],
+  ["y", "n"],
+  // "Yes/No" and "Y/N" read with the slash joining the words.
+  ["yesno"],
+  ["noyes"],
+  ["yn"]
+];
+
+function withoutTrailingAnswerList(tokens: Tokens): Tokens {
+  for (const list of SAVED_ANSWER_TRAILING_ANSWER_LISTS) {
+    const start = tokens.length - list.length;
+    if (start >= 0 && list.every((token, offset) => tokens[start + offset] === token)) return tokens.slice(0, start);
+  }
+  return tokens;
+}
+
+// The usual ways of asking these two (focused review's fix check: no word list foresees every way
+// of turning a question around, so only these take the saved yes or no). Each is the start of the
+// wording; what follows must be empty or a place or purpose ("in the United States", "to work
+// there", "for employment visa status (e.g., H-1B visa status)"), and still holds no word that turns
+// it around.
+const DIRECT_SAVED_ANSWER_FRAMES: Readonly<Record<"WORK_AUTHORIZATION" | "SPONSORSHIP", readonly RegExp[]>> = {
+  WORK_AUTHORIZATION: [
+    /^(?:are you )?(?:currently |presently )?(?:legally |lawfully )?(?:authorized|authorised|eligible|permitted|entitled|able) to (?:legally |lawfully )?work(?: (.+))?$/u,
+    /^(?:do you )?(?:currently )?have (?:the )?(?:legal )?right to work(?: (.+))?$/u,
+    /^(?:do you have )?(?:valid |legal |current )?(?:work|employment) (?:authorization|authorisation)(?: (.+))?$/u
+  ],
+  SPONSORSHIP: [
+    /^(?:(?:will|do|would) you )?(?:now or (?:in the future|later) |currently |in the future )?(?:require|need) (?:visa |employment |work )*sponsorship(?: (.+))?$/u,
+    /^(?:will|do|would) you (?:now or (?:in the future|later) |currently |in the future )?(?:require|need) us to sponsor(?: (.+))?$/u,
+    /^(?:visa |employment |work )*sponsorship(?: (?:required|needed))?(?: (.+))?$/u
+  ]
+};
+// How the rest of a usual question may start: a place or a purpose.
+const DIRECT_SAVED_ANSWER_REST = /^(?:to|for|in|within|inside|at|there|now|e|eg|such|your|a|an)(?: |$)/u;
+
+function asksSavedAnswerDirectly(classification: "WORK_AUTHORIZATION" | "SPONSORSHIP", tokens: Tokens): boolean {
+  const asked = withoutTrailingAnswerList(tokens).join(" ");
+  return DIRECT_SAVED_ANSWER_FRAMES[classification].some((frame) => {
+    const match = frame.exec(asked);
+    if (match === null) return false;
+    const rest = match[1];
+    return rest === undefined || DIRECT_SAVED_ANSWER_REST.test(rest);
+  });
+}
+
+// Whether wording asks a work-authorization or sponsorship question the other way round.
+function turnsSavedAnswerAround(tokens: Tokens): boolean {
+  const asked = withoutTrailingAnswerList(tokens);
+  return (
+    containsAnyToken(asked, SAVED_ANSWER_NEGATION_TOKENS) ||
+    containsAnyToken(asked, SAVED_ANSWER_REVERSING_TOKENS) ||
+    containsAnyPhrase(asked, SAVED_ANSWER_REVERSING_PHRASES)
+  );
+}
+
 // Returns whether this reading's meaning lanes ask only the saved-answer question, and whether
 // they ask it at all.
 function savedAnswerMeaning(
@@ -4532,18 +4644,47 @@ function savedAnswerMeaning(
   const lanes = savedAnswerMeaningLanes(evidence);
   let found = false;
   const conflicting = { conflicting: true, found: false } as const;
+  // Help can turn the question around too ("Visa sponsorship required?" with "Answer Yes if you do
+  // not require sponsorship"): help other than the answers' format keeps these two for the
+  // applicant (re-check R2, focused review 2). A generic label's help is its question, read below.
+  if (
+    (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+    !isGenericQuestion(evidence.question) &&
+    !isAnswerFormatHelp(evidence.help)
+  ) return conflicting;
+  // A section heading can turn them around too.
+  if (
+    (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+    turnsSavedAnswerAround(evidence.section)
+  ) return conflicting;
   for (const tokens of lanes) {
     if (namesAnotherProtectedTopic(result.semanticFieldKey ?? "", tokens)) return conflicting;
+    let asksHere = false;
     const sponsoredVisaStatus =
       result.classification === "SPONSORSHIP" &&
       isSponsoredVisaStatusWording({ question: tokens, section: [], help: [], autocomplete: null });
     for (const match of laneMatches(tokens)) {
       if (match.classification === result.classification && match.semanticFieldKey === result.semanticFieldKey) {
         found = true;
+        asksHere = true;
       } else if (!(sponsoredVisaStatus && match.semanticFieldKey === "eligibility.immigration_status")) {
         return conflicting;
       }
     }
+    // Where this wording asks one of these two, it must ask it the usual way.
+    if (
+      asksHere &&
+      (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+      !asksSavedAnswerDirectly(result.classification, tokens)
+    ) return conflicting;
+    // Version 7 (security review 3, now that Greenhouse's yes/no dropdowns are fillable): a saved
+    // yes or no answers "Are you authorized…?" and "Will you require sponsorship…?" as saved. A
+    // question asked the other way round ("Can you work without sponsorship?", "Do you not
+    // require…?") would take the opposite of the truth, so any negation keeps it for the applicant.
+    if (
+      (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+      turnsSavedAnswerAround(tokens)
+    ) return conflicting;
     switch (result.classification) {
       case "WORK_AUTHORIZATION":
         // "Authorized to work ... without sponsorship" depends on more than the saved answer.
@@ -4664,7 +4805,11 @@ function hasLocationContextRisk(input: ClassificationInput): boolean {
 
 function classifyProjectedApplicationQuestion(input: ClassificationInput): ClassificationResult {
   const result = classifyProjectedApplicationQuestionUnchecked(input);
-  return result.semanticFieldKey === "contact.location" && hasLocationContextRisk(input)
+  // Version 7 (security review note): a Country question whose help or heading is about moving or
+  // the job's own place ("Country of the role you are applying for") isn't the applicant's saved
+  // Country either.
+  return (result.semanticFieldKey === "contact.location" || result.semanticFieldKey === "contact.address.country") &&
+    hasLocationContextRisk(input)
     ? ambiguousMatch()
     : result;
 }

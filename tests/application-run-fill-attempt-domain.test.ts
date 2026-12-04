@@ -180,6 +180,25 @@ test("phone numbers go after the attachments: their widgets react most to Fill (
   );
 });
 
+// Greenhouse's react-select dropdowns wait for their own list, and the phone's Country is set by
+// the phone widget: they go after the phone numbers, and the location typeahead goes last.
+test("react-select dropdowns go after the phone numbers, and the location typeahead after them", () => {
+  const scalar = (value: string) => ({ kind: "SCALAR" as const, value });
+  const candidates = [
+    { normalizedFieldKey: fieldKey(1), fieldFingerprint: "a".repeat(64), fieldType: "TEXT" as const, proposal: scalar("United States") },
+    { normalizedFieldKey: fieldKey(2), fieldFingerprint: "b".repeat(64), fieldType: "TEL" as const, proposal: scalar("+1 909 555 0100") },
+    { normalizedFieldKey: fieldKey(3), fieldFingerprint: "c".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Fontana, CA") },
+    { normalizedFieldKey: fieldKey(4), fieldFingerprint: "d".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Sam") },
+    { normalizedFieldKey: fieldKey(5), fieldFingerprint: "e".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Yes") }
+  ];
+  const widgets = new Map([[fieldKey(1), "CUSTOM_SELECT"], [fieldKey(3), "TYPEAHEAD"], [fieldKey(5), "CUSTOM_SELECT"]] as const);
+  assert.deepEqual(
+    projectVerifiedFillCandidates(candidates, (candidate) => widgets.get(candidate.normalizedFieldKey) ?? null)
+      .map((candidate) => candidate.normalizedFieldKey),
+    [fieldKey(4), fieldKey(2), fieldKey(1), fieldKey(5), fieldKey(3)]
+  );
+});
+
 test("a field-only failure (FIELD_UNVERIFIED) is one FAILED step that Fill went past (Fix 1)", () => {
   const checkIt = { result: "FAILED", errorCode: "FILL_WRITE_FAILED" } as const;
   // Completed: the phone's own widget changed it, and everything else was written.

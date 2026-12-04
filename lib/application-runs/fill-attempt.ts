@@ -534,16 +534,15 @@ function eligibleCandidates(
       proposal
     };
   });
-  // The location typeahead goes after everything else, attachments too: it waits up to five
-  // seconds for the form's suggestions, and if the widget won't show the pick, its FAILED stops
-  // the Fill without costing the user any other answer.
-  const projected = projectVerifiedFillCandidates(candidates);
-  const isTypeahead = (candidate: FillEligibleField): boolean =>
-    verified.fieldsByKey.get(candidate.normalizedFieldKey)?.constraints.typeahead === true;
-  return {
-    fields: [...projected.filter((candidate) => !isTypeahead(candidate)), ...projected.filter(isTypeahead)],
-    unreviewed
-  };
+  // The react-select dropdowns and then the location typeahead go after everything else,
+  // attachments and phone numbers too: each waits up to five seconds for the form's own list, and
+  // the typeahead's FAILED stops the Fill without costing the user any other answer.
+  const projected = projectVerifiedFillCandidates(candidates, (candidate: FillEligibleField) => {
+    const constraints = verified.fieldsByKey.get(candidate.normalizedFieldKey)?.constraints;
+    if (constraints?.customSelect !== undefined) return "CUSTOM_SELECT";
+    return constraints?.typeahead === true ? "TYPEAHEAD" : null;
+  });
+  return { fields: projected, unreviewed };
 }
 
 function countUnreviewed(eligible: EligibleFill, kind: UnreviewedFillKind): number {

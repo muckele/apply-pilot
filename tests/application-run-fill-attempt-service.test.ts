@@ -2816,3 +2816,20 @@ test("a location typeahead is acquired last, after the attachments", async () =>
   const textResult = await serviceFor(textOnly).acquireFillAttempt({ userId: USER_ID, runId: RUN_ID, expectedStateVersion: 7 });
   assert.deepEqual(textResult.eligibleFields.map((field) => field.normalizedFieldKey), [FIELD_KEY, LOCATION_FIELD_KEY]);
 });
+
+// Greenhouse's react-select location waits for its own list too: it is acquired last as well.
+test("a react-select location is acquired last, after the attachments", async () => {
+  const verified = createTypeaheadPacket() as unknown as { fieldsByKey: Map<string, { constraints: Record<string, unknown> }> };
+  const location = verified.fieldsByKey.get(LOCATION_FIELD_KEY)!;
+  const { typeahead: _typeahead, ...constraints } = location.constraints;
+  void _typeahead;
+  verified.fieldsByKey.set(LOCATION_FIELD_KEY, { ...location, constraints: { ...constraints, customSelect: "SEARCHABLE" } });
+  const state = createFakeState({ run: documentRun(), verified: verified as unknown as VerifiedCurrentAnswerPacket });
+  const result = await serviceFor(state).acquireFillAttempt({
+    userId: USER_ID,
+    runId: RUN_ID,
+    expectedStateVersion: 7,
+    attachDocuments: true
+  });
+  assert.deepEqual(result.eligibleFields.map((field) => field.normalizedFieldKey), [FIELD_KEY, RESUME_FIELD_KEY, LOCATION_FIELD_KEY]);
+});

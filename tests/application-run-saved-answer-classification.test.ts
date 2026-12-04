@@ -27,7 +27,126 @@ function proposable(classification: string, semanticFieldKey: string) {
 }
 
 test("QA-1 (3), QA-2c (4), the location typeahead (5) and work-from questions (6) bump the classifier version so older inspections go stale", () => {
-  assert.equal(CLASSIFIER_VERSION, 6);
+  assert.equal(CLASSIFIER_VERSION, 7);
+});
+
+// Version 7 (security review 3): Greenhouse's yes/no dropdowns are fillable now. A saved yes or no
+// answers the question as it was saved; a question asked the other way round would take the
+// opposite of the truth, so it stays for the applicant.
+test("a work-authorization or sponsorship question asked the other way round is never answered from the saved answer", () => {
+  for (const question of [
+    "Do you not require sponsorship?",
+    "Are you able to work without visa sponsorship?",
+    "Can you work in the US without visa sponsorship now and in the future?",
+    "Don't you need sponsorship?",
+    "You won't need sponsorship, right?",
+    "Are you not authorized to work in the US?",
+    "Are you legally authorized to work in the United States without restrictions?"
+  ]) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.notEqual(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
+    }
+  }
+  // Help can turn it around too.
+  for (const [question, helpText] of [
+    ["Visa sponsorship required?", "Answer Yes if you do not require sponsorship"],
+    ["Visa sponsorship", "Answer Yes if you do not require sponsorship"],
+    ["Will you require visa sponsorship to work in the United States?", "Select No if you can't work without it"],
+    ["Are you legally authorized to work in the United States?", "Answer No if you are not"],
+    // Focused review 2: help is only ever the answers' format; anything else keeps it manual.
+    ["Visa sponsorship required?", "Select Yes only if you are already authorized"],
+    ["Are you authorized to work in the United States?", "Answer Yes if you are unauthorized"],
+    ["Are you authorized to work in the United States?", "We are unable to sponsor visas for this role."],
+    ["Will you now or in the future require visa sponsorship to work in the United States?", "This includes OPT and H-1B."]
+  ] as const) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.notEqual(classify(question, { helpText, fieldType }).permittedDisposition, "PROPOSABLE", `${question} | ${helpText}`);
+    }
+  }
+  // Re-check R2: wordings that turn it around with no "not" at all.
+  for (const question of [
+    "Are you exempt from needing visa sponsorship?",
+    "Is visa sponsorship unnecessary for you?",
+    "Are you free from any requirement for visa sponsorship?",
+    "Are you independent of any visa sponsorship requirement?",
+    "Is your right to work in the United States free of sponsorship?",
+    // Focused review 2.
+    "Do you lack authorization to work in the United States?",
+    "Are you independent from visa sponsorship?",
+    "Can you start work absent visa sponsorship?",
+    "Is visa sponsorship optional for you?",
+    "Are you ineligible to work in the United States?",
+    "Are you unauthorized to work in the United States?",
+    "Can the visa sponsorship requirement be waived for you?",
+    // The focused review's fix check: wordings no word list foresees. Only a question asked the
+    // usual way takes the saved answer.
+    "Would you decline visa sponsorship?",
+    "Can you forgo visa sponsorship?",
+    "Are you excused from visa sponsorship requirements?",
+    "Have you been denied work authorization in the United States?",
+    "Has your work authorization in the United States expired?"
+  ]) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.notEqual(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
+    }
+  }
+  for (const question of [
+    "Will you now or in the future require visa sponsorship to work in the United States?",
+    "Will you now or in the future require sponsorship to work in the country for which you applied?",
+    "Are you legally authorized to work in the United States?",
+    "Are you authorized to work in the country for which you applied?",
+    // Re-check R7: a trailing list of the answers is not the question asked the other way round.
+    "Are you authorized to work in the United States? (Yes/No)",
+    "Are you authorized to work in the United States? (Yes or No)",
+    "Will you now or in the future require visa sponsorship to work in the United States? (Y/N)",
+    "Will you now or in the future require visa sponsorship to work in the United States? Yes / No"
+  ]) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.equal(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
+    }
+  }
+  for (const helpText of ["(Yes/No)", "Please answer Yes or No.", "Select one", "Yes/No question", ""]) {
+    for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
+      assert.equal(
+        classify("Are you authorized to work in the United States?", { helpText, fieldType }).permittedDisposition,
+        "PROPOSABLE",
+        helpText
+      );
+    }
+  }
+  // A generic label takes its question from its help, which must then be asked the usual way too.
+  for (const [question, helpText] of [
+    ["Please select", "Will you require visa sponsorship? Select Yes only if you are already authorized"],
+    ["Select one", "Will you require visa sponsorship? Answer Yes if you are already authorized"]
+  ] as const) {
+    assert.notEqual(classify(question, { helpText }).permittedDisposition, "PROPOSABLE", `${question} | ${helpText}`);
+  }
+  // A section heading can turn it around too.
+  assert.notEqual(
+    classify("Visa sponsorship required?", { sectionHeading: "Answer Yes if you do not need sponsorship" }).permittedDisposition,
+    "PROPOSABLE"
+  );
+  // The usual ways of asking still take the saved answer.
+  for (const question of [
+    "Are you legally authorized to work in the United States of America?",
+    "Do you have the right to work in the UK?",
+    "Legally authorized to work in this country?",
+    "Are you eligible to work in the European Union?",
+    "Will you now or later require sponsorship?",
+    "Will you require us to sponsor your visa?",
+    "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
+    "Visa sponsorship required?",
+    "Do you need sponsorship to work there?"
+  ]) {
+    assert.equal(classify(question).permittedDisposition, "PROPOSABLE", question);
+  }
+  // Only a trailing list of the two answers is set aside: a "no" anywhere else still counts.
+  for (const question of [
+    "Are you authorized to work in the United States with no restrictions? (Yes/No)",
+    "No sponsorship needed? (Yes/No)"
+  ]) {
+    assert.notEqual(classify(question).permittedDisposition, "PROPOSABLE", question);
+  }
 });
 
 test("a plain Name label asks for the applicant's full name", () => {

@@ -41,7 +41,7 @@ export type FillGateCode = (typeof FILL_GATE_CODES)[number];
 
 export type FieldResult = "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" | "NOT_ATTEMPTED";
 // Why the page left a field for the user, when the reason is worth saying: the location
-// typeahead found no single suggestion matching the saved location, or the field's own widget
+// typeahead or a react-select dropdown found no single choice matching the saved answer, or the field's own widget
 // changed what Fill typed so it couldn't be confirmed (Fix 1).
 export type FieldNote = "NO_MATCHING_OPTION" | "FIELD_UNVERIFIED";
 

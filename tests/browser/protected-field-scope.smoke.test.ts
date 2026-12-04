@@ -213,10 +213,12 @@ test("a field added, even inside the phone's own fieldset, still stops everythin
 });
 
 test("a fieldset that also holds another field Fill may write is not the phone's box", async () => {
-  const fixture = await openForm({ phoneReaction: "reformat", countryPlaceholder: "Select...", phoneGroupHoldsWritableField: true });
+  // The Country dropdown is itself a field Fill may write (a react-select, read since the
+  // react-select PR), and so is the Extension: the phone fieldset is never the phone's box here.
+  const fixture = await openForm({ phoneReaction: "reformat", countryErrorOnChange: true, phoneGroupHoldsWritableField: true });
   try {
     const sealed = await readAndSeal(fixture);
-    // The Country combobox's reading changed, and it is outside the phone's own box now.
+    // The Country dropdown's reading changed (its new error note), outside the phone's own box.
     assert.deepEqual(await sealed.write(PHONE, SAVED_PHONE), { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" });
     assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" });
     await assertNothingElse(fixture);
