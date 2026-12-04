@@ -198,10 +198,11 @@ export function namedCountry(value: string): string | null {
 
 // A state or province code that is also an ISO 3166-1 country code (Israel's IL, Germany's DE,
 // India's IN, Malta's MT, Slovakia's SK…) names neither (focused review 1 and its fix check): "Tel
-// Aviv, IL" is not Illinois. "CA" stays California, the owner's ruling ("San Francisco, CA" is the
-// United States).
+// Aviv, IL" is not Illinois. That includes "CA" (Canada's code as well as California's): an earlier
+// ruling read "San Francisco, CA" as the United States, but then "Toronto, CA" would take a saved
+// US answer, so on 2026-12-04 CA joined this list. "San Francisco, California" still names the US.
 const AMBIGUOUS_REGION_CODES = new Set([
-  "al", "ar", "az", "co", "de", "ga", "id", "il", "in", "ky", "la", "ma", "md", "me", "mn", "mo", "ms", "mt",
+  "al", "ar", "az", "ca", "co", "de", "ga", "id", "il", "in", "ky", "la", "ma", "md", "me", "mn", "mo", "ms", "mt",
   "nc", "ne", "pa", "sc", "sd", "tn", "va",
   "nl", "nu", "pe", "sk", "yt"
 ]);
@@ -219,6 +220,11 @@ function regionCountry(words: readonly string[] | undefined): string | null {
 function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named: Set<string>; inside: Set<string> }> | null {
   const named = new Set<string>();
   const inside = new Set<string>();
+  // A code that may be a region or a country ("CA": California or Canada) is settled only by a
+  // country's own name in the same place ("Chicago, IL, United States"), never by a region's name:
+  // "Ontario, CA" may be Ontario, California, so it names no country.
+  let ambiguousCode = false;
+  let namedByCountryName = false;
   for (let index = 0; index < parts.length; index += 1) {
     const words = parts[index];
     const region = regionCountry(words);
@@ -226,9 +232,13 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
       named.add(region);
       continue;
     }
-    if (isAmbiguousRegionCode(words)) continue;
+    if (isAmbiguousRegionCode(words)) {
+      ambiguousCode = true;
+      continue;
+    }
     const country = partCountry(words);
     if (country !== null) {
+      namedByCountryName = true;
       const next = parts[index + 1];
       const nextRegion = regionCountry(next);
       // A country right before another country's state ("Mexico, MO", "Australia, WA") is a town
@@ -243,11 +253,12 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
     for (const code of extractQuestionJurisdictions(words.join(" "))) inside.add(code);
     if (words.includes("us")) inside.add("US");
   }
+  if (ambiguousCode && !namedByCountryName && named.size > 0) return null;
   return { named, inside };
 }
 
 // The one country a job's location names ("United States", "Remote - US", "London, UK",
-// "San Francisco, CA", "Toronto, ON"), or null when it names none ("Remote") or more than one.
+// "San Francisco, California", "Toronto, ON"), or null when it names none ("Remote") or more than one.
 // - A country counts only as a whole part of the location (security review 1): "New South Wales"
 //   and "Northern Ireland" name no country, and a part that holds another country's name inside it
 //   makes the location too unclear to use. In a location, a bare "US" is the country, never the

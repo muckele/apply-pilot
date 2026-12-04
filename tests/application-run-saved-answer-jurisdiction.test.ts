@@ -107,7 +107,6 @@ test("a job's location names its country only when it names exactly one", () => 
     ["Boston, New England", null],
     // Re-check R3 (the owner's ruling): a US state or Canadian province, by code or name, names its
     // country, and so does a "US" with only words like "remote" around it.
-    ["San Francisco, CA", "US"],
     ["Austin, Texas", "US"],
     ["Washington, DC", "US"],
     ["Washington, D.C.", "US"],
@@ -175,6 +174,17 @@ test("a job's location names its country only when it names exactly one", () => 
     ["Peru, IN", null],
     ["Chicago, IL", null],
     ["Chicago, IL, United States", "US"],
+    // CA is Canada's code too (2026-12-04, reversing the earlier "CA is California" ruling): alone it
+    // names neither, so a saved US answer never reaches a Canadian job. The full name still counts.
+    ["San Francisco, CA", null],
+    ["Toronto, CA", null],
+    ["Remote - CA", null],
+    ["San Francisco, California", "US"],
+    // A region's name never settles a code that may be a country, and a city named like another
+    // country's province is unclear too (fails safe: the question stays the applicant's).
+    ["Ontario, California", null],
+    ["Ontario, CA, United States", null],
+    ["Ontario, Canada", "CA"],
     ["Berlin, DE, Germany", "DE"],
     ["Germany, DE", "DE"],
     ["Chicago, Illinois", "US"],
@@ -184,7 +194,8 @@ test("a job's location names its country only when it names exactly one", () => 
     // Several places, one of which names no country, are unclear.
     ["New York, NY; London", null],
     ["Remote - US / EMEA", null],
-    ["New York, NY | San Francisco, CA", "US"],
+    ["New York, NY | San Francisco, CA", null],
+    ["New York, NY | San Francisco, California", "US"],
     // A state or province beside another country, or two countries' regions, is unclear.
     ["Perth, WA, Australia", null],
     ["Ontario, CA", null],

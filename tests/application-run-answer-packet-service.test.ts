@@ -1923,7 +1923,7 @@ test("a saved work-authorization answer is used only for the same country", asyn
   }
   // A job in "City, ST" is in the United States: the saved United States answer.
   const inState = new FakeAnswerPacketDatabase({ vault: [uk, us] });
-  inState.state.run.jobPosting = { ...inState.state.run.jobPosting, location: "San Francisco, CA" } as never;
+  inState.state.run.jobPosting = { ...inState.state.run.jobPosting, location: "San Francisco, California" } as never;
   await service(inState).publishFormInspectionAndAnswerPacket(publicationInput({
     inspectionReport: ask("Are you legally authorized to work?")
   }));
