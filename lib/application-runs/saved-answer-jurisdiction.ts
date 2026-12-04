@@ -5,7 +5,7 @@
 type Phrase = readonly string[];
 
 const COUNTRY_PHRASES: ReadonlyArray<readonly [string, readonly Phrase[]]> = [
-  ["US", [["united", "states"], ["usa"], ["u", "s", "a"], ["u", "s"]]],
+  ["US", [["united", "states"], ["united", "states", "of", "america"], ["usa"], ["u", "s", "a"], ["u", "s"]]],
   ["GB", [["united", "kingdom"], ["uk"], ["u", "k"], ["great", "britain"], ["britain"], ["england"], ["scotland"], ["wales"]]],
   ["EU", [["european", "union"], ["eu"]]],
   ["EEA", [["european", "economic", "area"], ["eea"]]],
@@ -127,44 +127,108 @@ export function refersToJobCountry(question: string): boolean {
   return JOB_COUNTRY_PHRASES.some((phrase) => containsPhrase(words, phrase));
 }
 
+// A location's places: what semicolons, slashes, bars, bullets, "or" and "and" separate. Each
+// place's parts: what commas, brackets and a spaced dash separate.
+const LOCATION_PLACE_SEPARATORS = /[;/|•·]|\s(?:or|and)\s/giu;
+const LOCATION_PART_SEPARATORS = /[,()[\]]|\s[-–—]\s/gu;
+
+// Words around a country in a location that say how, not where ("Remote US", "US-Remote",
+// "Remote in the US", "Anywhere in the United States", "Hybrid in Canada").
+const LOCATION_FILLER_WORDS = new Set([
+  "remote", "remotely", "hybrid", "onsite", "on", "site", "office", "in", "the", "only", "based",
+  "anywhere", "within", "across", "fully", "distributed", "virtual", "wfh"
+]);
+
+// The re-check's R3 (the owner's ruling, 2026-12-03): a part that is a US state or a Canadian
+// province, by its postal code or its name, names that country ("San Francisco, CA" is the United
+// States). Georgia is also a country, so its name alone names neither.
+const US_STATE_CODES = new Set([
+  "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky",
+  "la", "me", "md", "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd",
+  "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx", "ut", "vt", "va", "wa", "wv", "wi", "wy", "dc"
+]);
+const US_STATE_NAMES: readonly Phrase[] = [
+  ["alabama"], ["alaska"], ["arizona"], ["arkansas"], ["california"], ["colorado"], ["connecticut"],
+  ["delaware"], ["florida"], ["hawaii"], ["idaho"], ["illinois"], ["indiana"], ["iowa"], ["kansas"],
+  ["kentucky"], ["louisiana"], ["maine"], ["maryland"], ["massachusetts"], ["michigan"], ["minnesota"],
+  ["mississippi"], ["missouri"], ["montana"], ["nebraska"], ["nevada"], ["new", "hampshire"],
+  ["new", "jersey"], ["new", "mexico"], ["new", "york"], ["north", "carolina"], ["north", "dakota"],
+  ["ohio"], ["oklahoma"], ["oregon"], ["pennsylvania"], ["rhode", "island"], ["south", "carolina"],
+  ["south", "dakota"], ["tennessee"], ["texas"], ["utah"], ["vermont"], ["virginia"], ["washington"],
+  ["west", "virginia"], ["wisconsin"], ["wyoming"], ["district", "of", "columbia"], ["d", "c"],
+  ["washington", "dc"], ["washington", "d", "c"]
+];
+const CA_PROVINCE_CODES = new Set(["ab", "bc", "mb", "nb", "nl", "ns", "nt", "nu", "on", "pe", "qc", "sk", "yt"]);
+const CA_PROVINCE_NAMES: readonly Phrase[] = [
+  ["alberta"], ["british", "columbia"], ["manitoba"], ["new", "brunswick"], ["newfoundland"],
+  ["labrador"], ["nova", "scotia"], ["ontario"], ["prince", "edward", "island"], ["quebec"], ["québec"],
+  ["saskatchewan"], ["northwest", "territories"], ["nunavut"], ["yukon"]
+];
+
+function samePhrase(words: readonly string[], phrase: Phrase): boolean {
+  return phrase.length === words.length && phrase.every((word, index) => words[index] === word);
+}
+
+// The country a whole part's region is in: "US" for a US state, "CA" for a Canadian province, or null.
+function partRegionCountry(words: readonly string[]): string | null {
+  if (words.length === 1 && US_STATE_CODES.has(words[0])) return "US";
+  if (words.length === 1 && CA_PROVINCE_CODES.has(words[0])) return "CA";
+  if (US_STATE_NAMES.some((phrase) => samePhrase(words, phrase))) return "US";
+  if (CA_PROVINCE_NAMES.some((phrase) => samePhrase(words, phrase))) return "CA";
+  return null;
+}
+
 // The country one part of a location is, when the whole part is a country's name ("United States",
-// "USA", "US", "UK", "Canada"), or null.
+// "USA", "US", "UK", "Canada"), with only words like "remote" around it, or null.
 function partCountry(words: readonly string[]): string | null {
-  if (words.length === 1 && words[0] === "us") return "US";
+  const place = words.filter((word) => !LOCATION_FILLER_WORDS.has(word));
+  if (place.length === 0) return null;
+  if (place.length === 1 && place[0] === "us") return "US";
   for (const [code, phrases] of COUNTRY_PHRASES) {
-    if (phrases.some((phrase) => phrase.length === words.length && phrase.every((word, index) => words[index] === word))) {
-      return code;
-    }
+    if (phrases.some((phrase) => samePhrase(place, phrase))) return code;
   }
   return null;
 }
 
-// A location's parts: what commas, semicolons, slashes, bars, bullets, brackets, a spaced dash, "or"
-// and "and" separate.
-const LOCATION_PART_SEPARATORS = /[,;/|•·()[\]]|\s[-–—]\s|\s(?:or|and)\s/giu;
+// The country a whole text names ("United States", "USA", "UK", "Canada"), or null: the saved
+// Country's code, for the phone's dial code (phone-line.ts).
+export function namedCountry(value: string): string | null {
+  return partCountry(tokens(value));
+}
 
-// The one country a job's location names ("United States", "Remote - US", "London, UK"), or null
-// when it names none ("San Francisco, CA", "Remote") or more than one. A country counts only as a
-// whole part of the location (security review 1): "New Mexico", "New South Wales" and "Northern
-// Ireland" name no country, and a part that holds another country's name inside it ("New Mexico,
-// United States") makes the location too unclear to use. In a location, a bare "US" is the
-// country, never the pronoun.
+// The one country a job's location names ("United States", "Remote - US", "London, UK",
+// "San Francisco, CA", "Toronto, ON"), or null when it names none ("Remote") or more than one.
+// - A country counts only as a whole part of the location (security review 1): "New South Wales"
+//   and "Northern Ireland" name no country, and a part that holds another country's name inside it
+//   makes the location too unclear to use. In a location, a bare "US" is the country, never the
+//   pronoun.
+// - A US state or Canadian province, by code or name, names its country (re-check R3).
+// - A town named like a country right before its state or province ("Mexico, MO", "Peru, IN") is
+//   that town, not the country (re-check R4).
 export function jobLocationCountry(location: string | null): string | null {
   if (location === null) return null;
-  const whole = new Set<string>();
+  const named = new Set<string>();
   const inside = new Set<string>();
-  for (const part of location.split(LOCATION_PART_SEPARATORS)) {
-    const words = tokens(part);
-    if (words.length === 0) continue;
-    const country = partCountry(words);
-    if (country !== null) {
-      whole.add(country);
-      continue;
-    }
-    for (const code of extractQuestionJurisdictions(part)) inside.add(code);
+  for (const place of location.split(LOCATION_PLACE_SEPARATORS)) {
+    const parts = place.split(LOCATION_PART_SEPARATORS).map(tokens).filter((words) => words.length > 0);
+    parts.forEach((words, index) => {
+      const region = partRegionCountry(words);
+      if (region !== null) {
+        named.add(region);
+        return;
+      }
+      const country = partCountry(words);
+      if (country !== null) {
+        const next = parts[index + 1];
+        if (next === undefined || partRegionCountry(next) === null) named.add(country);
+        return;
+      }
+      for (const code of extractQuestionJurisdictions(words.join(" "))) inside.add(code);
+      if (words.includes("us")) inside.add("US");
+    });
   }
-  if (whole.size !== 1) return null;
-  const [country] = [...whole];
+  if (named.size !== 1) return null;
+  const [country] = [...named];
   return [...inside].every((code) => code === country) ? country : null;
 }
 
@@ -174,12 +238,14 @@ export type JurisdictionContext = Readonly<{
 }>;
 
 // Saved answers naming exactly the form question's countries come first. Otherwise a saved answer
-// applies only where one side names no country. A saved answer for another country never applies.
+// applies only where it names no country. A saved answer for another country never applies.
 // A question about the job's own country that doesn't name it ("the country for which you
 // applied") takes only the saved answer for the one country the job's location names; with none or
 // more than one, nothing applies. A question that names no country at all is about the job's own
 // country too when the job's location names one (security review 6): only that country's saved
-// answer, or one that names no country, applies; another country's never does.
+// answer, or one that names no country, applies; another country's never does. When the job's
+// country is unknown, such a question takes only a saved answer that names no country (re-check R3,
+// the owner's ruling: QA-1's fallback to any one country's answer is gone).
 export function selectJurisdictionMatches<T extends Readonly<{ question: string }>>(
   fieldQuestion: string,
   candidates: readonly T[],
@@ -195,9 +261,9 @@ export function selectJurisdictionMatches<T extends Readonly<{ question: string 
       .map(({ candidate }) => candidate);
   }
   const wanted = asked.length === 0 && jobCountry !== null ? [jobCountry] : asked;
-  const exact = named.filter(({ countries }) => sameCountries(countries, wanted));
+  const exact = wanted.length === 0 ? [] : named.filter(({ countries }) => sameCountries(countries, wanted));
   if (exact.length > 0) return exact.map(({ candidate }) => candidate);
   return named
-    .filter(({ countries }) => countries.length === 0 || wanted.length === 0)
+    .filter(({ countries }) => countries.length === 0)
     .map(({ candidate }) => candidate);
 }

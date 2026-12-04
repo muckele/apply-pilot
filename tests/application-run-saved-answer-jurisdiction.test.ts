@@ -50,9 +50,11 @@ test("a saved answer for the same country wins; a saved answer for another count
   assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work in Canada?", [us, uk])), []);
   // Same country beats a saved answer that names none.
   assert.deepEqual(ids(selectJurisdictionMatches("Are you authorized to work in the US?", [generic, us])), ["us"]);
-  // A form question naming no country takes the saved answer; two candidate countries are ambiguous.
-  assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work?", [us])), ["us"]);
-  assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work?", [us, uk])), ["us", "uk"]);
+  // Re-check R3 (the owner's ruling): a form question naming no country, on a job whose country is
+  // unknown, never takes one country's saved answer; only one that names no country.
+  assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work?", [us])), []);
+  assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work?", [us, uk])), []);
+  assert.deepEqual(ids(selectJurisdictionMatches("Are you legally authorized to work?", [us, generic, uk])), ["generic"]);
   // A saved answer naming no country applies to a named country when nothing more specific is saved.
   assert.deepEqual(ids(selectJurisdictionMatches("Are you authorized to work in the UK?", [generic])), ["generic"]);
   assert.deepEqual(ids(selectJurisdictionMatches("Are you authorized to work in the UK?", [generic, us])), ["generic"]);
@@ -87,12 +89,12 @@ test("'the country for which you applied' and 'this country' refer to the job's 
 test("a job's location names its country only when it names exactly one", () => {
   const cases: ReadonlyArray<readonly [string | null, string | null]> = [
     ["United States", "US"],
+    ["United States of America", "US"],
     ["San Francisco, CA, United States", "US"],
     ["Remote - US", "US"],
     ["Remote, USA", "US"],
     ["London, UK", "GB"],
     ["Toronto, Canada", "CA"],
-    ["San Francisco, CA", null],
     ["Remote", null],
     ["London, UK or New York, United States", null],
     ["United States; Canada", null],
@@ -101,11 +103,42 @@ test("a job's location names its country only when it names exactly one", () => 
     ["Mexico City, Mexico", "MX"],
     // Security review 1: a country's name inside a region's name is no country.
     ["Sydney, New South Wales", null],
-    ["Albuquerque, New Mexico", null],
-    ["Remote - New Mexico", null],
     ["Belfast, Northern Ireland", null],
     ["Boston, New England", null],
-    ["Albuquerque, New Mexico, United States", null],
+    // Re-check R3 (the owner's ruling): a US state or Canadian province, by code or name, names its
+    // country, and so does a "US" with only words like "remote" around it.
+    ["San Francisco, CA", "US"],
+    ["Austin, Texas", "US"],
+    ["Washington, DC", "US"],
+    ["Washington, D.C.", "US"],
+    ["Albuquerque, New Mexico", "US"],
+    ["Remote - New Mexico", "US"],
+    ["Albuquerque, New Mexico, United States", "US"],
+    ["Toronto, ON", "CA"],
+    ["Vancouver, British Columbia", "CA"],
+    ["Toronto, ON, Canada", "CA"],
+    ["Remote US", "US"],
+    ["US-Remote", "US"],
+    ["Remote: US", "US"],
+    ["Remote in the US", "US"],
+    ["Remote, U.S.", "US"],
+    ["Anywhere in the United States", "US"],
+    ["Hybrid in Canada", "CA"],
+    // Re-check R4: a town named like a country, right before its state, is a town.
+    ["Mexico, MO", "US"],
+    ["Peru, IN", "US"],
+    ["Poland, OH", "US"],
+    ["Turkey, TX", "US"],
+    ["Mexico, MO, United States", "US"],
+    // A state or province beside another country, or two countries' regions, is unclear.
+    ["Perth, WA, Australia", null],
+    ["Ontario, CA", null],
+    ["Remote - US; Toronto, ON", null],
+    ["Austin, TX or Toronto, ON", null],
+    ["Toronto, ON, United States", null],
+    // Georgia is also a country: its name alone names neither.
+    ["Tbilisi, Georgia", null],
+    ["Atlanta, GA", "US"],
     ["", null],
     [null, null]
   ];
@@ -147,7 +180,10 @@ test("a question naming no country takes the job's country when the job names on
     assert.deepEqual(ids(selectJurisdictionMatches(question, [uk, us], { jobCountry: "US" })), ["us"], question);
     assert.deepEqual(ids(selectJurisdictionMatches(question, [uk], { jobCountry: "US" })), [], question);
     assert.deepEqual(ids(selectJurisdictionMatches(question, [uk, generic], { jobCountry: "US" })), ["generic"], question);
-    // A job whose country is unknown keeps QA-1's rule.
-    assert.deepEqual(ids(selectJurisdictionMatches(question, [uk])), ["uk"], question);
+    // Re-check R3 (the owner's ruling): a job whose country is unknown takes only a saved answer
+    // that names no country. Sign-up saves country-named ones, so the question stays manual.
+    assert.deepEqual(ids(selectJurisdictionMatches(question, [uk])), [], question);
+    assert.deepEqual(ids(selectJurisdictionMatches(question, [uk, us], { jobCountry: null })), [], question);
+    assert.deepEqual(ids(selectJurisdictionMatches(question, [uk, generic])), ["generic"], question);
   }
 });

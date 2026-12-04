@@ -1909,11 +1909,26 @@ test("a saved work-authorization answer is used only for the same country", asyn
   }));
   assert.deepEqual(answerFor(sameCountry, "are you authorized to work in the us?").proposal, { kind: "SCALAR", value: "Yes" });
 
-  const unnamed = new FakeAnswerPacketDatabase({ vault: [uk, us] });
-  await service(unnamed).publishFormInspectionAndAnswerPacket(publicationInput({
+  // Re-check R3 (the owner's ruling): a question naming no country, on a job whose country is
+  // unknown, takes no one country's saved answer.
+  for (const vault of [[uk, us], [us]]) {
+    const unnamed = new FakeAnswerPacketDatabase({ vault });
+    unnamed.state.run.jobPosting = { ...unnamed.state.run.jobPosting, location: "Remote" } as never;
+    await service(unnamed).publishFormInspectionAndAnswerPacket(publicationInput({
+      inspectionReport: ask("Are you legally authorized to work?")
+    }));
+    const answer = answerFor(unnamed, "are you legally authorized to work?");
+    assert.equal(answer.proposal, null);
+    assert.equal(answer.dispositionReason, "NO_ELIGIBLE_SOURCE");
+  }
+  // A job in "City, ST" is in the United States: the saved United States answer.
+  const inState = new FakeAnswerPacketDatabase({ vault: [uk, us] });
+  inState.state.run.jobPosting = { ...inState.state.run.jobPosting, location: "San Francisco, CA" } as never;
+  await service(inState).publishFormInspectionAndAnswerPacket(publicationInput({
     inspectionReport: ask("Are you legally authorized to work?")
   }));
-  assert.equal(answerFor(unnamed, "are you legally authorized to work?").dispositionReason, "AMBIGUOUS_SOURCE");
+  assert.deepEqual(answerFor(inState, "are you legally authorized to work?").proposal, { kind: "SCALAR", value: "Yes" });
+  assert.deepEqual(answerFor(inState, "are you legally authorized to work?").sourceIds, ["v-us"]);
 });
 
 // Greenhouse's react-select dropdowns (the owner's Figma trial, 2026-12-03). The reader can't list
@@ -1968,8 +1983,86 @@ test("a react-select Country, location and work authorization are proposed as th
   );
 });
 
+// The phone's own Country picker is never picked: Greenhouse moves the cursor into the phone box
+// when one is chosen. A phone that shares its section with a Country dropdown is proposed in
+// international form instead ("+1" and the saved number's digits), so the phone widget sets the
+// Country itself and Fill finds it kept.
+function phoneSection(countryField: Record<string, unknown> = reactSelect("Country*")) {
+  return { heading: "Phone", fields: [countryField, field({ question: "Phone*", fieldType: "TEL", autocomplete: null })] };
+}
+
+async function phoneProposal(
+  phone: string,
+  country: string | null,
+  sections: Array<{ heading: string; fields: Array<Record<string, unknown>> }> = [phoneSection()]
+) {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-phone", "CONTACT", "Phone number", phone),
+      ...(country === null ? [] : [vaultRow("v-country", "CONTACT", "Country", country)])
+    ]
+  });
+  await service(database).publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport: sectionedReport(sections) }));
+  return answerFor(database, "phone*").proposal;
+}
+
+test("a phone beside a Country dropdown is proposed in international form from the saved Country", async () => {
+  assert.deepEqual(await phoneProposal("909 555 0100", "United States"), { kind: "SCALAR", value: "+1 9095550100" });
+  assert.deepEqual(await phoneProposal("(416) 555-0100", "Canada"), { kind: "SCALAR", value: "+1 4165550100" });
+  // A number with its country code already, a trunk 0, an unknown country or no saved Country is
+  // typed exactly as saved, and the Country stays the applicant's.
+  for (const [phone, country] of [
+    ["+1 909 555 0100", "United States"],
+    ["1 909 555 0100", "United States"],
+    ["07700 900123", "United Kingdom"],
+    ["909 555 0100", "Atlantis"],
+    ["909 555 0100", null]
+  ] as const) {
+    assert.deepEqual(await phoneProposal(phone, country), { kind: "SCALAR", value: phone }, `${phone} | ${country}`);
+  }
+  // Only beside a Country dropdown: a phone alone, beside a plain Country text box, or with the
+  // Country dropdown in another section is typed as saved.
+  for (const sections of [
+    [{ heading: "Phone", fields: [field({ question: "Phone*", fieldType: "TEL", autocomplete: null })] }],
+    [phoneSection(field({ question: "Country*", fieldType: "TEXT", autocomplete: null }))],
+    [
+      { heading: "Address", fields: [reactSelect("Country*")] },
+      { heading: "Phone", fields: [field({ question: "Phone*", fieldType: "TEL", autocomplete: null })] }
+    ]
+  ]) {
+    assert.deepEqual(await phoneProposal("909 555 0100", "United States", sections), { kind: "SCALAR", value: "909 555 0100" });
+  }
+});
+
+test("changing only the saved Country makes an international phone's packet stale", async () => {
+  const database = new FakeAnswerPacketDatabase({
+    vault: [
+      vaultRow("v-phone", "CONTACT", "Phone number", "7700 900123"),
+      vaultRow("v-country", "CONTACT", "Country", "United Kingdom")
+    ]
+  });
+  const packetService = service(database);
+  const inspectionReport = sectionedReport([phoneSection()]);
+  await packetService.publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport }));
+  assert.deepEqual(answerFor(database, "phone*").proposal, { kind: "SCALAR", value: "+44 7700900123" });
+
+  const country = database.state.vault.find((row) => row.id === "v-country")!;
+  country.answer = "Atlantis";
+  country.updatedAt = new Date("2026-08-24T00:00:00.000Z");
+  const changed = await packetService.publishFormInspectionAndAnswerPacket(publicationInput({
+    inspectionReport,
+    expectedStateVersion: 5,
+    expectedFormInspectionVersion: 1,
+    expectedAnswerPacketVersion: 1
+  }));
+  assert.equal(changed.replayed, false, "not a replay: the Country the phone depends on changed");
+  assert.notEqual(database.state.packets[1].inputHash, database.state.packets[0].inputHash);
+  const latest = database.state.packetAnswers.filter((row) => row.normalizedQuestion === "phone*").at(-1);
+  assert.deepEqual(latest?.proposal, { kind: "SCALAR", value: "7700 900123" });
+});
+
 test("'the country for which you applied' stays manual unless the job's location names exactly one country", async () => {
-  for (const location of ["San Francisco, CA", "Remote", "London, UK or New York, United States", null]) {
+  for (const location of ["Remote", "London, UK or New York, United States", "Austin, TX or Toronto, ON", null]) {
     const database = new FakeAnswerPacketDatabase({
       vault: [vaultRow("v-auth-us", "WORK_AUTHORIZATION", "Are you legally authorized to work in the United States?", "Yes")]
     });

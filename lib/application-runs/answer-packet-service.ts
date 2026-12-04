@@ -47,6 +47,7 @@ import {
   type ExecutionTarget
 } from "@/lib/application-runs/host-policy";
 import { cityAndRegionCode } from "@/lib/application-runs/location-line";
+import { internationalPhone } from "@/lib/application-runs/phone-line";
 import { assertAutomationCapability, type AutomationEnv } from "@/lib/application-runs/policy";
 import {
   CLASSIFIER_VERSION,
@@ -1052,7 +1053,8 @@ function savedCountryRows(candidates: readonly AnswerVaultRow[]): AnswerVaultRow
 function proposalForSavedValue(
   field: NormalizedApplicationFormField,
   value: string,
-  country: string | null = null
+  country: string | null = null,
+  besideCountryPicker = false
 ): ApplicationAnswerProposal {
   const identity = {
     expectedField: {
@@ -1077,12 +1079,16 @@ function proposalForSavedValue(
     }
     // Fix 3: the saved location typed into a text field reads "City, ST". The location typeahead
     // and react-select keep the saved line: they only match the form's own suggestions with it.
+    // A phone beside a Country dropdown is typed in international form when it can be, so the
+    // phone widget sets that Country itself (phone-line.ts); otherwise exactly as saved.
     const typed = field.semanticFieldKey === "contact.location" &&
       field.fieldType === "TEXT" &&
       field.constraints.typeahead !== true &&
       field.constraints.customSelect === undefined
       ? cityAndRegionCode(value, country)
-      : value;
+      : besideCountryPicker && field.fieldType === "TEL"
+        ? internationalPhone(value, country) ?? value
+        : value;
     return parseCompatibleApplicationAnswerProposal({ kind: "SCALAR", value: typed }, identity);
   }
   const wanted = canonicalizeFormComparisonText(value).trim();
@@ -1099,7 +1105,8 @@ function answerVaultResolution(
   field: NormalizedApplicationFormField,
   candidates: readonly AnswerVaultRow[],
   sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }>,
-  jobCountry: string | null
+  jobCountry: string | null,
+  besideCountryPicker: boolean
 ): CandidateAnswer {
   const expectedCategory = sourceCategoryFor(field);
   if (!expectedCategory) return assertDisposition(field, downgradedAnswer(field, "NO_ELIGIBLE_SOURCE"));
@@ -1110,9 +1117,10 @@ function answerVaultResolution(
   // applied", or none at all) is answered for the job's own country.
   const asksJobCountry = COUNTRY_SCOPED_CLASSIFICATIONS.has(field.classification) &&
     extractQuestionJurisdictions(field.question ?? field.normalizedQuestion).length === 0;
-  // A location typed as "City, ST" also depends on the saved Country rows (Fix 3, re-check R4):
-  // a change to them makes the packet stale.
-  const countryRows = field.semanticFieldKey === "contact.location" ? savedCountryRows(candidates) : [];
+  // A location typed as "City, ST" also depends on the saved Country rows (Fix 3, re-check R4), and
+  // so does a phone typed in international form: a change to them makes the packet stale.
+  const usesSavedCountry = field.semanticFieldKey === "contact.location" || besideCountryPicker;
+  const countryRows = usesSavedCountry ? savedCountryRows(candidates) : [];
   const fingerprinted = [...considered, ...countryRows.filter((row) => !considered.includes(row))].flatMap((candidate) => {
     try {
       return [computeApplicationAnswerSourceFingerprint({
@@ -1140,7 +1148,8 @@ function answerVaultResolution(
     proposal = proposalForSavedValue(
       field,
       candidate.answer,
-      field.semanticFieldKey === "contact.location" ? savedCountry(candidates) : null
+      usesSavedCountry ? savedCountry(candidates) : null,
+      besideCountryPicker
     );
     sourceFingerprint = computeApplicationAnswerSourceFingerprint({
       sourceType: "ANSWER_VAULT",
@@ -1269,6 +1278,18 @@ async function buildCandidatePacket(
   const sourceLookups: Array<{ normalizedFieldKey: string; candidateSourceFingerprints: string[] }> = [];
   // The one country the job's location names, for "the country for which you applied".
   const jobCountry = jobLocationCountry(input.run.jobPosting.location ?? null);
+  // Phone fields that share their section with a Country dropdown (Greenhouse's phone fieldset).
+  const phonesBesideCountryPicker = new Set(
+    input.snapshot.forms.flatMap((form) => form.sections.flatMap((section) =>
+      section.fields.some((candidate) =>
+        candidate.constraints.customSelect !== undefined && candidate.semanticFieldKey === "contact.address.country"
+      )
+        ? section.fields
+          .filter((candidate) => candidate.fieldType === "TEL" && sourceSemanticKey(candidate.semanticFieldKey ?? "") === "contact.phone")
+          .map((candidate) => candidate.normalizedFieldKey)
+        : []
+    ))
+  );
   const documentReferences: Array<{ artifactType: "RESUME" | "COVER_LETTER"; documentId: string; contentHash: string }> = [];
   if (resume && input.run.resumeContentHash) {
     documentReferences.push({ artifactType: "RESUME", documentId: resume.id, contentHash: input.run.resumeContentHash });
@@ -1297,7 +1318,13 @@ async function buildCandidatePacket(
     if (field.classification === "DOCUMENT") {
       return documentResolution(field, input.run, resume, coverLetter);
     }
-    return answerVaultResolution(field, vaultRows, sourceLookups, jobCountry);
+    return answerVaultResolution(
+      field,
+      vaultRows,
+      sourceLookups,
+      jobCountry,
+      phonesBesideCountryPicker.has(field.normalizedFieldKey)
+    );
   });
 
   const policyProjection = {
