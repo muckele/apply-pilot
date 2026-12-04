@@ -105,6 +105,18 @@ export const SYNTHETIC_ANSWERS: Readonly<Record<string, Readonly<{ value: string
   "Location (City)": { value: "Fontana, CA", source: "Your application details" },
   "Are you legally authorized to work in the United States?": { value: "Yes", source: "Your saved answer" },
   "Will you now or in the future require visa sponsorship?": { value: "No", source: "Your saved answer" },
+  // The Greenhouse-shaped form (greenhouse-fixtures.ts) reads its required labels with their "*".
+  "First Name*": { value: "Sam", source: "Your application details" },
+  "Last Name*": { value: "Synthetic", source: "Your application details" },
+  "Email*": { value: "sam.synthetic@example.com", source: "Your application details" },
+  "Phone*": { value: "+1 909 555 0100", source: "Your application details" },
+  "LinkedIn Profile*": { value: "https://www.linkedin.com/in/sam-synthetic", source: "Your application details" },
+  "From where do you intend to work? *": { value: "Fontana, CA", source: "Your application details" },
+  "Why do you want to join Acme Synthetic?*": {
+    value: "I want to help Acme Synthetic build careful design tools, and my synthetic projects did exactly that.",
+    source: "Your master résumé",
+    aiWritten: true
+  },
   "Why this team?": {
     value: "I like building careful tools that help people, and this team's work on reliable forms matches what I did on my last synthetic project.",
     source: "Your master résumé",

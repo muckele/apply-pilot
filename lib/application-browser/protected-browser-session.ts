@@ -151,7 +151,10 @@ export type ProtectedCandidateFieldWriteResult =
   | Readonly<{
       status: "FAILED";
       reason: "CANDIDATE_INVALID" | "TARGET_INVALID" | "UNEXPECTED_ACTIVITY" | "WRITE_FAILED";
-    }>;
+    }>
+  // Fix 1: the field was written, the page's reaction stayed inside that field's own box, and its
+  // value can't be confirmed. Only this field failed; the candidate stays live for the rest.
+  | Readonly<{ status: "FAILED"; reason: "FIELD_UNVERIFIED" }>;
 
 export type ProtectedChoiceSlot = Readonly<{
   sourceOrdinal: ProtectedSourceChoiceOrdinal;
@@ -594,7 +597,8 @@ function parseCandidateFieldWriteResult(value: unknown): ProtectedCandidateField
       value.reason === "CANDIDATE_INVALID" ||
       value.reason === "TARGET_INVALID" ||
       value.reason === "UNEXPECTED_ACTIVITY" ||
-      value.reason === "WRITE_FAILED"
+      value.reason === "WRITE_FAILED" ||
+      value.reason === "FIELD_UNVERIFIED"
     )
   ) return Object.freeze({ status: "FAILED", reason: value.reason });
   return null;
@@ -1411,7 +1415,10 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
         await cleanupBrowserCandidate(candidate, deadline).catch(() => undefined);
         throw sessionError("PROTECTED_SESSION_INVALID_RESPONSE");
       }
-      if (result.status === "FAILED") invalidateCandidate(candidate);
+      // A field-only failure leaves this session's candidate live: the world proved nothing
+      // outside that field changed, and it checks everything again before the next write. (The
+      // companion's controller may still refuse the next field if the reading changed at all.)
+      if (result.status === "FAILED" && result.reason !== "FIELD_UNVERIFIED") invalidateCandidate(candidate);
       return result;
     }, parsedRequest.fieldType === "TEXT" ? PROTECTED_TYPEAHEAD_MAX_MS : 0);
   };

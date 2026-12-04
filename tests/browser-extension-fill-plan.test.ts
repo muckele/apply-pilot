@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
 
+import { reconcileFillFinalization } from "@/lib/application-runs/fill-attempt-domain";
 import { FillDocumentDeliveryError } from "@/lib/application-runs/fill-document-delivery";
 import {
   FillPlanError,
@@ -127,6 +128,45 @@ test("the first failure stops the Fill: later fields are NOT_ATTEMPTED", () => {
   const truncated = finalizeBodyFromResults(acquisition(), [{ status: "FILLED" }]);
   assert.equal(truncated.outcome, "STOPPED_EARLY");
   assert.equal(truncated.errorCode, "FILL_INTERNAL");
+});
+
+test("a field-only failure (FIELD_UNVERIFIED) fails that field and the Fill goes on (Fix 1)", () => {
+  const completed = finalizeBodyFromResults(acquisition(), [
+    { status: "FILLED" },
+    { status: "FAILED", reason: "FIELD_UNVERIFIED" },
+    { status: "FILLED" }
+  ]);
+  assert.equal(completed.outcome, "COMPLETED");
+  assert.equal(completed.errorCode, null);
+  assert.deepEqual(completed.steps.map((step) => [step.result, step.errorCode]), [
+    ["FILLED", null],
+    ["FAILED", "FILL_WRITE_FAILED"],
+    ["FILLED", null]
+  ]);
+  // A later stop still stops, and keeps the field-only failure before it.
+  const stopped = finalizeBodyFromResults(acquisition(), [
+    { status: "FAILED", reason: "FIELD_UNVERIFIED" },
+    { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" }
+  ]);
+  assert.equal(stopped.outcome, "STOPPED_EARLY");
+  assert.equal(stopped.errorCode, "FILL_UNEXPECTED_MUTATION");
+  assert.deepEqual(stopped.steps.map((step) => [step.result, step.errorCode]), [
+    ["FAILED", "FILL_WRITE_FAILED"],
+    ["FAILED", "FILL_UNEXPECTED_MUTATION"],
+    ["NOT_ATTEMPTED", null]
+  ]);
+  // The content script goes on after a field-only failure, so fewer answers is a fault.
+  const truncated = finalizeBodyFromResults(acquisition(), [{ status: "FILLED" }, { status: "FAILED", reason: "FIELD_UNVERIFIED" }]);
+  assert.equal(truncated.outcome, "STOPPED_EARLY");
+  assert.equal(truncated.errorCode, "FILL_INTERNAL");
+  // The server's own rules accept both.
+  for (const body of [completed, stopped]) {
+    assert.doesNotThrow(() => reconcileFillFinalization({
+      fillAttemptId: body.fillAttemptId,
+      persistedSteps: body.steps.map((step) => ({ fillAttemptId: body.fillAttemptId, stepKey: step.stepKey })),
+      assertion: { fillAttemptId: body.fillAttemptId, outcome: body.outcome, errorCode: body.errorCode, steps: body.steps }
+    }));
+  }
 });
 
 test("a form that changed before writing stops with nothing attempted", () => {

@@ -5,9 +5,12 @@ import {
   FILL_ERROR_CODES,
   FILL_STEP_RESULTS,
   STOPPED_EARLY_FILL_ERRORS,
+  isValidCompletedStepPattern,
+  isValidStoppedStepPattern,
   type FillAttemptOutcome,
   type FillErrorCode,
-  type FillStepResult
+  type FillStepResult,
+  type StoppedEarlyFillError
 } from "@/lib/application-runs/fill-attempt-domain";
 
 const MAX_FILL_STATUS_STEPS = 200;
@@ -216,38 +219,17 @@ function hasNoTerminalResult(status: BrowserFillAttemptStatus): boolean {
   return status.outcome === null && status.errorCode === null && status.steps.length === 0;
 }
 
+// The domain's own patterns (fill-attempt-domain.ts): a field-only failure (Fix 1) may stand
+// before the end of a completed or a stopped attempt.
 function validCompletedSteps(steps: readonly BrowserFillStepResult[]): boolean {
-  return steps.length > 0 && steps.every((step) =>
-    step.errorCode === null &&
-    (step.result === "FILLED" || step.result === "PRESERVED_EXISTING" || step.result === "MANUAL")
-  );
+  return isValidCompletedStepPattern(steps);
 }
 
 function validStoppedEarlySteps(
   steps: readonly BrowserFillStepResult[],
-  errorCode: FillErrorCode
+  errorCode: StoppedEarlyFillError
 ): boolean {
-  let tailStarted = false;
-  let failedCount = 0;
-  for (const step of steps) {
-    if (step.result === "FILLED" || step.result === "PRESERVED_EXISTING" || step.result === "MANUAL") {
-      if (tailStarted || step.errorCode !== null) return false;
-      continue;
-    }
-    if (step.result === "FAILED") {
-      if (tailStarted || step.errorCode !== errorCode) return false;
-      tailStarted = true;
-      failedCount += 1;
-      continue;
-    }
-    if (step.result === "NOT_ATTEMPTED") {
-      if (step.errorCode !== null) return false;
-      tailStarted = true;
-      continue;
-    }
-    return false;
-  }
-  return tailStarted && failedCount <= 1;
+  return isValidStoppedStepPattern(steps, errorCode);
 }
 
 function validRecoveredSteps(steps: readonly BrowserFillStepResult[]): boolean {
@@ -308,7 +290,7 @@ export function classifyFillStatus(status: BrowserFillAttemptStatus): FillStatus
     if (status.outcome === "STOPPED_EARLY") {
       return status.errorCode !== null &&
         STOPPED_EARLY_ERROR_SET.has(status.errorCode) &&
-        validStoppedEarlySteps(status.steps, status.errorCode)
+        validStoppedEarlySteps(status.steps, status.errorCode as StoppedEarlyFillError)
         ? "STOPPED_EARLY"
         : "UNAVAILABLE";
     }
@@ -490,12 +472,21 @@ function copyForCategory(category: FillStatusDisplayCategory): Pick<FillStatusPr
 
 export function fillStatusPresentation(status: BrowserFillAttemptStatus): FillStatusPresentation {
   const category = classifyFillStatus(status);
-  const copy = copyForCategory(category);
+  const counts = status.steps.length === 0 ? EMPTY_COUNTS : aggregateFillResults(status.steps);
+  // Fix 1 (security review F6): a finished Fill that went past a field it couldn't confirm is
+  // not a plain success.
+  const copy = category === "COMPLETED" && counts.failed > 0
+    ? {
+      tone: "WARNING" as const,
+      title: "Automated Fill attempt finished; some fields need checking",
+      text: "Approved supported fields were processed, but the employer form changed some of them after they were filled, so Apply Pilot could not confirm them. Check every field marked failed, review the employer form carefully, complete every remaining manual field, then personally use the employer site's Submit button. Apply Pilot has not submitted this application."
+    }
+    : copyForCategory(category);
   return Object.freeze({
     category,
     ...copy,
     allowRecoveryMutation: false,
-    counts: status.steps.length === 0 ? EMPTY_COUNTS : aggregateFillResults(status.steps)
+    counts
   });
 }
 

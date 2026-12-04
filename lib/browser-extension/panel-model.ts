@@ -12,6 +12,10 @@ export const AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
 // field empty for the user.
 export const LOCATION_NOT_MATCHED_NOTE =
   "None of the form's suggestions matched your saved location exactly. Pick yours from the list.";
+// Fix 1: Fill filled this field (typed, picked, ticked or attached), but the form's own widget
+// changed it afterwards, so Apply Pilot couldn't confirm it. The rest of the form was still filled.
+export const CHECK_FIELD_NOTE =
+  "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
 
 export type ExtensionTabPhase = "ARMED" | "FILLING" | "FILLED" | "WAITING" | "WRONG_PAGE" | "FAILED" | "COMPLETED";
 
@@ -135,7 +139,13 @@ function rowsFor(
       aiWritten: isAiWritten(answer),
       required: answer.required,
       state,
-      note: state === "LEFT_FOR_YOU" && notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION" ? LOCATION_NOT_MATCHED_NOTE : null
+      note: state !== "LEFT_FOR_YOU"
+        ? null
+        : notes[answer.normalizedFieldKey] === "NO_MATCHING_OPTION"
+          ? LOCATION_NOT_MATCHED_NOTE
+          : notes[answer.normalizedFieldKey] === "FIELD_UNVERIFIED"
+            ? CHECK_FIELD_NOTE
+            : null
     });
   });
 }

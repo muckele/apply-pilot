@@ -127,7 +127,9 @@
               result = world.writeCandidateField({ candidateId, request });
             }
             results.push(result);
-            if (result?.status === "FAILED") break;
+            const outcome = result;
+            const goesOn = outcome?.status === "FILLED" || outcome?.status === "PRESERVED_EXISTING" || outcome?.status === "MANUAL" && (outcome.reason === "UNWRITABLE" || outcome.reason === "NO_MATCHING_OPTION") || outcome?.status === "FAILED" && outcome.reason === "FIELD_UNVERIFIED";
+            if (!goesOn) break;
           }
           return { verified: true, results };
         }

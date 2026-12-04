@@ -292,7 +292,7 @@ test("a disabled approved radio option stays manual and nothing is written", asy
   }
 });
 
-test("a widget that refuses the value returns FAILED with a reason and is not retried", async () => {
+test("a widget that refuses the value fails only that field (FIELD_UNVERIFIED), is not retried, and the next field is still written", async () => {
   const value = await checkableFixture();
   try {
     const shift = fieldFor(value, "Preferred shift");
@@ -301,14 +301,22 @@ test("a widget that refuses the value returns FAILED with a reason and is not re
         value.correlated.candidate,
         requestFor(shift, { kind: "OPTIONS", optionKeys: [keyFor(shift, "Night")] })
       ),
-      { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" }
+      { status: "FAILED", reason: "FIELD_UNVERIFIED" }
     );
     assert.deepEqual(await checkedStates(value.page, ["shift-day", "shift-night"]), {
       "shift-day": false,
       "shift-night": false
     });
+    const contact = fieldFor(value, "Preferred contact method");
+    assert.deepEqual(
+      await value.session.writeCandidateField(
+        value.correlated.candidate,
+        requestFor(contact, { kind: "OPTIONS", optionKeys: [keyFor(contact, "Email")] })
+      ),
+      { status: "FILLED" }
+    );
     const traps = await value.traps();
-    assert.deepEqual(traps.eventLog, ["shift-night:input", "shift-night:change"]);
+    assert.deepEqual(traps.eventLog, ["shift-night:input", "shift-night:change", "contact-email:input", "contact-email:change"]);
     assertNoInteractionAuthority(traps);
   } finally {
     await cleanup(value);

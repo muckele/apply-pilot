@@ -58,7 +58,11 @@ export type ApplicationAnswerDispositionReason =
 // 5: the location typeahead: a "Location" field whose help text only lists the location's parts
 //    ("City, State, Country", the owner's live Ashby form), and labels that are that list or
 //    "Location (City)" (Greenhouse), are the applicant's own location.
-export const CLASSIFIER_VERSION = 5 as const;
+// 6: where the applicant will work from ("From where do you intend to work?", the owner's Figma
+//    form on Greenhouse, with help "Please list city and state. (ie: San Francisco, CA)"),
+//    "Current location (City, State)" and format help with a short place example are the
+//    applicant's own location too. Relocation questions stay relocation.
+export const CLASSIFIER_VERSION = 6 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -1479,14 +1483,89 @@ export function isLocationFormatHint(tokens: Tokens): boolean {
   return parts >= 2 && !LOCATION_FORMAT_CONNECTORS.has(tokens[tokens.length - 1]);
 }
 
+// Help that asks for the location in that format, with an optional short example (classifier
+// version 6, the owner's Figma form on Greenhouse): "Please list city and state. (ie: San
+// Francisco, CA)", "Enter your city and country", "City and state, e.g. Austin, TX". The example
+// may only name a place: up to six words of letters, none of them a person, an owner, a pronoun
+// or anything with a meaning of its own.
+const LOCATION_INSTRUCTION_VERBS = new Set(["add", "enter", "give", "include", "list", "provide", "share", "write"]);
+const LOCATION_EXAMPLE_MARKERS: readonly Tokens[] = [
+  ["ie"],
+  ["i", "e"],
+  ["eg"],
+  ["e", "g"],
+  ["for", "example"],
+  ["example"],
+  ["such", "as"]
+];
+const LOCATION_EXAMPLE_STOP_TOKENS = new Set([
+  "a", "an", "and", "her", "his", "i", "its", "me", "mine", "my", "or", "our", "ours", "she", "he",
+  "the", "their", "theirs", "them", "they", "us", "we", "you", "your", "yours"
+]);
+
+function isInertPlaceExample(tokens: Tokens): boolean {
+  if (tokens.length < 1 || tokens.length > 6) return false;
+  if (!tokens.every((token) =>
+    /^\p{L}+$/u.test(token) &&
+    !LOCATION_EXAMPLE_STOP_TOKENS.has(token) &&
+    !isNonApplicantOwnerToken(token, CONTACT_NON_APPLICANT_OWNERS)
+  )) return false;
+  return classifyEvidence({ question: tokens, section: [], help: [], autocomplete: null }, "TEXT").classification === "UNKNOWN";
+}
+
+export function isLocationFormatInstruction(tokens: Tokens): boolean {
+  let cursor = 0;
+  if (tokens[cursor] === "please") cursor += 1;
+  if (LOCATION_INSTRUCTION_VERBS.has(tokens[cursor] ?? "")) cursor += 1;
+  if (tokens[cursor] === "your" || tokens[cursor] === "the") cursor += 1;
+  let hintEnd = tokens.length;
+  let exampleStart = -1;
+  for (let index = cursor; index < tokens.length && exampleStart < 0; index += 1) {
+    for (const marker of LOCATION_EXAMPLE_MARKERS) {
+      if (marker.every((token, offset) => tokens[index + offset] === token)) {
+        hintEnd = index;
+        exampleStart = index + marker.length;
+        break;
+      }
+    }
+  }
+  // A clause cut at "e.g." or "i.e." ends with the marker's first letter.
+  if (exampleStart < 0 && hintEnd - cursor > 1 && (tokens[hintEnd - 1] === "e" || tokens[hintEnd - 1] === "i")) {
+    hintEnd -= 1;
+  }
+  if (!isLocationFormatHint(tokens.slice(cursor, hintEnd))) return false;
+  // A marker with nothing after it is a clause cut before the example.
+  return exampleStart < 0 || exampleStart >= tokens.length || isInertPlaceExample(tokens.slice(exampleStart));
+}
+
+function isLocationFormatContext(tokens: Tokens): boolean {
+  return isLocationFormatHint(tokens) || isLocationFormatInstruction(tokens);
+}
+
 // A field label that is itself a location format ("City, State, Country") or "Location (City)",
-// "Location (City, Country)": the applicant's own location, as one line.
+// "Location (City, Country)", "Current location (City, State)" (version 6): the applicant's own
+// location, as one line.
 function isLocationLabel(tokens: Tokens): boolean {
   if (isLocationFormatHint(tokens)) return true;
-  if (tokens[0] !== "location") return false;
-  const rest = tokens.slice(1);
+  const start = tokens[0] === "current" ? 1 : 0;
+  if (tokens[start] !== "location") return false;
+  const rest = tokens.slice(start + 1);
   return (rest.length === 1 && rest[0] === "city") || isLocationFormatHint(rest);
 }
+
+// Exact questions about where the applicant will work from (classifier version 6). Each is about
+// the applicant's own place, never an office, a team or another person.
+const WORK_FROM_LOCATION_LABELS: readonly Tokens[] = [
+  ["from", "where", "do", "you", "intend", "to", "work"],
+  ["from", "where", "will", "you", "work"],
+  ["from", "where", "will", "you", "be", "working"],
+  ["where", "do", "you", "intend", "to", "work", "from"],
+  ["where", "do", "you", "plan", "to", "work", "from"],
+  ["where", "will", "you", "work", "from"],
+  ["where", "will", "you", "be", "working", "from"],
+  ["where", "would", "you", "be", "working", "from"],
+  ["where", "are", "you", "working", "from"]
+];
 
 const EXACT_CONTACT_LABEL_RULES: readonly Readonly<{ labels: readonly Tokens[]; key: string }>[] = [
   { labels: [["name"]], key: "contact.name.full" },
@@ -1524,7 +1603,11 @@ const EXACT_CONTACT_LABEL_RULES: readonly Readonly<{ labels: readonly Tokens[]; 
       ["where", "are", "you", "located"],
       ["where", "are", "you", "currently", "located"],
       ["where", "are", "you", "based"],
-      ["where", "do", "you", "live"]
+      ["where", "do", "you", "live"],
+      // 6: where the applicant will work from (the owner's Figma form on Greenhouse: "From where
+      // do you intend to work?", help "Please list city and state"). Their saved location answers
+      // it. Relocation questions stay with relocation (relocationMatch).
+      ...WORK_FROM_LOCATION_LABELS
     ],
     key: "contact.location"
   }
@@ -2149,13 +2232,14 @@ function isCompatibleContextObservation(
       base.semanticFieldKey?.startsWith("availability.") === true &&
       observation.result.classification === "AVAILABILITY" &&
       observation.result.semanticFieldKey === "availability.general") ||
-    // A Location field's help that only lists the location's parts is its format.
+    // A Location field's help that only lists the location's parts (or asks for them, with a
+    // short place example) is its format.
     (observation.source !== "question" &&
       base.semanticFieldKey === "contact.location" &&
       observation.result.classification === "CONTACT" &&
       observation.result.semanticFieldKey !== null &&
       LOCATION_CONTACT_KEYS.has(observation.result.semanticFieldKey) &&
-      isLocationFormatHint(observation.tokens)) ||
+      isLocationFormatContext(observation.tokens)) ||
     // QA-1: a "Location" heading over City / State / Country groups those fields.
     (observation.source !== "question" &&
       base.classification === "CONTACT" &&
@@ -2833,8 +2917,13 @@ const CONTACT_NON_APPLICANT_OWNERS = [
 ] as const;
 
 function hasNonApplicantContactRisk(tokens: Tokens): boolean {
+  // In "From where do you intend to work?" (version 6) "work" is what the applicant will do, not
+  // whose contact it is (a work phone, a work email). Only those exact questions read it that way.
+  const ownerTokens = matchesExactFieldRequest(tokens, WORK_FROM_LOCATION_LABELS)
+    ? tokens.filter((token) => token !== "work")
+    : tokens;
   return (
-    tokens.some((token) => isNonApplicantOwnerToken(token, CONTACT_NON_APPLICANT_OWNERS)) ||
+    ownerTokens.some((token) => isNonApplicantOwnerToken(token, CONTACT_NON_APPLICANT_OWNERS)) ||
     containsAnyPhrase(tokens, [["someone", "else"], ["next", "of", "kin"], ["point", "of", "contact"]]) ||
     hasExplicitOtherApplicantScope(tokens)
   );
@@ -4109,9 +4198,9 @@ function assessProposerContextTokens(
   source: EvidenceSource,
   tokens: Tokens
 ): ProposerContextAssessment {
-  // A Location field's help or heading that only lists the location's parts is its format,
-  // not a second question.
-  if (source !== "question" && base.semanticFieldKey === "contact.location" && isLocationFormatHint(tokens)) {
+  // A Location field's help or heading that only lists the location's parts, or asks for them
+  // with a short place example (version 6), is its format, not a second question.
+  if (source !== "question" && base.semanticFieldKey === "contact.location" && isLocationFormatContext(tokens)) {
     return { unsafe: false, recognized: true };
   }
   const semanticTokens = withoutFiniteVerbHomographs(tokens);
@@ -4549,7 +4638,38 @@ function liftToSavedAnswer(
   return found ? { ...result, permittedDisposition: "PROPOSABLE", dispositionReason: null } : result;
 }
 
+// Version 6 (security review F1, R1, R2): a location question whose help or section talks about
+// moving or a future place, or whose help talks about the job's own place (its office, role or
+// team), may not be asking where the applicant is. It is never answered from their saved location
+// without them. A "where will you work from" question is stricter still: its help must be empty
+// or only the location's format ("Please list city and state. (ie: San Francisco, CA)").
+const LOCATION_MOVE_RISK_TOKENS = [
+  "relocate", "relocated", "relocating", "relocation", "move", "moved", "moving", "future", "next",
+  "later", "transfer", "transferring", "commute", "commuting", "changing"
+] as const;
+const LOCATION_JOB_PLACE_RISK_TOKENS = [
+  "role", "position", "job", "office", "offices", "headquarters", "hq", "onsite", "site", "branch",
+  "team", "client", "employer", "company", "hired", "join", "joining"
+] as const;
+
+function hasLocationContextRisk(input: ClassificationInput): boolean {
+  const section = tokenize(input.sectionHeading);
+  const help = tokenize(input.helpText);
+  if (containsAnyToken(section, LOCATION_MOVE_RISK_TOKENS) || containsAnyToken(help, LOCATION_MOVE_RISK_TOKENS)) return true;
+  if (containsAnyToken(help, LOCATION_JOB_PLACE_RISK_TOKENS)) return true;
+  if (!matchesExactFieldRequest(tokenize(input.question), WORK_FROM_LOCATION_LABELS)) return false;
+  return containsAnyToken(section, LOCATION_JOB_PLACE_RISK_TOKENS) ||
+    (help.length > 0 && !isLocationFormatContext(help));
+}
+
 function classifyProjectedApplicationQuestion(input: ClassificationInput): ClassificationResult {
+  const result = classifyProjectedApplicationQuestionUnchecked(input);
+  return result.semanticFieldKey === "contact.location" && hasLocationContextRisk(input)
+    ? ambiguousMatch()
+    : result;
+}
+
+function classifyProjectedApplicationQuestionUnchecked(input: ClassificationInput): ClassificationResult {
   const evidence: Evidence = {
     question: tokenize(input.question),
     section: tokenize(input.sectionHeading),

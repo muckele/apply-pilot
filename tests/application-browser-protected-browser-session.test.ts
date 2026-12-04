@@ -1588,6 +1588,23 @@ test("no matching suggestion comes back as MANUAL with its own reason", async ()
   }
 });
 
+test("a field-only failure (FIELD_UNVERIFIED) keeps the candidate live; any other failure ends it (Fix 1)", async () => {
+  const fieldOnly = await typeaheadSession([{ status: "FAILED", reason: "FIELD_UNVERIFIED" }, { status: "FILLED" }]);
+  try {
+    assert.deepEqual(await fieldOnly.write(), { status: "FAILED", reason: "FIELD_UNVERIFIED" });
+    assert.deepEqual(await fieldOnly.write(), { status: "FILLED" }, "the next write still reaches the world");
+  } finally {
+    await fieldOnly.session.close();
+  }
+  const stopped = await typeaheadSession([{ status: "FAILED", reason: "UNEXPECTED_ACTIVITY" }, { status: "FILLED" }]);
+  try {
+    assert.deepEqual(await stopped.write(), { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" });
+    assert.deepEqual(await stopped.write(), { status: "FAILED", reason: "CANDIDATE_INVALID" });
+  } finally {
+    await stopped.session.close();
+  }
+});
+
 test("a malformed MANUAL or a PENDING with extra keys is refused", async () => {
   for (const reply of [{ status: "MANUAL", reason: "SOMETHING_ELSE" }, { status: "PENDING", leak: "x" }]) {
     const { session, write } = await typeaheadSession([reply]);

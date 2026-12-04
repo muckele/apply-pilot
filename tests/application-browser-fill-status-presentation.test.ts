@@ -126,6 +126,21 @@ test("semantic Fill-status classification is closed and conservative", () => {
     [fillingStatus(), "FILLING"],
     [fillingStatus({ leaseLive: false, expiredRecoveryRequired: true, fieldOperationAllowed: false }), "RECOVERY_PENDING"],
     [terminalStatus(), "COMPLETED"],
+    // Fix 1: a field-only failure that Fill went past.
+    [terminalStatus({
+      steps: [
+        { stepKey: STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED" },
+        { stepKey: `fill:${ATTEMPT_ID}:${"b".repeat(64)}`, result: "FILLED", errorCode: null }
+      ]
+    }), "COMPLETED"],
+    [terminalStatus({
+      outcome: "STOPPED_EARLY",
+      errorCode: "FILL_UNEXPECTED_MUTATION",
+      steps: [
+        { stepKey: STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED" },
+        { stepKey: `fill:${ATTEMPT_ID}:${"b".repeat(64)}`, result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION" }
+      ]
+    }), "STOPPED_EARLY"],
     [terminalStatus({
       outcome: "STOPPED_EARLY",
       errorCode: "FILL_WRITE_FAILED",
@@ -151,6 +166,8 @@ test("semantic Fill-status classification is closed and conservative", () => {
     fillingStatus({ errorCode: "FILL_INTERNAL" }),
     terminalStatus({ fieldOperationAllowed: true }),
     terminalStatus({ outcome: "COMPLETED", errorCode: "FILL_WRITE_FAILED" }),
+    // Only the field-only code may stand in a completed attempt.
+    terminalStatus({ steps: [{ stepKey: STEP_KEY, result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION" }] }),
     terminalStatus({ outcome: null }),
     terminalStatus({
       outcome: "RECOVERED_AFTER_LOSS",
@@ -195,9 +212,29 @@ test("aggregate Fill results expose counts only", () => {
   ]);
 });
 
+test("a finished Fill with a field-only failure warns rather than reports success (Fix 1, review F6)", () => {
+  const presentation = fillStatusPresentation(terminalStatus({
+    steps: [
+      { stepKey: STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED" },
+      { stepKey: `fill:${ATTEMPT_ID}:${"b".repeat(64)}`, result: "FILLED", errorCode: null }
+    ]
+  }));
+  assert.equal(presentation.category, "COMPLETED");
+  assert.equal(presentation.tone, "WARNING");
+  assert.match(presentation.text, /could not confirm/);
+  assert.equal(presentation.counts.failed, 1);
+  assert.equal(fillStatusPresentation(terminalStatus()).tone, "SUCCESS");
+});
+
 test("closed terminal presentation preserves the Human-Submit boundary", () => {
   for (const status of [
     terminalStatus(),
+    terminalStatus({
+      steps: [
+        { stepKey: STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED" },
+        { stepKey: `fill:${ATTEMPT_ID}:${"b".repeat(64)}`, result: "FILLED", errorCode: null }
+      ]
+    }),
     terminalStatus({
       outcome: "STOPPED_EARLY",
       errorCode: "FILL_WRITE_FAILED",

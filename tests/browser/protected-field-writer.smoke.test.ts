@@ -593,11 +593,13 @@ test("protected V2 rejects stale search replacement or mismatched semantic targe
 });
 
 test("protected V2 never corrects a hostile postcondition or same-turn target replacement", async (context) => {
-  for (const [question, id] of [
-    ["Mismatching text", "mismatch-text"],
-    ["Replacing text", "replace-text"],
-    ["Controlled replacing text", "controlled-replace-text"],
-    ["Extra event text", "extra-event-text"]
+  // A listener that only changes the field's own value fails that field alone (Fix 1:
+  // FIELD_UNVERIFIED). A replaced control or an extra event still fails the whole Fill.
+  for (const [question, id, reason] of [
+    ["Mismatching text", "mismatch-text", "FIELD_UNVERIFIED"],
+    ["Replacing text", "replace-text", "UNEXPECTED_ACTIVITY"],
+    ["Controlled replacing text", "controlled-replace-text", "UNEXPECTED_ACTIVITY"],
+    ["Extra event text", "extra-event-text", "UNEXPECTED_ACTIVITY"]
   ] as const) {
     await context.test(question, async () => {
       const value = await writerFixture();
@@ -606,7 +608,16 @@ test("protected V2 never corrects a hostile postcondition or same-turn target re
           value.correlated.candidate,
           requestFor(fieldFor(value, question), { kind: "SCALAR", value: "one attempt only" })
         );
-        assert.deepEqual(result, { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" });
+        assert.deepEqual(result, { status: "FAILED", reason });
+        // Only after a field-only failure does the next field still get written.
+        assert.deepEqual(
+          await value.session.writeCandidateField(
+            value.correlated.candidate,
+            requestFor(fieldFor(value, "Empty text"), { kind: "SCALAR", value: "next answer" })
+          ),
+          reason === "FIELD_UNVERIFIED" ? { status: "FILLED" } : { status: "FAILED", reason: "CANDIDATE_INVALID" }
+        );
+        assert.equal(await value.page.locator("#text-empty").inputValue(), reason === "FIELD_UNVERIFIED" ? "next answer" : "");
         const traps = await value.traps();
         assert.equal(traps.eventLog.filter((entry) => entry === `${id}:input`).length, 1);
         assertNoInteractionAuthority(traps);
@@ -626,7 +637,8 @@ test("protected V2 does not retry when a SELECT_ONE listener reverses the mutati
         value.correlated.candidate,
         requestFor(field, { kind: "OPTIONS", optionKeys: [choiceKeyFor(field, "A")] })
       ),
-      { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" }
+      // Fix 1: the select's own listener reversed it; only this field failed.
+      { status: "FAILED", reason: "FIELD_UNVERIFIED" }
     );
     const traps = await value.traps();
     assert.deepEqual(traps.eventLog, ["select-mismatch:input", "select-mismatch:change"]);
