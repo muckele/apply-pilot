@@ -2037,14 +2037,14 @@ test("a phone beside a Country dropdown is proposed in international form from t
 test("changing only the saved Country makes an international phone's packet stale", async () => {
   const database = new FakeAnswerPacketDatabase({
     vault: [
-      vaultRow("v-phone", "CONTACT", "Phone number", "7700 900123"),
-      vaultRow("v-country", "CONTACT", "Country", "United Kingdom")
+      vaultRow("v-phone", "CONTACT", "Phone number", "909 555 0100"),
+      vaultRow("v-country", "CONTACT", "Country", "United States")
     ]
   });
   const packetService = service(database);
   const inspectionReport = sectionedReport([phoneSection()]);
   await packetService.publishFormInspectionAndAnswerPacket(publicationInput({ inspectionReport }));
-  assert.deepEqual(answerFor(database, "phone*").proposal, { kind: "SCALAR", value: "+44 7700900123" });
+  assert.deepEqual(answerFor(database, "phone*").proposal, { kind: "SCALAR", value: "+1 9095550100" });
 
   const country = database.state.vault.find((row) => row.id === "v-country")!;
   country.answer = "Atlantis";
@@ -2058,7 +2058,7 @@ test("changing only the saved Country makes an international phone's packet stal
   assert.equal(changed.replayed, false, "not a replay: the Country the phone depends on changed");
   assert.notEqual(database.state.packets[1].inputHash, database.state.packets[0].inputHash);
   const latest = database.state.packetAnswers.filter((row) => row.normalizedQuestion === "phone*").at(-1);
-  assert.deepEqual(latest?.proposal, { kind: "SCALAR", value: "7700 900123" });
+  assert.deepEqual(latest?.proposal, { kind: "SCALAR", value: "909 555 0100" });
 });
 
 test("'the country for which you applied' stays manual unless the job's location names exactly one country", async () => {

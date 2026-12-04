@@ -4580,7 +4580,11 @@ const SAVED_ANSWER_TRAILING_ANSWER_LISTS: readonly Tokens[] = [
   ["yes", "or", "no"],
   ["no", "yes"],
   ["no", "or", "yes"],
-  ["y", "n"]
+  ["y", "n"],
+  // "Yes/No" and "Y/N" read with the slash joining the words.
+  ["yesno"],
+  ["noyes"],
+  ["yn"]
 ];
 
 function withoutTrailingAnswerList(tokens: Tokens): Tokens {
@@ -4589,6 +4593,36 @@ function withoutTrailingAnswerList(tokens: Tokens): Tokens {
     if (start >= 0 && list.every((token, offset) => tokens[start + offset] === token)) return tokens.slice(0, start);
   }
   return tokens;
+}
+
+// The usual ways of asking these two (focused review's fix check: no word list foresees every way
+// of turning a question around, so only these take the saved yes or no). Each is the start of the
+// wording; what follows must be empty or a place or purpose ("in the United States", "to work
+// there", "for employment visa status (e.g., H-1B visa status)"), and still holds no word that turns
+// it around.
+const DIRECT_SAVED_ANSWER_FRAMES: Readonly<Record<"WORK_AUTHORIZATION" | "SPONSORSHIP", readonly RegExp[]>> = {
+  WORK_AUTHORIZATION: [
+    /^(?:are you )?(?:currently |presently )?(?:legally |lawfully )?(?:authorized|authorised|eligible|permitted|entitled|able) to (?:legally |lawfully )?work(?: (.+))?$/u,
+    /^(?:do you )?(?:currently )?have (?:the )?(?:legal )?right to work(?: (.+))?$/u,
+    /^(?:do you have )?(?:valid |legal |current )?(?:work|employment) (?:authorization|authorisation)(?: (.+))?$/u
+  ],
+  SPONSORSHIP: [
+    /^(?:(?:will|do|would) you )?(?:now or (?:in the future|later) |currently |in the future )?(?:require|need) (?:visa |employment |work )*sponsorship(?: (.+))?$/u,
+    /^(?:will|do|would) you (?:now or (?:in the future|later) |currently |in the future )?(?:require|need) us to sponsor(?: (.+))?$/u,
+    /^(?:visa |employment |work )*sponsorship(?: (?:required|needed))?(?: (.+))?$/u
+  ]
+};
+// How the rest of a usual question may start: a place or a purpose.
+const DIRECT_SAVED_ANSWER_REST = /^(?:to|for|in|within|inside|at|there|now|e|eg|such|your|a|an)(?: |$)/u;
+
+function asksSavedAnswerDirectly(classification: "WORK_AUTHORIZATION" | "SPONSORSHIP", tokens: Tokens): boolean {
+  const asked = withoutTrailingAnswerList(tokens).join(" ");
+  return DIRECT_SAVED_ANSWER_FRAMES[classification].some((frame) => {
+    const match = frame.exec(asked);
+    if (match === null) return false;
+    const rest = match[1];
+    return rest === undefined || DIRECT_SAVED_ANSWER_REST.test(rest);
+  });
 }
 
 // Whether wording asks a work-authorization or sponsorship question the other way round.
@@ -4618,18 +4652,31 @@ function savedAnswerMeaning(
     !isGenericQuestion(evidence.question) &&
     !isAnswerFormatHelp(evidence.help)
   ) return conflicting;
+  // A section heading can turn them around too.
+  if (
+    (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+    turnsSavedAnswerAround(evidence.section)
+  ) return conflicting;
   for (const tokens of lanes) {
     if (namesAnotherProtectedTopic(result.semanticFieldKey ?? "", tokens)) return conflicting;
+    let asksHere = false;
     const sponsoredVisaStatus =
       result.classification === "SPONSORSHIP" &&
       isSponsoredVisaStatusWording({ question: tokens, section: [], help: [], autocomplete: null });
     for (const match of laneMatches(tokens)) {
       if (match.classification === result.classification && match.semanticFieldKey === result.semanticFieldKey) {
         found = true;
+        asksHere = true;
       } else if (!(sponsoredVisaStatus && match.semanticFieldKey === "eligibility.immigration_status")) {
         return conflicting;
       }
     }
+    // Where this wording asks one of these two, it must ask it the usual way.
+    if (
+      asksHere &&
+      (result.classification === "WORK_AUTHORIZATION" || result.classification === "SPONSORSHIP") &&
+      !asksSavedAnswerDirectly(result.classification, tokens)
+    ) return conflicting;
     // Version 7 (security review 3, now that Greenhouse's yes/no dropdowns are fillable): a saved
     // yes or no answers "Are you authorized…?" and "Will you require sponsorship…?" as saved. A
     // question asked the other way round ("Can you work without sponsorship?", "Do you not

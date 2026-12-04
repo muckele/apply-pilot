@@ -196,14 +196,15 @@ export function namedCountry(value: string): string | null {
   return partCountry(tokens(value));
 }
 
-// A state or province code that is also the code of a country Fill knows (Israel's IL, Germany's
-// DE, India's IN, the Netherlands' NL…) names neither (focused review 1): "Tel Aviv, IL" is not
-// Illinois. "CA" stays California, the owner's ruling ("San Francisco, CA" is the United States).
-const AMBIGUOUS_REGION_CODES = new Set(
-  COUNTRY_PHRASES
-    .map(([code]) => code.toLowerCase())
-    .filter((code) => code !== "ca" && (US_STATE_CODES.has(code) || CA_PROVINCE_CODES.has(code)))
-);
+// A state or province code that is also an ISO 3166-1 country code (Israel's IL, Germany's DE,
+// India's IN, Malta's MT, Slovakia's SK…) names neither (focused review 1 and its fix check): "Tel
+// Aviv, IL" is not Illinois. "CA" stays California, the owner's ruling ("San Francisco, CA" is the
+// United States).
+const AMBIGUOUS_REGION_CODES = new Set([
+  "al", "ar", "az", "co", "de", "ga", "id", "il", "in", "ky", "la", "ma", "md", "me", "mn", "mo", "ms", "mt",
+  "nc", "ne", "pa", "sc", "sd", "tn", "va",
+  "nl", "nu", "pe", "sk", "yt"
+]);
 
 function isAmbiguousRegionCode(words: readonly string[] | undefined): boolean {
   return words !== undefined && words.length === 1 && AMBIGUOUS_REGION_CODES.has(words[0]);
@@ -230,16 +231,11 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
     if (country !== null) {
       const next = parts[index + 1];
       const nextRegion = regionCountry(next);
-      const afterNext = parts[index + 2];
-      // A one-word town named like a country right before its state, which ends the place or is
-      // followed only by its own country ("Mexico, MO", "Mexico, MO, United States").
-      if (
-        words.length === 1 &&
-        nextRegion !== null &&
-        (afterNext === undefined || (partCountry(afterNext) === nextRegion && parts[index + 3] === undefined))
-      ) continue;
-      // A country right before a code that may be another country's ("Peru, IN") is unclear,
-      // unless the code is that country's own ("Germany, DE").
+      // A country right before another country's state ("Mexico, MO", "Australia, WA") is a town
+      // or a foreign region: unclear (re-check R4, and its fix check). So is one right before a
+      // code that may be another country's ("Peru, IN"), unless it is that country's own
+      // ("Germany, DE", "Canada, ON").
+      if (nextRegion !== null && nextRegion !== country) return null;
       if (isAmbiguousRegionCode(next) && next![0] !== country.toLowerCase()) return null;
       named.add(country);
       continue;
@@ -258,8 +254,8 @@ function placeCountries(parts: readonly (readonly string[])[]): Readonly<{ named
 //   pronoun.
 // - A US state or Canadian province, by code or name, names its country (re-check R3), except a
 //   code that is also a country's code (focused review 1).
-// - A town named like a country right before its state or province ("Mexico, MO") is that town,
-//   not the country (re-check R4).
+// - A country right before another country's state or province ("Mexico, MO", "Australia, WA")
+//   is unclear (re-check R4).
 // - Several places ("New York, NY; London") must each name a country, all the same one.
 export function jobLocationCountry(location: string | null): string | null {
   if (location === null) return null;

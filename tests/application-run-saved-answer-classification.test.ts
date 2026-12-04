@@ -77,7 +77,14 @@ test("a work-authorization or sponsorship question asked the other way round is 
     "Is visa sponsorship optional for you?",
     "Are you ineligible to work in the United States?",
     "Are you unauthorized to work in the United States?",
-    "Can the visa sponsorship requirement be waived for you?"
+    "Can the visa sponsorship requirement be waived for you?",
+    // The focused review's fix check: wordings no word list foresees. Only a question asked the
+    // usual way takes the saved answer.
+    "Would you decline visa sponsorship?",
+    "Can you forgo visa sponsorship?",
+    "Are you excused from visa sponsorship requirements?",
+    "Have you been denied work authorization in the United States?",
+    "Has your work authorization in the United States expired?"
   ]) {
     for (const fieldType of ["TEXT", "SELECT_ONE"] as const) {
       assert.notEqual(classify(question, { fieldType }).permittedDisposition, "PROPOSABLE", `${question} ${fieldType}`);
@@ -106,6 +113,32 @@ test("a work-authorization or sponsorship question asked the other way round is 
         helpText
       );
     }
+  }
+  // A generic label takes its question from its help, which must then be asked the usual way too.
+  for (const [question, helpText] of [
+    ["Please select", "Will you require visa sponsorship? Select Yes only if you are already authorized"],
+    ["Select one", "Will you require visa sponsorship? Answer Yes if you are already authorized"]
+  ] as const) {
+    assert.notEqual(classify(question, { helpText }).permittedDisposition, "PROPOSABLE", `${question} | ${helpText}`);
+  }
+  // A section heading can turn it around too.
+  assert.notEqual(
+    classify("Visa sponsorship required?", { sectionHeading: "Answer Yes if you do not need sponsorship" }).permittedDisposition,
+    "PROPOSABLE"
+  );
+  // The usual ways of asking still take the saved answer.
+  for (const question of [
+    "Are you legally authorized to work in the United States of America?",
+    "Do you have the right to work in the UK?",
+    "Legally authorized to work in this country?",
+    "Are you eligible to work in the European Union?",
+    "Will you now or later require sponsorship?",
+    "Will you require us to sponsor your visa?",
+    "Will you now or in the future require sponsorship for employment visa status (e.g., H-1B visa status)?",
+    "Visa sponsorship required?",
+    "Do you need sponsorship to work there?"
+  ]) {
+    assert.equal(classify(question).permittedDisposition, "PROPOSABLE", question);
   }
   // Only a trailing list of the two answers is set aside: a "no" anywhere else still counts.
   for (const question of [

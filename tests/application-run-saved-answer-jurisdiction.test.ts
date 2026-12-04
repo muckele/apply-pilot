@@ -124,11 +124,42 @@ test("a job's location names its country only when it names exactly one", () => 
     ["Remote, U.S.", "US"],
     ["Anywhere in the United States", "US"],
     ["Hybrid in Canada", "CA"],
-    // Re-check R4: a town named like a country, right before its state, is a town.
-    ["Mexico, MO", "US"],
-    ["Poland, OH", "US"],
-    ["Turkey, TX", "US"],
-    ["Mexico, MO, United States", "US"],
+    // Re-check R4: a town named like a country, right before a state, never names that country.
+    // (The fix check: nor the state's, since "Australia, WA" and "Brazil, SC" are no US towns.)
+    ["Mexico, MO", null],
+    ["Poland, OH", null],
+    ["Turkey, TX", null],
+    ["Mexico, MO, United States", null],
+    ["Brazil, SC", null],
+    ["Remote - Brazil, SC", null],
+    ["Australia, WA", null],
+    ["India, TN", null],
+    ["Italy, MI", null],
+    ["Chile, CA", null],
+    ["Spain, CA", null],
+    ["Canada, ON", "CA"],
+    // The fix check: every state or province code that is also an ISO 3166-1 country code.
+    ["Tirana, AL", null],
+    ["Baku, AZ", null],
+    ["Valletta, MT", null],
+    ["Chisinau, MD", null],
+    ["Podgorica, ME", null],
+    ["Ulaanbaatar, MN", null],
+    ["Tunis, TN", null],
+    ["Chennai, TN", null],
+    ["Panama City, PA", null],
+    ["Niamey, NE", null],
+    ["Khartoum, SD", null],
+    ["Victoria, SC", null],
+    ["Florianopolis, SC", null],
+    ["Varese, VA", null],
+    ["Vientiane, LA", null],
+    ["Libreville, GA", null],
+    ["Bratislava, SK", null],
+    ["Boston, MA", null],
+    ["Boston, Massachusetts", "US"],
+    ["Seattle, WA", "US"],
+    ["New York, NY", "US"],
     // Focused review 1: a code that is also a country's code (Israel's IL, Germany's DE, India's
     // IN…) names neither, unless another part names the country. "Peru, IN" is unclear too.
     ["Tel Aviv, IL", null],
@@ -162,7 +193,8 @@ test("a job's location names its country only when it names exactly one", () => 
     ["Toronto, ON, United States", null],
     // Georgia is also a country: its name alone names neither.
     ["Tbilisi, Georgia", null],
-    ["Atlanta, GA", "US"],
+    // GA is Gabon's code too, so neither names a country.
+    ["Atlanta, GA", null],
     ["", null],
     [null, null]
   ];
