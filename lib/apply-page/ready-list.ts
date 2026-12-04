@@ -1,7 +1,7 @@
 import { PREPARE_BLOCKER_COPY, type ReadyFix } from "@/lib/application-runs/blocker-copy";
 import type { AttachedDocument } from "@/lib/apply-page/attached-documents";
-import { AUTOMATION_POLICY_DEFAULTS } from "@/lib/application-runs/policy";
-import type { PreparationBlockingReason } from "@/lib/application-runs/preparation";
+import { FILL_MINIMUM_FIT_SCORE, type PreparationBlockingReason } from "@/lib/application-runs/preparation";
+import { NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
 
 export type { ReadyFix };
 
@@ -15,7 +15,7 @@ export type ReadyLine = {
 
 export type ReadyListInput = {
   fitScore: number | null;
-  confidenceScore: number | null;
+  /** Whether the shown match is the current reviewed one, the only match Prepare accepts. */
   hasCurrentMatch: boolean;
   /** The application's attached résumé and cover letter, against Prepare's readiness rule. */
   resume: AttachedDocument;
@@ -24,11 +24,10 @@ export type ReadyListInput = {
   fillMode: "PREPARE_ONLY" | "FILL_AND_REVIEW";
   hostBlocked: boolean;
   details: { confirmed: number; total: number; missing: string[] };
-  minimumFitScore?: number;
-  minimumConfidenceScore?: number;
 };
 
 const STEP_3: ReadyFix = { label: "Go to step 3", target: "step-3" };
+const JOBS: ReadyFix = { label: "Go to Jobs", target: "jobs" };
 
 // What an attached document that isn't ready says; the blocker copy covers "nothing attached".
 const NOT_READY_TEXT: Record<"out_of_date" | "needs_review", (noun: string) => string> = {
@@ -41,19 +40,21 @@ function list(items: string[]) {
   return `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
 }
 
+// D040: Fill works on A and B matches, so the fit line asks for the B boundary on the current
+// reviewed match, as Prepare does. A reviewed C or D gets D037's message. Confidence isn't listed:
+// Prepare doesn't check it, and step 1 shows it.
+function fitLine(input: ReadyListInput): ReadyLine {
+  const key = "fit_below_threshold";
+  const fit = input.hasCurrentMatch ? input.fitScore : null;
+  if (fit !== null && fit >= FILL_MINIMUM_FIT_SCORE) {
+    return { key, ok: true, text: `Fit ${fit} (needs ${FILL_MINIMUM_FIT_SCORE})`, fix: null, blocking: false };
+  }
+  return fit === null
+    ? { key, ok: false, text: PREPARE_BLOCKER_COPY[key].text, fix: PREPARE_BLOCKER_COPY[key].fix, blocking: true }
+    : { key, ok: false, text: NOT_A_GOOD_FIT, fix: JOBS, blocking: true };
+}
+
 export function buildReadyList(input: ReadyListInput): ReadyLine[] {
-  const minFit = input.minimumFitScore ?? AUTOMATION_POLICY_DEFAULTS.minimumFitScore;
-  const minConfidence = input.minimumConfidenceScore ?? AUTOMATION_POLICY_DEFAULTS.minimumConfidenceScore;
-  const scored = (key: "fit_below_threshold" | "match_confidence_below_threshold", label: string, score: number | null, min: number): ReadyLine => {
-    const ok = input.hasCurrentMatch && score !== null && score >= min;
-    return {
-      key,
-      ok,
-      text: ok ? `${label} ${score} (needs ${min})` : PREPARE_BLOCKER_COPY[key].text,
-      fix: ok ? null : { label: "Go to step 1", target: "step-1" },
-      blocking: !ok
-    };
-  };
   const copyLine = (key: PreparationBlockingReason, ok: boolean, okText: string): ReadyLine => ({
     key,
     ok,
@@ -68,8 +69,7 @@ export function buildReadyList(input: ReadyListInput): ReadyLine[] {
       : { key, ok: false, text: NOT_READY_TEXT[state](noun), fix: STEP_3, blocking: true };
 
   const lines: ReadyLine[] = [
-    scored("fit_below_threshold", "Fit", input.fitScore, minFit),
-    scored("match_confidence_below_threshold", "Confidence", input.confidenceScore, minConfidence),
+    fitLine(input),
     documentLine("resume_required", input.resume, "résumé", "A résumé is attached.")
   ];
   if (input.coverRequired) lines.push(documentLine("cover_letter_required", input.cover, "cover letter", "A cover letter is attached."));

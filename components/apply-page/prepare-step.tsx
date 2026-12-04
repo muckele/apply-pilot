@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 
@@ -308,6 +309,8 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
         return <a className="job-inline-link" href={`#${fix.target}`}>{fix.label}</a>;
       case "settings-ai":
         return <a className="job-inline-link" href="/settings/ai">{fix.label}</a>;
+      case "jobs":
+        return <Link className="job-inline-link" href="/jobs">{fix.label}</Link>;
       case "turn-off-fill":
         return <button type="button" className="job-button" disabled={busy} onClick={() => { void turnOff(); }}>{fix.label}</button>;
       case "retry":

@@ -18,7 +18,7 @@ const quote: DocumentCreationQuote = {
 const BOTH = "Write my résumé and cover letter · up to 12¢";
 const RESUME_ONLY = "Write my résumé · up to 7¢";
 const COVER_ONLY = "Write my cover letter · up to 5¢";
-const BELOW_A = "Assisted Fill needs an A. You can still apply on your own with these documents.";
+const BELOW_B = "Fill works on A and B matches. You can still apply on your own with these documents.";
 // What the writers actually send (lib/ai/resume-tailoring-payload.ts): the job, the résumé, the
 // profile's job preferences and the lines added for this job.
 const question = (cents: string) =>
@@ -279,17 +279,22 @@ test("Cancel sends nothing", async () => {
   }
 });
 
-test("below an A the step says Fill needs an A", async () => {
+// D040: Fill works on A and B matches, so only a C or D gets the sentence.
+test("below a B the step says Fill works on A and B matches; an A or B says nothing", async () => {
   const { harness } = setup();
   try {
-    for (const letter of ["B", "C", "D"] as const) {
+    for (const letter of ["C", "D"] as const) {
       await harness.render(React.createElement(DocumentsStep, props({ letter })));
-      assert.equal(harness.container.querySelector("[data-below-a]")?.textContent, BELOW_A, letter);
+      assert.equal(harness.container.querySelector("[data-below-b]")?.textContent, BELOW_B, letter);
     }
-    await harness.render(React.createElement(DocumentsStep, props({ letter: "A" })));
-    assert.equal(harness.text().includes(BELOW_A), false);
+    for (const letter of ["A", "B"] as const) {
+      await harness.render(React.createElement(DocumentsStep, props({ letter })));
+      assert.equal(harness.container.querySelector("[data-below-b]"), null, letter);
+      assert.equal(harness.text().includes("Fill works on A and B"), false, letter);
+      assert.equal(harness.text().includes("needs an A"), false, letter);
+    }
     await harness.render(React.createElement(DocumentsStep, props({ letter: null })));
-    assert.equal(harness.text().includes(BELOW_A), false, "no grade yet is not below an A");
+    assert.equal(harness.text().includes(BELOW_B), false, "no grade yet is not below a B");
   } finally {
     await harness.close();
   }

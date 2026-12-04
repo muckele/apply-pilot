@@ -147,8 +147,8 @@ Those persisted changes remain effective after global re-enablement.
 | --- | --- | --- | --- |
 | `enabled` | `false` | Boolean | Per-user half of the capability gate. |
 | `mode` | `PREPARE_ONLY` | Exact `PREPARE_ONLY` or `FILL_AND_REVIEW` | Persisted and snapshotted. `FILL_AND_REVIEW` is required, in addition to the enabled global and user gates, for guarded Fill acquisition. |
-| `minimumFitScore` | `85` | Integer from 0 through 100 | Required before preparation planning begins. |
-| `minimumConfidenceScore` | `85` | Integer from 0 through 100 | Applied to existing match confidence before planning and to deterministic review reasoning after planning. |
+| `minimumFitScore` | `85` | Integer from 0 through 100 | Persisted and snapshotted only. Since D040 (2026-12-03) Prepare's fit gate is fixed in code at 70, the grade scale's B boundary, on the current reviewed match (`FILL_MINIMUM_FIT_SCORE` in `lib/application-runs/preparation.ts`); this field is not read for it. |
+| `minimumConfidenceScore` | `85` | Integer from 0 through 100 | Applied only to deterministic review reasoning after planning (the plan's own confidence). Since D040 match confidence is never a preparation gate. |
 | `dailyApplicationCap` | `5` | Integer from 0 through 25 | Rolling 24-hour cap on first successful preparation acquisitions. |
 | `allowedHosts` | `[]` | At most 50 canonical hostname entries; each input entry is at most 253 characters | Applied at token issuance. Empty denies every execution-token host. It is not a preparation allowlist. |
 | `blockedHosts` | `[]` | At most 50 canonical hostname entries; each input entry is at most 253 characters | Applied during preparation and issuance. Blocking wins. |

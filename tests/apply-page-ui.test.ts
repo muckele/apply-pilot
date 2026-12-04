@@ -33,7 +33,6 @@ const output = {
 const PREPARE_FACTS: PrepareStepFacts = {
   jobApplyHost: "jobs.example.com",
   estimate: { score: 90, basis: "REVIEWED_EVIDENCE" },
-  confidenceScore: 88,
   documents: { resume: "ready", cover: "ready" },
   policy: { ...automationPolicyDefaultValues(), mode: "PREPARE_ONLY" },
   run: null,
@@ -56,7 +55,7 @@ type PageOverrides = Partial<Omit<ApplyPageProps, "detail">> & { detail?: Record
 // The Apply Kit fixture's documents: resume-v2 ready, resume-v1 out of date, cover-edited needs
 // review, cover-legacy ready. An application with both ready ones attached has nothing to attach.
 const ATTACHED = { id: "application-1", statusLabel: "Saved", resumeVersionId: "resume-v2", coverLetterVersionId: "cover-legacy" };
-const BELOW_A = "Assisted Fill needs an A. You can still apply on your own with these documents.";
+const BELOW_B = "Fill works on A and B matches. You can still apply on your own with these documents.";
 
 async function pageProps(overrides: PageOverrides = {}): Promise<ApplyPageProps> {
   const { kitPatch, detail: detailOverrides, ...rest } = overrides;
@@ -124,11 +123,20 @@ test("apply page shows Step 1 of 6 · Your match for an unscored job", async () 
   });
 });
 
-test("step 1 reads the grade, fit and confidence, and says what Assisted Fill needs", () => {
-  assert.equal(matchResultLine(68, 90), "C · fit 68, confidence 90. Assisted Fill needs an A, with confidence of 85 or more.");
-  assert.equal(matchResultLine(90, 70), "A · fit 90, confidence 70. Assisted Fill needs an A, with confidence of 85 or more.");
+// D040: Fill works on A and B matches; confidence is shown but never decides it. C and D keep D037's message.
+test("step 1 reads the grade, fit and confidence, and says what it means for Fill", () => {
   assert.equal(matchResultLine(90, 85), "A · fit 90, confidence 85.");
-  assert.equal(matchResultLine(72, null), "B · fit 72. Assisted Fill needs an A, with confidence of 85 or more.");
+  assert.equal(matchResultLine(90, 40), "A · fit 90, confidence 40.", "low confidence doesn't change an A");
+  assert.equal(matchResultLine(85, null), "A · fit 85.");
+  assert.equal(matchResultLine(72, 62), "B · fit 72, confidence 62. A stretch, but you can apply. Fill works on A and B matches.");
+  assert.equal(matchResultLine(84, 95), "B · fit 84, confidence 95. A stretch, but you can apply. Fill works on A and B matches.");
+  assert.equal(matchResultLine(70, null), "B · fit 70. A stretch, but you can apply. Fill works on A and B matches.");
+  assert.equal(matchResultLine(69, 90), "C · fit 69, confidence 90. This may not be a good fit. Let's look at other jobs.");
+  assert.equal(matchResultLine(68, 90), "C · fit 68, confidence 90. This may not be a good fit. Let's look at other jobs.");
+  assert.equal(matchResultLine(40, 90), "D · fit 40, confidence 90. This may not be a good fit. Let's look at other jobs.");
+  for (const line of [matchResultLine(90, 10), matchResultLine(72, 10), matchResultLine(60, 10)]) {
+    assert.doesNotMatch(line ?? "", /85|needs an A|confidence of/u);
+  }
 });
 
 test("a scored job shows the result line, and Apply on my own holds the Apply Kit", async () => {
@@ -149,7 +157,7 @@ test("step 4 is Prepare: the server's ready list and one Allow and prepare", asy
     const step4 = harness.container.querySelector("#step-4")!;
     assert.ok(step4.querySelector("[data-prepare-step]"));
     assert.deepEqual([...step4.querySelectorAll("[data-ready-line]")].map((line) => [line.getAttribute("data-ready-line"), line.getAttribute("data-ok")]), [
-      ["fit_below_threshold", "true"], ["match_confidence_below_threshold", "true"], ["resume_required", "true"],
+      ["fit_below_threshold", "true"], ["resume_required", "true"],
       ["cover_letter_required", "true"], ["host_blocked", "true"], ["application_details", "true"]
     ]);
     assert.equal(harness.button("Allow and prepare").disabled, false);
@@ -175,11 +183,21 @@ test("step 4's state mirrors Prepare's gates: the reviewed match, documents, pol
   // A match not bound to the saved review doesn't count, whatever its score.
   const unreviewed = prepareStateFromFacts({ ...PREPARE_FACTS, estimate: { score: 95, basis: "MASTER_RESUME" } });
   assert.equal(unreviewed.readyList.find((line) => line.key === "fit_below_threshold")?.ok, false);
-  // The policy's own thresholds, cover rule and block list.
-  const strict = prepareStateFromFacts({ ...PREPARE_FACTS, policy: { ...PREPARE_FACTS.policy, minimumFitScore: 95, coverLetterRequired: false, blockedHosts: ["example.com"] } });
-  assert.equal(strict.readyList.find((line) => line.key === "fit_below_threshold")?.ok, false);
+  // D040: a B is enough, and the stored minimums aren't read (the page loads the whole stored policy,
+  // minimums included); the policy's cover rule and block list are.
+  const storedStrict = { ...automationPolicyDefaultValues(), mode: "PREPARE_ONLY" as const, minimumFitScore: 95, minimumConfidenceScore: 95, coverLetterRequired: false, blockedHosts: ["example.com"] };
+  const strict = prepareStateFromFacts({ ...PREPARE_FACTS, estimate: { score: 72, basis: "REVIEWED_EVIDENCE" }, policy: storedStrict });
+  assert.equal(strict.readyList.find((line) => line.key === "fit_below_threshold")?.ok, true);
+  assert.equal(strict.readyList.some((line) => line.key === "match_confidence_below_threshold"), false);
   assert.equal(strict.readyList.some((line) => line.key === "cover_letter_required"), false);
   assert.equal(strict.readyList.find((line) => line.key === "host_blocked")?.ok, false);
+  // A reviewed C is not ready, even if the stored minimum would let it through.
+  const storedLenient = { ...automationPolicyDefaultValues(), mode: "PREPARE_ONLY" as const, minimumFitScore: 0, minimumConfidenceScore: 0 };
+  const lenient = prepareStateFromFacts({ ...PREPARE_FACTS, estimate: { score: 60, basis: "REVIEWED_EVIDENCE" }, policy: storedLenient });
+  assert.deepEqual(
+    lenient.readyList.filter((line) => !line.ok).map((line) => [line.key, line.text]),
+    [["fit_below_threshold", "This may not be a good fit. Let's look at other jobs."]]
+  );
   // Missing details name what's missing and never block.
   const missing = prepareStateFromFacts({ ...PREPARE_FACTS, details: { ...PREPARE_FACTS.details, missingRequired: ["Phone number"] } });
   const details = missing.readyList.find((line) => line.key === "application_details");
@@ -481,7 +499,7 @@ test("step 3 attaches to the job's own application: what it has attached, no sec
     ]);
     const step3 = harness.container.querySelector("#step-3")!;
     assert.match(step3.querySelector('[data-version="resume-v2"]')?.textContent ?? "", /Used for this application/u);
-    assert.equal(step3.querySelector("[data-below-a]")?.textContent, BELOW_A, "a C is below an A");
+    assert.equal(step3.querySelector("[data-below-b]")?.textContent, BELOW_B, "a C is below a B");
   } finally {
     await harness.close();
   }
@@ -492,7 +510,7 @@ test("step 3 attaches to the job's own application: what it has attached, no sec
     await harness.render(React.createElement(ApplyPage, await pageProps({ detail: { ...REVIEWED, application: null } })));
     await settled();
     assert.deepEqual(none.calls.map((call) => [call.method, call.url]), [["POST", "/api/applications"], ["PATCH", "/api/applications/application-new"]]);
-    assert.equal(harness.container.querySelector("#step-3 [data-below-a]"), null, "an A doesn't get the sentence");
+    assert.equal(harness.container.querySelector("#step-3 [data-below-b]"), null, "an A doesn't get the sentence");
   } finally {
     await harness.close();
   }

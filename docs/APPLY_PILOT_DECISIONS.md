@@ -184,6 +184,7 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
 5. **Cost questions only while testing, asked in the page.** `AI_COST_QUESTIONS=OFF` for launch waits for a one-time consent at sign-up.
 6. **Unchanged:** Prepare's 85 fit and confidence rule on a current reviewed match, owner-attested facts, Fill and completion rules, server-side cost control.
    - One additive enum value (`JOB_GRADE`), migrated in production only with the owner's explicit authorization.
+   - *Prepare's 85 fit and confidence rule is superseded by D040 (2026-12-03).*
 
 ### D037 — Fewer touchpoints now; plans sold as credits after the self-beta
 **Status:** owner-approved 2026-11-13, during the first Ashby trial. That trial's re-score needed a second confirmation box, the old score disappeared once lines were saved, and the paid answer was then refused. The owner said: "If users have to do a lot of different work and you have to teach them how to use the app, then it's more difficult to sell the value of this application. There should be less touch points." They also said: "I think we should use the same window everywhere."
@@ -205,7 +206,7 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
    - Running out of credits sends the user to upgrade, while the tracker and documents already made keep working.
    - Plans come only after the product works fully for the owner ("until we have a fully functioning product that works and works for me, then I'm not going to try to sell it").
 7. **Unchanged:**
-   - Prepare's 85 fit and confidence rule.
+   - Prepare's 85 fit and confidence rule. *Superseded by D040 (2026-12-03).*
    - Owner-attested facts, which are never invented.
    - Fill, its review, and the user's Submit (D027).
    - The budget ledger.
@@ -254,6 +255,31 @@ For D-I and D-J, this approves building and testing against a synthetic page onl
 6. **Amendment, 2026-12-03 ("Fix all three", after the owner's first one-press Apply on Linear/Ashby):**
    - **The location typeahead (one custom widget).** Fill may choose the applicant's own saved location from a form's suggestion list. It types the saved city into an ARIA combobox text input that names its list, then activates the one option in that list whose text matches the saved location (pointerdown, mousedown, mouseup, click on that option only). Nothing else gains a page action: buttons, links, Submit, other widgets and everything outside that list keep the no-click policy. No match, or more than one, undoes the typed city and leaves the field to the user.
    - **Attached files are named after the applicant** (`<First>-<Last>-Resume.docx`, `<First>-<Last>-Cover-Letter.docx`), from their confirmed name, checked everywhere against one strict pattern.
+
+### D040 — Fill works on A and B matches
+**Status:** owner-approved 2026-12-03 ("A and B grades only"). In the owner's live test, a real job scored 72% (a B) with match confidence 62, and Prepare refused it under the old rule: fit and match confidence both 85 or more. Asked what Fill should allow, the owner chose A and B grades only.
+
+This supersedes "Prepare's 85 fit and confidence rule" in D036 item 6 and D037 item 7.
+
+1. **Fill is allowed when the current reviewed match's fit is 70 or more.** That is an A or a B on D036's scale: A = 85–100, B = 70–84, C = 55–69, D = below 55.
+2. **Match confidence is shown, never a gate.**
+   - The Apply page still shows it beside the grade.
+   - The plan's own confidence (a different number, from Prepare's planner) still adds a review item against the stored minimum. It doesn't stop an extension Fill, and the companion keeps its one review click.
+3. **A product rule, not a setting.**
+   - The 70 is the grade scale's B boundary, fixed in code.
+   - Prepare no longer reads the stored `minimumFitScore` or `minimumConfidenceScore` for its gate.
+   - The columns, their defaults (85) and stored rows stay as they are, so there is no schema change and no data migration.
+4. **What the Apply page says:**
+   - **A:** the grade, fit and confidence, with nothing added.
+   - **B:** "A stretch, but you can apply. Fill works on A and B matches."
+   - **C or D:** D037's message, "This may not be a good fit. Let's look at other jobs.", and Fill stays blocked.
+   - "Apply on my own" (copy and paste) stays available for every grade.
+5. **Unchanged:**
+   - a current reviewed match is still required;
+   - owner-attested facts, which are never invented;
+   - the résumé, and the cover letter when required, ready and attached;
+   - the Fill rules;
+   - the user's own Submit (D027).
 
 ## 3. Still requires an explicit decision
 

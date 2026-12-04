@@ -58,18 +58,17 @@ export type PrepareStepState = {
 export type PrepareStepFacts = {
   jobApplyHost: string | null;
   estimate: { score: number; basis: string } | null;
-  /** The current detailed match's confidence (null without a current match). */
-  confidenceScore: number | null;
   documents: AttachedDocuments;
-  policy: Pick<AutomationPolicyDto, "mode" | "coverLetterRequired" | "blockedHosts" | "minimumFitScore" | "minimumConfidenceScore">;
+  policy: Pick<AutomationPolicyDto, "mode" | "coverLetterRequired" | "blockedHosts">;
   run: Pick<ApplicationRunDto, "id" | "state" | "applyHost" | "blockingReason" | "errorCategory"> | null;
   details: Pick<ApplicationDetailsView, "fields" | "confirmedCount" | "missingRequired">;
 };
 
 /**
  * Pure mapping from loaded facts to step 4's state. The ready list mirrors Prepare's own gates: the
- * fit and confidence of the match bound to the saved review (the only match Prepare accepts), the
- * attached documents, the policy's thresholds, cover-letter rule and block list, and the Fill mode.
+ * fit of the match bound to the saved review (the only match Prepare accepts) against D040's fixed
+ * A-or-B rule, the attached documents, the policy's cover-letter rule and block list, and the Fill
+ * mode. The policy's stored minimums aren't read, and confidence isn't a gate.
  */
 export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState {
   const applyHost = facts.run?.applyHost ?? facts.jobApplyHost ?? "";
@@ -81,16 +80,13 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
       : null,
     readyList: buildReadyList({
       fitScore: facts.estimate?.score ?? null,
-      confidenceScore: facts.confidenceScore,
       hasCurrentMatch: facts.estimate?.basis === "REVIEWED_EVIDENCE",
       resume: facts.documents.resume,
       cover: facts.documents.cover,
       coverRequired: facts.policy.coverLetterRequired,
       fillMode: facts.policy.mode,
       hostBlocked: applyHost !== "" && isHostBlocked(applyHost, facts.policy),
-      details: { confirmed: facts.details.confirmedCount, total: facts.details.fields.length, missing: facts.details.missingRequired },
-      minimumFitScore: facts.policy.minimumFitScore,
-      minimumConfidenceScore: facts.policy.minimumConfidenceScore
+      details: { confirmed: facts.details.confirmedCount, total: facts.details.fields.length, missing: facts.details.missingRequired }
     })
   };
 }
@@ -145,7 +141,6 @@ export async function loadApplyPageState(
   const prepare = prepareStateFromFacts({
     jobApplyHost: detail.applyHost,
     estimate: detail.estimate,
-    confidenceScore: detail.currentConfidenceScore,
     documents,
     policy,
     run,

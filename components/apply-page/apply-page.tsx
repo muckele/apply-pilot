@@ -20,7 +20,7 @@ import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from
 import type { PrepareStepState } from "@/lib/apply-page/load-apply-progress";
 import type { buildDocumentCreationQuote } from "@/lib/jobs/document-creation-quote";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
-import { gradeLetter } from "@/lib/jobs/grade";
+import { B_GRADE_NOTE, gradeLetter, NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
 import type { JobDetail } from "@/lib/jobs/job-detail";
 
 export type ApplyPageProps = {
@@ -47,11 +47,13 @@ export type ApplyPageProps = {
 // and sign-in code through all of these, so a closed window can always be reopened.
 const BROWSER_RUN_STATES: ReadonlySet<string> = new Set(["READY", "REVIEW_REQUIRED", "FILLING", "READY_FOR_USER_SUBMISSION"]);
 
+// D040: Fill works on A and B matches. Confidence is shown, never a gate; a C or D keeps D037's message.
 export function matchResultLine(fit: number, confidence: number | null): string | null {
   const letter = gradeLetter(fit);
   if (!letter) return null;
   const head = `${letter} · fit ${fit}${confidence === null ? "" : `, confidence ${confidence}`}.`;
-  return fit >= 85 && confidence !== null && confidence >= 85 ? head : `${head} Assisted Fill needs an A, with confidence of 85 or more.`;
+  if (letter === "A") return head;
+  return `${head} ${letter === "B" ? B_GRADE_NOTE : NOT_A_GOOD_FIT}`;
 }
 
 export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, answeredYes = false }: ApplyPageProps) {

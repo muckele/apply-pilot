@@ -2,7 +2,7 @@ import type { PreparationBlockingReason, PreparationErrorCategory } from "@/lib/
 
 export type ReadyFix = {
   label: string;
-  target: "step-1" | "step-2" | "step-3" | "turn-off-fill" | "settings-ai" | "retry";
+  target: "step-1" | "step-2" | "step-3" | "turn-off-fill" | "settings-ai" | "retry" | "jobs";
 };
 
 // Plain-language reason a run is blocked, plus where the user can fix it (null when the
@@ -11,13 +11,15 @@ export const PREPARE_BLOCKER_COPY: Record<PreparationBlockingReason, { text: str
   automation_disabled: { text: "Application automation is disabled by the current policy.", fix: null },
   automation_disabled_during_preparation: { text: "Application automation was disabled during preparation.", fix: null },
   host_blocked: { text: "The run's target host is blocked by the current policy.", fix: null },
+  // D040: Fill works on A and B matches (fit 70 or more on the current reviewed match).
   fit_below_threshold: {
-    text: "The job's current fit score does not meet the existing policy threshold.",
+    text: "Fill works on A and B matches. Check your match in step 1.",
     fix: { label: "Go to step 1", target: "step-1" }
   },
+  // Retired by D040 (confidence never gates); only a run blocked before D040 carries it.
   match_confidence_below_threshold: {
-    text: "The job's current match confidence does not meet the existing policy threshold.",
-    fix: { label: "Go to step 1", target: "step-1" }
+    text: "An older rule on match confidence stopped this. It no longer applies, so you can prepare again.",
+    fix: null
   },
   resume_required: {
     text: "This application needs a résumé that's ready to use. Write or choose one in step 3.",

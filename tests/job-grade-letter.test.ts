@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { gradeLetter, GRADE_EXPLANATION } from "@/lib/jobs/grade";
+import { gradeLetter, GRADE_EXPLANATION, GRADE_MINIMUM } from "@/lib/jobs/grade";
+
+test("each grade's lowest fit is the boundary gradeLetter uses (D036 item 4)", () => {
+  assert.deepEqual(GRADE_MINIMUM, { A: 85, B: 70, C: 55 });
+  for (const [letter, minimum] of Object.entries(GRADE_MINIMUM)) {
+    assert.equal(gradeLetter(minimum), letter, letter);
+    assert.notEqual(gradeLetter(minimum - 1), letter, letter);
+  }
+});
 
 test("grade letter boundaries", () => {
   const cases: Array<[number | null | undefined, string | null]> = [

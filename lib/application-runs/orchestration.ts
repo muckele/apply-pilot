@@ -169,7 +169,7 @@ type CapturedPreparationAttempt = {
   policyHash: string;
   minimumConfidenceScore: number;
   fitScore: number;
-  matchConfidenceScore: number;
+  matchConfidenceScore: number | null;
   evidenceSnapshotId: string;
   jobMatchAnalysisId: string;
   jobMatchInputHash: string;
@@ -581,12 +581,11 @@ export function createApplicationRunOrchestrator(
         ...run.jobPosting,
         currentEvidenceSourceValid: evidenceContext.currentEvidenceSourceValid
       }, currentMatchInput);
+      // D040: the fit rule is fixed (an A or a B); the policy's stored minimums and the match's
+      // confidence are not read here.
       const gate = evaluatePreparationGates({
         hostBlocked,
         fitScore: hasCurrentMatch ? run.jobPosting.overallFitScore : null,
-        matchConfidence: hasCurrentMatch ? run.jobPosting.confidenceScore : null,
-        minimumFitScore: policy.minimumFitScore,
-        minimumConfidenceScore: policy.minimumConfidenceScore,
         resumeSelectable,
         coverLetterRequired: policy.coverLetterRequired,
         coverLetterSelectable
@@ -657,12 +656,12 @@ export function createApplicationRunOrchestrator(
 
       // The gate guarantees these values. Keeping the post-gate assertions local
       // prevents nullable database fields from leaking into the captured contract.
+      // Match confidence is not among them (D040): it is recorded as it is, null included.
       if (
         !hasCurrentMatch ||
         !run.jobPosting.currentEvidenceSnapshotId ||
         !run.jobPosting.aiAnalyses[0]?.id ||
         run.jobPosting.overallFitScore === null ||
-        run.jobPosting.confidenceScore === null ||
         !assignedResume ||
         !resumeSelectable
       ) {
@@ -988,6 +987,9 @@ export function createApplicationRunOrchestrator(
         automation: true,
         highCostConfirmed: input.highCostConfirmed
       });
+      // The plan's own confidence (not the match's) still adds a review reason against the stored
+      // minimum. It is not a gate: an extension Fill proceeds from REVIEW_REQUIRED and doesn't hold
+      // documents for it (D040); the companion keeps its one review click.
       const reviewReasons = derivePlanReviewReasons({
         unknownRequirementIds: [...plannerResult.unknownRequirementIds],
         unknownEvidenceIds: [...plannerResult.unknownEvidenceIds],

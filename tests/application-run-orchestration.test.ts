@@ -577,8 +577,8 @@ test("deterministic TX1 capability, host, score, and explicit-document gates blo
       expectedCode: "RUN_HOST_BLOCKED"
     },
     {
-      name: "fit below threshold",
-      mutate: (fake) => { fake.state.run.jobPosting.overallFitScore = 84; },
+      name: "fit below threshold (a C)",
+      mutate: (fake) => { fake.state.run.jobPosting.overallFitScore = 69; },
       expectedCode: "RUN_PREPARATION_BLOCKED"
     },
     {
@@ -589,16 +589,6 @@ test("deterministic TX1 capability, host, score, and explicit-document gates blo
     {
       name: "no current prompt-version match analysis",
       mutate: (fake) => { fake.state.run.jobPosting.aiAnalyses = []; },
-      expectedCode: "RUN_PREPARATION_BLOCKED"
-    },
-    {
-      name: "confidence below threshold",
-      mutate: (fake) => { fake.state.run.jobPosting.confidenceScore = 84; },
-      expectedCode: "RUN_PREPARATION_BLOCKED"
-    },
-    {
-      name: "null confidence",
-      mutate: (fake) => { fake.state.run.jobPosting.confidenceScore = null; },
       expectedCode: "RUN_PREPARATION_BLOCKED"
     },
     {
@@ -689,6 +679,65 @@ test("deterministic TX1 capability, host, score, and explicit-document gates blo
       assert.equal(fake.operations.some((entry) => entry.includes(":run-count")), false);
       assert.equal(fake.state.audits.length, 1);
       assert.equal(fake.state.events.length, 1);
+    });
+  }
+});
+
+// D040 (owner, 2026-12-03): Fill works on A and B matches. Prepare needs a fit of 70 or more on the
+// current reviewed match, as a product rule: the per-user stored minimums are not read, and match
+// confidence is shown but never gates.
+test("D040: a B or an A on the current reviewed match prepares, whatever its match confidence or the stored minimums", async (t) => {
+  for (const fit of [70, 84, 85]) {
+    for (const confidence of [0, null, 62]) {
+      await t.test(`fit ${fit}, confidence ${confidence}`, async () => {
+        const fake = createFake({ policy: basePolicy({ minimumFitScore: 95, minimumConfidenceScore: 95 }) });
+        fake.state.run.jobPosting.overallFitScore = fit;
+        fake.state.run.jobPosting.confidenceScore = confidence;
+        let plannerCalls = 0;
+        const result = await orchestrator(fake, async () => {
+          plannerCalls += 1;
+          return cleanPlan();
+        })({ userId: USER_ID, runId: RUN_ID, highCostConfirmed: false });
+        assert.equal(plannerCalls, 1);
+        assert.equal(result.state, "READY");
+        assert.equal(fake.state.run.blockingReason, null);
+        assert.equal(fake.state.run.fitScoreSnapshot, fit);
+        assert.equal(fake.state.run.matchConfidenceScoreSnapshot, confidence, "confidence is recorded as it was");
+      });
+    }
+  }
+});
+
+test("D040: a C, a missing fit or no current reviewed match still blocks, even with full confidence and stored minimums of 0", async (t) => {
+  const cases: Array<[string, (fake: ReturnType<typeof createFake>) => void]> = [
+    ["fit 69 (a C)", (fake) => { fake.state.run.jobPosting.overallFitScore = 69; }],
+    ["fit 54 (a D)", (fake) => { fake.state.run.jobPosting.overallFitScore = 54; }],
+    ["no fit", (fake) => { fake.state.run.jobPosting.overallFitScore = null; }],
+    ["no current reviewed match, fit 95", (fake) => {
+      fake.state.run.jobPosting.overallFitScore = 95;
+      fake.state.run.jobPosting.aiAnalyses = [];
+    }],
+    ["a match scored on older input, fit 95", (fake) => {
+      fake.state.run.jobPosting.overallFitScore = 95;
+      fake.state.run.jobPosting.aiAnalyses = [{ ...fake.state.run.jobPosting.aiAnalyses[0], inputHash: "f".repeat(64) }];
+    }]
+  ];
+  for (const [name, mutate] of cases) {
+    await t.test(name, async () => {
+      const fake = createFake({ policy: basePolicy({ minimumFitScore: 0, minimumConfidenceScore: 0 }) });
+      fake.state.run.jobPosting.confidenceScore = 100;
+      mutate(fake);
+      let plannerCalls = 0;
+      await assert.rejects(
+        orchestrator(fake, async () => {
+          plannerCalls += 1;
+          return cleanPlan();
+        })({ userId: USER_ID, runId: RUN_ID, highCostConfirmed: false }),
+        expectBlocked("fit_below_threshold")
+      );
+      assert.equal(plannerCalls, 0);
+      assert.equal(fake.state.run.state, "BLOCKED");
+      assert.equal(fake.state.run.blockingReason, "fit_below_threshold");
     });
   }
 });

@@ -132,6 +132,7 @@ That's three clicks and a read, against ten steps today. Nothing reaches the emp
 The local companion stays as the test rig for agents' synthetic tests and the owner's diagnostics.
 
 **Stays, as hidden guards:**
+- Fill works only on A and B matches: a fit of 70 or more on the current reviewed match (D040, 2026-12-03, which replaced the earlier rule of 85 fit and 85 match confidence). Match confidence is shown, never a gate.
 - Fill works only on the exact form the user opened from Apply Pilot, on a supported host.
 - It writes only into empty fields, checks every field after writing, and stops if the form changes under it.
 - One Fill per press of Apply. Pressing Apply again reads the form again and fills only what is still empty.

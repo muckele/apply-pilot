@@ -49,7 +49,8 @@ type Message = { tone: "success" | "error" | "info"; text: string };
 type ErrorPayload = { error?: unknown; billingStatus?: unknown; actualCostMicros?: unknown } | null;
 type ReadyIds = { resume: Set<string>; cover: Set<string> };
 
-const BELOW_A = "Assisted Fill needs an A. You can still apply on your own with these documents.";
+// D040: Fill works on A and B matches, so only a C or D is told it can't use Fill.
+const BELOW_B = "Fill works on A and B matches. You can still apply on your own with these documents.";
 const WRITING_OFF = "Document writing is switched off on this server (no AI provider is configured).";
 const CANCELED = "Canceled. Nothing was sent and nothing was charged.";
 const STILL_ATTACHING = "Still attaching your documents. Try again in a moment.";
@@ -290,7 +291,7 @@ export function DocumentsStep({
 
   return (
     <div className="job-tailor" data-documents-step>
-      {letter !== null && letter !== "A" ? <p className="job-note" data-below-a>{BELOW_A}</p> : null}
+      {letter === "C" || letter === "D" ? <p className="job-note" data-below-b>{BELOW_B}</p> : null}
 
       <section className="job-step">
         <p className="job-step-copy">

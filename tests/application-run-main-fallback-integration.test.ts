@@ -10,8 +10,8 @@ test("main's unscored local match cannot unlock Human-Submit preparation", async
   const priorAiMockMode = process.env.AI_MOCK_MODE;
   process.env.OPENAI_MOCK_MODE = "true";
   process.env.AI_MOCK_MODE = "true";
-  let fitScore: number | null = null;
-  const matchConfidence: number | null = null;
+  // The local fallback produces no score at all, so there is no fit to pass the gate.
+  const fitScore: number | null = null;
   try {
     await assert.rejects(
       scoreJobMatch({
@@ -33,17 +33,9 @@ test("main's unscored local match cannot unlock Human-Submit preparation", async
   const gates = {
     hostBlocked: false,
     fitScore,
-    matchConfidence,
-    minimumFitScore: 85,
-    minimumConfidenceScore: 85,
     resumeSelectable: true,
     coverLetterRequired: false,
     coverLetterSelectable: false
   };
   assert.equal(evaluatePreparationGates(gates), "fit_below_threshold");
-  fitScore = 90;
-  assert.equal(
-    evaluatePreparationGates({ ...gates, fitScore, matchConfidence }),
-    "match_confidence_below_threshold"
-  );
 });

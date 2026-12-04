@@ -1,6 +1,7 @@
 import { ApplicationRunState, Prisma } from "@prisma/client";
 
 import { PublicApiError } from "@/lib/api-errors";
+import { GRADE_MINIMUM } from "@/lib/jobs/grade";
 
 export const PREPARE_LEASE_MS = 600_000; // exactly 10 minutes
 export const DAILY_CAP_WINDOW_MS = 24 * 60 * 60 * 1_000; // rolling 24 hours (UTC; no tz abstraction exists)
@@ -116,10 +117,15 @@ export function isDailyCapReached(recentCount: number, cap: number): boolean {
 // Deterministic pre-provider gates
 // ---------------------------------------------------------------------------
 
+// D040 (owner, 2026-12-03): Fill works on A and B matches, so Prepare needs the grade scale's B
+// boundary on the current reviewed match. This is a product rule, not a per-user setting: the
+// policy's stored minimumFitScore and minimumConfidenceScore are not read for this gate, and match
+// confidence is shown to the user but never gates.
+export const FILL_MINIMUM_FIT_SCORE = GRADE_MINIMUM.B;
+
 export const PREPARATION_GATE_BLOCKERS = [
   "host_blocked",
   "fit_below_threshold",
-  "match_confidence_below_threshold",
   "resume_required",
   "cover_letter_required"
 ] as const;
@@ -127,10 +133,8 @@ export type PreparationGateBlocker = (typeof PREPARATION_GATE_BLOCKERS)[number];
 
 export type PreparationGateInput = {
   hostBlocked: boolean;
-  fitScore: number | null;           // job-match fit used for pre-provider eligibility
-  matchConfidence: number | null;    // job-match confidence used for pre-provider eligibility
-  minimumFitScore: number;
-  minimumConfidenceScore: number;
+  // The current reviewed match's fit; null when there is no current reviewed match.
+  fitScore: number | null;
   // Whether the explicit Application.resumeVersionId assignment is satisfiable.
   // The future orchestration validates the assignment (ownership, relationship, and
   // document type) and never selects the "latest" résumé here.
@@ -142,14 +146,11 @@ export type PreparationGateInput = {
   coverLetterSelectable: boolean;
 };
 
-// Stable evaluation order: host_blocked → fit → match confidence → resume → cover letter.
-// Null required scores fail closed. Returns a deterministic blocker identifier.
+// Stable evaluation order: host_blocked → fit → resume → cover letter.
+// A null fit fails closed. Returns a deterministic blocker identifier.
 export function evaluatePreparationGates(input: PreparationGateInput): PreparationGateBlocker | null {
   if (input.hostBlocked) return "host_blocked";
-  if (input.fitScore === null || input.fitScore < input.minimumFitScore) return "fit_below_threshold";
-  if (input.matchConfidence === null || input.matchConfidence < input.minimumConfidenceScore) {
-    return "match_confidence_below_threshold";
-  }
+  if (input.fitScore === null || input.fitScore < FILL_MINIMUM_FIT_SCORE) return "fit_below_threshold";
   if (!input.resumeSelectable) return "resume_required";
   if (input.coverLetterRequired && !input.coverLetterSelectable) return "cover_letter_required";
   return null;
@@ -176,6 +177,8 @@ export function buildPreparationAcquireData(run: PreparationRunFence, now: Date,
 
 export type PreparationBlockingReason =
   | PreparationGateBlocker
+  // Retired by D040: no longer returned, but runs blocked before D040 may still carry it.
+  | "match_confidence_below_threshold"
   | "automation_disabled"
   | "automation_disabled_during_preparation"
   | "daily_application_cap_reached"
@@ -229,12 +232,13 @@ export function buildPreparationFailedData(errorCategory: PreparationErrorCatego
 // preparedAt, prepareAttemptId, prepareLeaseExpiresAt, or activeRunKey; those are
 // authoritatively produced by the builder. Extra runtime properties are ignored.
 // Snapshot fields are non-null at this successful-commit boundary: a usable plan
-// implies them, so only the cover-letter fields may remain null when optional.
+// implies them, so only the cover-letter fields may remain null when optional, and the
+// match confidence, which never gates (D040), is recorded as it was, null included.
 export type PreparationCommitInput = {
   policySnapshot: Prisma.InputJsonValue;
   policyHash: string;
   fitScoreSnapshot: number;
-  matchConfidenceScoreSnapshot: number;
+  matchConfidenceScoreSnapshot: number | null;
   plannerConfidenceScoreSnapshot: number;
   resumeVersionId: string;
   resumeContentHash: string;
