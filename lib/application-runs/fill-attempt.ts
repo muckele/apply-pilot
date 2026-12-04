@@ -568,13 +568,18 @@ async function rejectedFieldKeysInRun(
 //
 // The document goes once per attempt, not once per run (2026-12-04, after the owner's Figma run:
 // an earlier attempt's record kept the résumé from every later press). Each extension press opens
-// a fresh copy of the form, so what an earlier attempt sent to an earlier page says nothing about
-// this one. Review S1's protection against overwriting the applicant's own file stays where it can
-// see the page: the sealed writer keeps an input that already holds a file (PRESERVED_EXISTING),
-// attaches nothing in a page where the applicant chose or dropped a file, and an input a widget has
-// replaced (Greenhouse's chip) isn't writable. Within an attempt, each field has one step and the
-// document route issues to that step once (its artifactReference must still be null). A session
-// (companion) Fill can't start a second attempt at all.
+// a fresh copy of the form in a new page, and a page is filled at most once, so what an earlier
+// attempt sent to an earlier page says nothing about this one. Review S1's protection against
+// overwriting the applicant's own file stays where it can see the page: the sealed writer keeps an
+// input that already holds a file (PRESERVED_EXISTING), attaches nothing once it has seen the
+// applicant choose or drop a file in that page (only what happens after it is injected), and an
+// input a widget has replaced (Greenhouse's chip) isn't writable. Within an attempt, each field has
+// one step and the document route issues to that step once (its artifactReference must still be
+// null). A session (companion) Fill only starts a run's first attempt.
+//
+// Known limit (review L3): a form that restores an earlier upload as a chip beside an empty native
+// input (a saved draft) would get the file again. Greenhouse, Lever and Ashby aren't known to do
+// this; a draft-saving form (Workday) needs its own check before it is supported.
 function gateDocumentFields(
   run: FillRun,
   verified: VerifiedCurrentAnswerPacket,

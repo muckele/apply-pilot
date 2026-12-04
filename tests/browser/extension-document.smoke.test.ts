@@ -169,9 +169,12 @@ test("an input that already holds the applicant's own file is kept", async () =>
   await tab.close();
 });
 
-test("a second Apply press opens the form afresh and attaches the résumé again; a fresh copy that already holds a file keeps it", async () => {
-  // Production, 2026-12-04: after an earlier attempt sent the résumé to an earlier copy of the
-  // form, the next press never got it. The document goes once per attempt, not once per run.
+test("a second Apply press opens the form afresh and the extension attaches the résumé again", async () => {
+  // Client-side coverage: the harness stubs acquisition with the server's per-attempt rule (the
+  // server's own change, once per attempt rather than once per run, is tested in
+  // application-run-fill-attempt-service.test.ts). This shows the extension and the sealed writer
+  // attach again on a fresh copy of the form after an earlier press attached it; an input that
+  // already holds a file is kept ("an input that already holds the applicant's own file is kept").
   const run = harness.runs.get(RUN_IDS.greenhouse)!;
   const first = await harness.pressApply(await harness.openApplyPage(), "apply-greenhouse");
   const firstFinalize = await finalizedRun(RUN_IDS.greenhouse);
@@ -191,22 +194,6 @@ test("a second Apply press opens the form afresh and attaches the résumé again
   assert.equal(documentRequests(RUN_IDS.greenhouse).length - before, 1, "fetched once for this attempt");
   assert.deepEqual(await submitCounters(second), { events: 0, clicks: 0, calls: 0 });
   await second.close();
-
-  // A third press on a copy whose input already holds the applicant's own file: it is kept.
-  override("greenhouse", greenhouseShapedHtml({
-    script: `const transfer = new DataTransfer();
-      transfer.items.add(new File(["applicant's own synthetic résumé"], "my-own-resume.pdf", { type: "application/pdf" }));
-      document.getElementById("resume").files = transfer.files;`
-  }));
-  run.finalize = null;
-  const third = await harness.pressApply(await harness.openApplyPage(), "apply-greenhouse");
-  const thirdFinalize = await finalizedRun(RUN_IDS.greenhouse);
-  assert.equal(thirdFinalize.outcome, "COMPLETED");
-  assert.equal(resumeStep(RUN_IDS.greenhouse, thirdFinalize).result, "PRESERVED_EXISTING");
-  const kept = await attached(third, "resume") as { count: number; name: string };
-  assert.equal(kept.count, 1);
-  assert.equal(kept.name, "my-own-resume.pdf");
-  await third.close();
 });
 
 test("an input swapped for another after reading attaches nothing", async () => {

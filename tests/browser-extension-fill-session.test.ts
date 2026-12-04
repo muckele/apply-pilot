@@ -338,7 +338,7 @@ test("once the file has gone to the page, an unconfirmed write is never reported
     h.tab.write = write as never;
     const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
     // Not finalized: the attempt is recovered once its lease runs out, which records the
-    // résumé step as failed and keeps the "sent" record, so it is never attached twice.
+    // résumé step as failed and keeps the "sent" record. This page is never filled again.
     assert.equal(h.finalized(), null, label);
     assert.deepEqual(outcome, { phase: "FAILED", code: "FILL_WRITE_UNCONFIRMED", packet: PACKET }, label);
   }
