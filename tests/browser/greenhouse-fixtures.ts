@@ -15,6 +15,19 @@
 //   and its own <label for="resume"> says "Attach", the text of the button beside it. Dropbox,
 //   Google Drive and "Enter manually" are plain buttons.
 // - Questions with help text name a "<id>-description" element with aria-describedby.
+// - The upload widget is React (18.3.1) and its own (read once from the page's own script bundle
+//   with a plain GET on 2026-12-04). On the input's change it sets "uploading"; React flushes that
+//   update before the change event returns (a change event queues a controlled-state restore, and
+//   React flushes synchronous work for it). So, before Fill's change event returns, the whole
+//   button container (the Attach, Dropbox, Google Drive and "Enter manually" buttons, the native
+//   input and the accepted-types note) is gone, and a progress bar (role="progressbar",
+//   aria-valuenow 0..100) stands in its place. The page then POSTs the file to storage with an
+//   XMLHttpRequest. When it has gone, the progress bar gives way to a chip: an icon, a
+//   <p class="body body__secondary"> holding the file's own name, and an icon button labelled
+//   "Remove file". The input never comes back while a file is chosen. A refused upload ("too
+//   large") brings the buttons back, with a new empty input and an error note; any other failed
+//   request leaves the progress bar for good. Every change stays inside the upload's own
+//   role="group".
 
 export const GREENHOUSE_FORM_URL = "https://job-boards.greenhouse.io/acmesynthetic/jobs/5000001";
 
@@ -47,10 +60,30 @@ export type GreenhouseFormOptions = Readonly<{
   countryErrorOnChange?: boolean;
   coverLetter?: boolean;
   // How the résumé widget reacts when a file is set: keeps it (default), or empties the input
-  // (as many upload widgets do after taking the file).
-  resumeWidget?: "keeps" | "empties";
+  // (as many upload widgets do after taking the file), or does what Greenhouse's own upload widget
+  // does ("greenhouse", see greenhouseUploadScript): swaps its buttons and input for a progress
+  // bar at once, uploads the file, then shows a chip with the file's name.
+  resumeWidget?: "keeps" | "empties" | "greenhouse";
+  // With resumeWidget "greenhouse", how the upload ends (default "completes").
+  upload?: GreenhouseUpload;
+  // With resumeWidget "greenhouse", how long the upload takes, in milliseconds (default 120).
+  uploadMs?: number;
   script?: string;
 }>;
+
+// How the "greenhouse" upload widget's upload ends.
+export type GreenhouseUpload =
+  // The chip shows the file's name, as on the real page.
+  | "completes"
+  // The upload never finishes (the real widget ignores a failed request): the progress bar stays.
+  | "hangs"
+  // The storage refuses the file as too large: the widget shows its buttons again, with a new
+  // empty input, and an error note.
+  | "refused"
+  // The chip shows another name than the file's.
+  | "other-name"
+  // The chip shows the name, and the page also changes something outside the upload's group.
+  | "touches-outside";
 
 export type GreenhouseTraps = Readonly<{
   submit: number;
@@ -259,6 +292,81 @@ function resumeScript(widget: "keeps" | "empties"): string {
   })();`;
 }
 
+// Greenhouse's own upload widget (resumeWidget "greenhouse"), as its React component renders it.
+// Synchronously inside the change event: the button container goes and the progress bar comes.
+// Then, on timers standing in for the upload request's progress events: the bar fills, and the
+// chip with the file's name takes its place (or the upload ends as `upload` says).
+function greenhouseUploadScript(upload: GreenhouseUpload, uploadMs: number): string {
+  return `
+  (() => {
+    const upload = ${JSON.stringify(upload)};
+    const uploadMs = ${JSON.stringify(uploadMs)};
+    window.__greenhouseUploads = [];
+    window.__greenhouseUploadFiles = [];
+    const iconSvg = '<svg class="svg-icon" fill="none" height="24" width="24" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><g class="icon--primary-color" stroke-width="1.5" fill="none" fill-rule="evenodd"><path stroke-linecap="round" stroke-linejoin="round" d="M1.037 26.316h19.491V9.29L13 1.684H1z"></path></g></svg>';
+    const removeSvg = '<svg class="svg-icon" fill="none" height="20" width="20" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path class="icon--primary-color" d="M16.6 6.2L12.4 10.4L7.3 6.2L6.2 7.2L10.5 11.5L6.2 16.6L7.2 17.7L12 13.3L16.6 17.7L17.7 16.6L13.4 11.9L17.7 7.2Z"></path></svg>';
+    for (const id of ["resume", "cover_letter"]) {
+      const group = document.querySelector('[role="group"][aria-labelledby="upload-label-' + id + '"]');
+      if (!group) continue;
+      const wrapper = group.querySelector(".file-upload__wrapper");
+      const buttonsHtml = wrapper.querySelector(".button-container").outerHTML;
+      const listen = () => document.getElementById(id).addEventListener("change", onChange);
+      function onChange(event) {
+        const file = event.currentTarget.files && event.currentTarget.files[0];
+        // setUploading(true): React renders this before the change event returns.
+        wrapper.querySelector(".button-container").remove();
+        const bar = document.createElement("div");
+        bar.setAttribute("role", "progressbar");
+        bar.setAttribute("aria-valuenow", "0");
+        bar.setAttribute("aria-valuemin", "0");
+        bar.setAttribute("aria-valuemax", "100");
+        bar.className = "file-upload__progressbar";
+        bar.innerHTML = '<span style="width:0%"></span>';
+        wrapper.append(bar);
+        if (!file) return;
+        window.__greenhouseUploads.push({ id, name: file.name, size: file.size });
+        window.__greenhouseUploadFiles.push(file);
+        const progress = (percent) => {
+          bar.setAttribute("aria-valuenow", String(percent));
+          bar.firstElementChild.style.width = percent + "%";
+        };
+        setTimeout(() => progress(40), Math.round(uploadMs / 3));
+        if (upload === "hangs") return;
+        setTimeout(() => {
+          if (upload === "refused") {
+            bar.remove();
+            wrapper.insertAdjacentHTML("afterbegin", buttonsHtml);
+            listen();
+            group.querySelector(".upload-label").classList.add("upload-label--error");
+            const note = document.createElement("p");
+            note.id = id + "-error";
+            note.className = "helper-text helper-text--error";
+            note.setAttribute("aria-live", "polite");
+            note.textContent = "File exceeds the maximum upload size of 100MB.";
+            group.append(note);
+            return;
+          }
+          progress(100);
+          // The file has gone: the chip replaces the progress bar.
+          bar.remove();
+          const chip = document.createElement("div");
+          chip.className = "file-upload__filename";
+          chip.innerHTML = iconSvg + '<p class="body body__secondary"></p><button type="button" class="icon-button icon-button--sm" aria-label="Remove file">' + removeSvg + '</button>';
+          chip.querySelector("p").textContent = upload === "other-name" ? "Resume-Final-v2.docx" : file.name;
+          wrapper.append(chip);
+          if (upload === "touches-outside") {
+            const banner = document.createElement("p");
+            banner.className = "flash";
+            banner.textContent = "Your file was received.";
+            document.querySelector(".job-post-container").prepend(banner);
+          }
+        }, uploadMs);
+      }
+      listen();
+    }
+  })();`;
+}
+
 export function greenhouseApplicationHtml(options: GreenhouseFormOptions = {}): string {
   return `<!doctype html><html><head><title>Job Application for Synthetic Designer at Acme Synthetic</title>
     <style>${STYLES}</style><script>${TRAPS}</script></head><body>
@@ -292,6 +400,10 @@ export function greenhouseApplicationHtml(options: GreenhouseFormOptions = {}): 
         <div class="application--submit"><button type="submit" class="btn btn--pill" aria-disabled="false" data-submit>Submit application</button></div>
       </form>
     </div>
-    <script>${phoneScript(options.phoneReaction ?? "reformat", options.countryErrorOnChange ?? false)}${resumeScript(options.resumeWidget ?? "keeps")}${options.script ?? ""}</script>
+    <script>${phoneScript(options.phoneReaction ?? "reformat", options.countryErrorOnChange ?? false)}${
+      options.resumeWidget === "greenhouse"
+        ? greenhouseUploadScript(options.upload ?? "completes", options.uploadMs ?? 120)
+        : resumeScript(options.resumeWidget ?? "keeps")
+    }${options.script ?? ""}</script>
   </body></html>`;
 }

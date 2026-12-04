@@ -534,9 +534,9 @@ function eligibleCandidates(
       proposal
     };
   });
-  // The react-select dropdowns and then the location typeahead go after everything else,
-  // attachments and phone numbers too: each waits up to five seconds for the form's own list, and
-  // the typeahead's FAILED stops the Fill without costing the user any other answer.
+  // The react-select dropdowns and then the location typeahead go after the other answers and the
+  // phone numbers: each waits up to five seconds for the form's own list. The attachments go after
+  // them, last of all (see projectVerifiedFillCandidates).
   const projected = projectVerifiedFillCandidates(candidates, (candidate: FillEligibleField) => {
     const constraints = verified.fieldsByKey.get(candidate.normalizedFieldKey)?.constraints;
     if (constraints?.customSelect !== undefined) return "CUSTOM_SELECT";

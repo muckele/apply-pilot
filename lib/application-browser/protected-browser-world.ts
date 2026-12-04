@@ -71,6 +71,11 @@ export const PROTECTED_TYPEAHEAD_MAX_MS =
 // pick. Leaving the field, Fill closes the list it opened and waits at most this long for it to
 // close. All three fit inside PROTECTED_TYPEAHEAD_MAX_MS.
 export const PROTECTED_SELECT_CLOSE_WAIT_MS = 500;
+// Greenhouse's upload widget (owner, "Yes, build both", 2026-12-04): after Fill attaches the file,
+// the widget swaps its input for a progress bar, uploads the file and then shows a chip with the
+// file's name. Fill waits at most this long, from the write, for that chip. It fits inside
+// PROTECTED_TYPEAHEAD_MAX_MS, which bounds every caller's PENDING loop.
+export const PROTECTED_ATTACHMENT_SHOWN_WAIT_MS = 7_000;
 // A suggestion list longer than this is never searched: no unique match is trusted in it.
 const PROTECTED_TYPEAHEAD_MAX_OPTIONS = 100;
 // Before typing, Fill records every element on the page (see typeaheadPageElements). A page with
@@ -117,6 +122,7 @@ const PROTECTED_WORLD_LIMITS = {
   typeaheadOptionWaitMs: PROTECTED_TYPEAHEAD_OPTION_WAIT_MS,
   typeaheadConfirmWaitMs: PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
   selectCloseWaitMs: PROTECTED_SELECT_CLOSE_WAIT_MS,
+  attachmentShownWaitMs: PROTECTED_ATTACHMENT_SHOWN_WAIT_MS,
   typeaheadMaxOptions: PROTECTED_TYPEAHEAD_MAX_OPTIONS,
   typeaheadMaxPageElements: PROTECTED_TYPEAHEAD_MAX_PAGE_ELEMENTS,
   placeAliases: PROTECTED_PLACE_ALIASES,
@@ -2614,6 +2620,43 @@ function installProtectedBrowserWorld(input: Readonly<{
     // Fill on this page never picks there again (a second pick could undo the first). It lasts as
     // long as this protected world.
     const activatedSelectFields = new Set<string>();
+    // Greenhouse's upload widget (owner, "Yes, build both", 2026-12-04). Before Fill's change event
+    // returns, the widget swaps its native input for a progress bar; it then uploads the file and
+    // shows a chip with the file's name. From just before a file write until its answer, every page
+    // change is checked against the written field's own group (attachmentOwnGroup): a change landing
+    // anywhere else means a chip can't count (noteAttachmentChange). The written input leaving the
+    // page is noted here, not as the candidate's detachment (markStickyDetachments): the chip rule
+    // decides what it means.
+    type AttachmentWatch = {
+      readonly candidateId: number;
+      readonly input: HTMLInputElement;
+      readonly group: Element;
+      // Nodes a change inside the group took out of it.
+      readonly removedInside: Set<Node>;
+      outside: boolean;
+      inputDetached: boolean;
+    };
+    let attachmentWatch: AttachmentWatch | null = null;
+    // A file write whose input the widget took away, waiting for the widget to show the file (the
+    // chip) between writer calls. One at a time, only for the field, file and candidate that started
+    // it, never at once with a typeahead or a dropdown. It keeps the reading from before the write: as
+    // it was (a fresh input in the old one's place reads the same), and with the written field taken
+    // out (a section or form left empty dropped, as the reader drops them).
+    type PendingAttachment = Readonly<{
+      candidateId: number;
+      normalizedFieldKey: string;
+      fieldFingerprint: string;
+      fileName: string;
+      sha256: string;
+      watch: AttachmentWatch;
+      trustedEpoch: number;
+      deadline: number;
+      fieldIndex: number;
+      fieldsBefore: readonly FlatField[];
+      canonicalBefore: string;
+      canonicalWithout: string;
+    }>;
+    let pendingAttachment: PendingAttachment | null = null;
     // The list Fill may pick from while it waits: one the input named before Fill typed, or one the
     // page made after it. Never an element that was already on the page under another name.
     const isTypeaheadListTrusted = [(pending: PendingTypeahead, listbox: Element): boolean =>
@@ -2794,6 +2837,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const markStickyDetachments = [(context: OperationContext, record: MutationRecord) => {
       if (candidates.size === 0) return;
       if (record.type !== "childList" || record.removedNodes.length === 0) return;
+      const watch = attachmentWatch;
       for (const removed of record.removedNodes) {
         charge(context);
         for (const candidate of candidates.values()) {
@@ -2801,13 +2845,59 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (candidate.stickyDetached) continue;
           for (const node of candidate.nodes) {
             charge(context);
-            if (removedContains(context, removed, node)) {
-              candidate.stickyDetached = true;
-              break;
+            if (!removedContains(context, removed, node)) continue;
+            // The input of a file write in flight is the widget's to take away (see
+            // AttachmentWatch); everything else of the candidate detaches it, as always.
+            if (watch !== null && watch.candidateId === candidate.id && node === watch.input) {
+              watch.inputDetached = true;
+              continue;
             }
+            candidate.stickyDetached = true;
+            break;
           }
           if (candidate.stickyDetached) continue;
         }
+      }
+    }][0];
+    // Whether a node is the root or inside it, across open shadow roots and slots.
+    const isInsideElement = [(context: OperationContext, node: Node, root: Element): boolean => {
+      for (let current: Node | null | false = node; current && current !== document; current = composedParent(current)) {
+        charge(context);
+        if (current === root) return true;
+      }
+      return false;
+    }][0];
+    // While a file write is watched: a page change stayed inside the written field's own group when
+    // its target is inside the group now, or is out of the page in a subtree that a change inside the
+    // group took out (a progress bar updated, then removed; the records arrive later, together).
+    // Anything else did not: a target elsewhere, or out of the page from anywhere else. A node moved
+    // into the group from elsewhere is caught by its removal there.
+    const noteAttachmentChanges = [(context: OperationContext, records: readonly MutationRecord[]) => {
+      const watch = attachmentWatch;
+      if (watch === null || watch.outside) return;
+      for (const record of records) {
+        charge(context);
+        if (record.type !== "childList" || !isInsideElement(context, record.target, watch.group)) continue;
+        for (const removed of record.removedNodes) {
+          charge(context);
+          watch.removedInside.add(removed);
+        }
+      }
+      for (const record of records) {
+        charge(context);
+        if (isInsideElement(context, record.target, watch.group)) continue;
+        let takenOutInside = false;
+        for (let current: Node | null = record.target; current; current = current.parentNode) {
+          charge(context);
+          if (current === document) break;
+          if (watch.removedInside.has(current)) {
+            takenOutInside = true;
+            break;
+          }
+        }
+        if (takenOutInside && !record.target.isConnected) continue;
+        watch.outside = true;
+        return;
       }
     }][0];
     const elementMayIntroduceSemantics = [(context: OperationContext, element: Element): boolean => {
@@ -3055,6 +3145,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     }][0];
     const onRecords = [(context: OperationContext, records: readonly MutationRecord[]) => {
       let relevant = refreshSelectedAriaWinners(context);
+      noteAttachmentChanges(context, records);
       for (const record of records) {
         charge(context);
         markStickyDetachments(context, record);
@@ -3511,6 +3602,235 @@ function installProtectedBrowserWorld(input: Readonly<{
       candidate.reportCanonical = reading.canonical;
       candidate.shape = reading.shape;
     }][0];
+    // Whether one of a group's own text nodes reads exactly the attached file's name (white space at
+    // either end aside): only shown ones when `shownOnly`. The text is compared, never reported.
+    const groupNamesFile = [(
+      context: OperationContext,
+      group: Element,
+      fileName: string,
+      shownOnly: boolean
+    ): boolean => {
+      const walker = document.createTreeWalker(group, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        charge(context);
+        const text = node.nodeValue ?? "";
+        if (text.length > limits.attachmentFileNameMaxLength + 256) continue;
+        chargeString(context, text);
+        if (text.trim() !== fileName) continue;
+        const parent = node.parentElement;
+        if (parent === null || parent.matches("script,style,template,noscript,title")) continue;
+        if (!shownOnly || isRenderedElement(context, parent)) return true;
+      }
+      return false;
+    }][0];
+    // A file input's own group, for the chip rule: the nearest fieldset or role="group" element
+    // around it inside its form, when it holds no other field and no other native control (shown or
+    // hidden; a type="hidden" input aside), and doesn't already show the file's name before Fill
+    // writes. Otherwise none, and the file write is judged as before.
+    const attachmentOwnGroup = [(
+      context: OperationContext,
+      fields: readonly FlatField[],
+      fieldIndex: number,
+      fileName: string
+    ): Element | null => {
+      const written = fields[fieldIndex];
+      for (
+        let current: Node | null | false = composedParent(written.control);
+        current && current !== document && current !== written.ownerForm;
+        current = composedParent(current)
+      ) {
+        charge(context);
+        if (!(current instanceof NativeElement)) continue;
+        if (!(current instanceof HTMLFieldSetElement) && !hasRole(context, current, "group")) continue;
+        const group = current;
+        if (isInsideElement(context, written.ownerForm, group)) return null;
+        for (let index = 0; index < fields.length; index += 1) {
+          charge(context);
+          if (index === fieldIndex) continue;
+          if (isInsideElement(context, fields[index].control, group)) return null;
+          for (const choice of fields[index].choices) {
+            charge(context);
+            if (isInsideElement(context, choice, group)) return null;
+          }
+        }
+        const controls = group.querySelectorAll("input, select, textarea");
+        charge(context, controls.length);
+        for (const control of controls) {
+          charge(context);
+          if (control === written.control) continue;
+          if (
+            control instanceof NativeHTMLInputElement &&
+            (control.getAttribute("type") ?? "").trim().toLowerCase() === "hidden"
+          ) continue;
+          return null;
+        }
+        return groupNamesFile(context, group, fileName, false) ? null : group;
+      }
+      return null;
+    }][0];
+    // The reading with one field taken out, as canonical text: its section and form keep their
+    // place, and a section or form left with no field is dropped, as the reader drops them.
+    const readingWithoutField = [(
+      context: OperationContext,
+      report: ExtractedGraph["report"],
+      ordinal: Readonly<{ form: number; section: number; field: number }>
+    ): string => {
+      const forms: Array<{ title: string | null; sections: Array<{ heading: string | null; fields: unknown[] }> }> = [];
+      for (let formIndex = 0; formIndex < report.forms.length; formIndex += 1) {
+        charge(context);
+        const form = report.forms[formIndex];
+        const sections: Array<{ heading: string | null; fields: unknown[] }> = [];
+        for (let sectionIndex = 0; sectionIndex < form.sections.length; sectionIndex += 1) {
+          charge(context);
+          const section = form.sections[sectionIndex];
+          const kept: unknown[] = [];
+          for (let fieldIndex = 0; fieldIndex < section.fields.length; fieldIndex += 1) {
+            charge(context);
+            if (formIndex === ordinal.form && sectionIndex === ordinal.section && fieldIndex === ordinal.field) continue;
+            kept.push(section.fields[fieldIndex]);
+          }
+          if (kept.length > 0) sections.push({ heading: section.heading, fields: kept });
+        }
+        if (sections.length > 0) forms.push({ title: form.title, sections });
+      }
+      return nativeStringify({ schemaVersion: report.schemaVersion, forms });
+    }][0];
+    // The chip rule (owner, "Yes, build both", 2026-12-04), for a file write whose input the widget
+    // took away. The answer is SHOWN only when all of these hold, and then the candidate stands for
+    // the form as it now reads:
+    // - every page change since just before the write stayed inside the field's own group, the
+    //   applicant's own hand did nothing on the page, and the candidate is otherwise whole;
+    // - the reading is the one from before the write with the written field taken out, or with a
+    //   fresh input inside the group in its place, every other field the same element as before;
+    // - the group, shown, holds a text node that reads exactly the attached file's name, and nothing
+    //   in it says it is still busy (a progress bar, or aria-busy).
+    // WAITING: all but the last hold (the upload may still be under way). BROKEN: anything else.
+    const attachmentSettlement = [(
+      context: OperationContext,
+      candidate: Candidate,
+      waiting: PendingAttachment,
+      graph: ExtractedGraph,
+      fields: readonly FlatField[] | null
+    ): "SHOWN" | "WAITING" | "BROKEN" => {
+      const watch = waiting.watch;
+      if (
+        attachmentWatch !== watch ||
+        pendingAttachment !== waiting ||
+        watch.outside ||
+        candidate.id !== waiting.candidateId ||
+        candidate.stickyDetached ||
+        candidate.ownerDocument !== document ||
+        candidate.writerTargets === null ||
+        waiting.trustedEpoch !== trustedApplicantEpoch ||
+        applicantChoseFile ||
+        !fields
+      ) return "BROKEN";
+      const before = waiting.fieldsBefore;
+      const removed = fields.length === before.length - 1;
+      const canonical = nativeStringify(graph.report);
+      if (removed ? canonical !== waiting.canonicalWithout : fields.length !== before.length || canonical !== waiting.canonicalBefore) {
+        return "BROKEN";
+      }
+      for (let index = 0; index < fields.length; index += 1) {
+        charge(context);
+        const current = fields[index];
+        const expected = before[removed && index >= waiting.fieldIndex ? index + 1 : index];
+        if (
+          current.ownerForm !== expected.ownerForm ||
+          current.ownerForm.ownerDocument !== document ||
+          !current.ownerForm.isConnected ||
+          current.control.ownerDocument !== document ||
+          !current.control.isConnected ||
+          current.choices.length !== expected.choices.length
+        ) return "BROKEN";
+        if (!removed && index === waiting.fieldIndex) {
+          // A fresh input in the written one's place: the widget's own, inside its group.
+          if (current.control === watch.input || !isInsideElement(context, current.control, watch.group)) return "BROKEN";
+          continue;
+        }
+        if (current.control === watch.input || current.control !== expected.control) return "BROKEN";
+        for (let choiceIndex = 0; choiceIndex < current.choices.length; choiceIndex += 1) {
+          charge(context);
+          const choice = current.choices[choiceIndex];
+          if (choice !== expected.choices[choiceIndex] || choice.ownerDocument !== document || !choice.isConnected) return "BROKEN";
+        }
+      }
+      if (
+        !watch.group.isConnected ||
+        !isRenderedElement(context, watch.group) ||
+        ariaTokenFor(context, watch.group, "aria-busy") === "true"
+      ) return "WAITING";
+      const busyWalker = document.createTreeWalker(watch.group, NodeFilter.SHOW_ELEMENT);
+      for (let node = busyWalker.nextNode(); node; node = busyWalker.nextNode()) {
+        charge(context);
+        if (!(node instanceof NativeElement)) continue;
+        if (
+          node instanceof HTMLProgressElement ||
+          hasRole(context, node, "progressbar") ||
+          ariaTokenFor(context, node, "aria-busy") === "true"
+        ) return "WAITING";
+      }
+      if (!groupNamesFile(context, watch.group, waiting.fileName, true)) return "WAITING";
+
+      // SHOWN: the written field's target goes with its input (a document is sent once); every
+      // other target keeps its control and moves to its place in the new reading.
+      const targets = new Map<string, SealedWriterTarget>();
+      for (const [key, sealed] of candidate.writerTargets) {
+        charge(context);
+        if (key === waiting.normalizedFieldKey) continue;
+        if (sealed.fieldIndex === waiting.fieldIndex) return "BROKEN";
+        const index = removed && sealed.fieldIndex > waiting.fieldIndex ? sealed.fieldIndex - 1 : sealed.fieldIndex;
+        const field = fields[index];
+        if (!field || field.control !== sealed.control || field.choices.length !== sealed.choices.length) return "BROKEN";
+        const choices: SealedWriterChoice[] = [];
+        const choicesByKey = new Map<string, SealedWriterChoice>();
+        for (const choice of sealed.choices) {
+          charge(context);
+          const moved: SealedWriterChoice = {
+            choiceKey: choice.choiceKey,
+            sourceOrdinal: {
+              form: field.sourceOrdinal.form,
+              section: field.sourceOrdinal.section,
+              field: field.sourceOrdinal.field,
+              choice: choice.sourceOrdinal.choice
+            },
+            option: choice.option
+          };
+          if (field.choices[moved.sourceOrdinal.choice] !== moved.option) return "BROKEN";
+          choices.push(moved);
+          choicesByKey.set(moved.choiceKey, moved);
+        }
+        targets.set(key, {
+          normalizedFieldKey: sealed.normalizedFieldKey,
+          fieldFingerprint: sealed.fieldFingerprint,
+          fieldType: sealed.fieldType,
+          sourceOrdinal: {
+            form: field.sourceOrdinal.form,
+            section: field.sourceOrdinal.section,
+            field: field.sourceOrdinal.field
+          },
+          fieldIndex: index,
+          control: sealed.control,
+          choices,
+          choicesByKey
+        });
+      }
+      candidates.set(candidate.id, {
+        id: candidate.id,
+        reportCanonical: canonical,
+        shape: readingShape(context, graph.report),
+        fields,
+        nodes: candidateNodes(context, fields),
+        ownerDocument: document,
+        semanticReferenceIds: graph.references.semanticReferenceIds,
+        nativeLabelControls: graph.references.nativeLabelControls,
+        nativeLabels: graph.references.nativeLabels,
+        stickyDetached: false,
+        writerTargets: targets,
+        writerEpoch: applicantStateEpoch
+      });
+      return "SHOWN";
+    }][0];
     // A phone widget may show the number Fill typed in its own format ("+1 909 555 0100" as
     // "+1 909-555-0100"). It is the same number when both hold only digits, spaces and phone
     // punctuation, the digits are the same and in the same order, and a leading "+" is neither added
@@ -3860,6 +4180,9 @@ function installProtectedBrowserWorld(input: Readonly<{
           abandonTypeahead();
           // A react-select in progress is dropped as it is: after a failure Fill sends nothing more.
           pendingSelect = null;
+          // So is a file write waiting for its chip: the file may have gone, and is never sent again.
+          pendingAttachment = null;
+          attachmentWatch = null;
           if (candidate) candidates.delete(candidate.id);
           refreshAfterCandidateRemoval(context);
           return plain([["status", "FAILED"], ["reason", reason]]);
@@ -3874,6 +4197,43 @@ function installProtectedBrowserWorld(input: Readonly<{
             !exactInput(value.request, ["normalizedFieldKey", "fieldFingerprint", "fieldType", "proposal"])
           ) return failed("CANDIDATE_INVALID");
           candidate = candidates.get(value.candidateId as number);
+          // A file write waiting for its widget's chip (attachmentSettlement) continues only for its
+          // own candidate, field and file. Anything else fails, and the file is never sent again.
+          const attachmentAtStart = pendingAttachment;
+          if (attachmentAtStart !== null) {
+            const attachmentRequest = value.request;
+            if (
+              !candidate ||
+              candidate.id !== attachmentAtStart.candidateId ||
+              attachmentRequest.normalizedFieldKey !== attachmentAtStart.normalizedFieldKey ||
+              attachmentRequest.fieldFingerprint !== attachmentAtStart.fieldFingerprint ||
+              attachmentRequest.fieldType !== "FILE_UPLOAD" ||
+              !exactInput(attachmentRequest.proposal, ["kind", "fileName", "mediaType", "byteLength", "sha256", "base64"]) ||
+              attachmentRequest.proposal.fileName !== attachmentAtStart.fileName ||
+              attachmentRequest.proposal.sha256 !== attachmentAtStart.sha256
+            ) return failed("UNEXPECTED_ACTIVITY");
+            // The file went to the page in an earlier call: any failure from here is WRITE_FAILED.
+            mutationStarted = true;
+            const attachmentGraph = extractGraph(context);
+            const attachmentShown = attachmentSettlement(
+              context,
+              candidate,
+              attachmentAtStart,
+              attachmentGraph,
+              flattened(context, attachmentGraph)
+            );
+            if (attachmentShown === "SHOWN") {
+              pendingAttachment = null;
+              attachmentWatch = null;
+              refreshObservation(context);
+              return plain([["status", "FILLED"]]);
+            }
+            // Nothing is answered PENDING after the wait: a late caller gets the final answer.
+            if (attachmentShown === "WAITING" && nativeNow() < attachmentAtStart.deadline) {
+              return plain([["status", "PENDING"]]);
+            }
+            return failed("WRITE_FAILED");
+          }
           // A typeahead in progress continues only for its own candidate and field. Anything else
           // undoes it and fails.
           const pendingAtStart = pendingTypeahead;
@@ -4734,6 +5094,9 @@ function installProtectedBrowserWorld(input: Readonly<{
             nativeApply(nativeDataTransferItemListAdd, nativeApply(nativeDataTransferItemsGet, transfer, []), [file]);
             const fileList = nativeApply(nativeDataTransferFilesGet, transfer, []) as FileList;
             if (nativeApply(nativeFileListLengthGet, fileList, []) !== 1) return failed("TARGET_INVALID");
+            // The field's own group, for the chip rule (attachmentSettlement); none means the write is
+            // judged as before.
+            const attachmentGroup = attachmentOwnGroup(context, currentFields, target.fieldIndex, attachment.fileName);
 
             const owned: OwnedWriterEventWindow = {
               expected: nativeFreeze([
@@ -4744,6 +5107,20 @@ function installProtectedBrowserWorld(input: Readonly<{
               unexpected: false
             };
             if (ownedWriterEventWindow !== null) return failed("UNEXPECTED_ACTIVITY");
+            // From here on every page change is checked against that group: what came before the
+            // write is drained first.
+            drainRecords(context);
+            const fileWatch: AttachmentWatch | null = attachmentGroup === null
+              ? null
+              : {
+                candidateId: candidate.id,
+                input: fileInput,
+                group: attachmentGroup,
+                removedInside: new Set<Node>(),
+                outside: false,
+                inputDetached: false
+              };
+            attachmentWatch = fileWatch;
             ownedWriterEventWindow = owned;
             mutationStarted = true;
             // From here on the page's listeners may already hold the bytes (an upload handler
@@ -4766,6 +5143,45 @@ function installProtectedBrowserWorld(input: Readonly<{
             drainRecords(context);
             const postGraph = extractGraph(context);
             const postFields = flattened(context, postGraph);
+            // The widget took the input away, or put a fresh one in its place (Greenhouse swaps it
+            // for a progress bar, then a chip with the file's name): the chip rule decides, now and
+            // while Fill waits for the chip between calls.
+            if (fileWatch !== null && postFields !== null && postFields[target.fieldIndex]?.control !== fileInput) {
+              if (
+                ownedWriterEventWindow !== owned ||
+                owned.unexpected ||
+                owned.index !== owned.expected.length
+              ) return failed("WRITE_FAILED");
+              ownedWriterEventWindow = null;
+              const waitingAttachment: PendingAttachment = {
+                candidateId: candidate.id,
+                normalizedFieldKey: target.normalizedFieldKey,
+                fieldFingerprint: target.fieldFingerprint,
+                fileName: attachment.fileName,
+                sha256: attachment.sha256,
+                watch: fileWatch,
+                trustedEpoch: trustedApplicantEpoch,
+                deadline: nativeNow() + limits.attachmentShownWaitMs,
+                fieldIndex: target.fieldIndex,
+                fieldsBefore: currentFields,
+                canonicalBefore: candidate.reportCanonical,
+                canonicalWithout: readingWithoutField(context, graph.report, target.sourceOrdinal)
+              };
+              pendingAttachment = waitingAttachment;
+              const attachmentNow = attachmentSettlement(context, candidate, waitingAttachment, postGraph, postFields);
+              if (attachmentNow === "SHOWN") {
+                pendingAttachment = null;
+                attachmentWatch = null;
+                refreshObservation(context);
+                return plain([["status", "FILLED"]]);
+              }
+              if (attachmentNow === "WAITING") return plain([["status", "PENDING"]]);
+              return failed("WRITE_FAILED");
+            }
+            // The input is still the field's: judged as before. If it was taken out of the page and
+            // put back, the candidate is detached, as it always was.
+            attachmentWatch = null;
+            if (fileWatch !== null && fileWatch.inputDetached) candidate.stickyDetached = true;
             const fileReading = postFields
               ? readingOutsideFieldUnchanged(context, candidate, postGraph, postFields, ownBox)
               : null;
@@ -4988,6 +5404,8 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (!candidates.delete(value.candidateId as number)) return "MISSING";
         if (pendingTypeahead !== null && pendingTypeahead.candidateId === value.candidateId) pendingTypeahead = null;
         if (pendingSelect !== null && pendingSelect.candidateId === value.candidateId) pendingSelect = null;
+        if (pendingAttachment !== null && pendingAttachment.candidateId === value.candidateId) pendingAttachment = null;
+        if (attachmentWatch !== null && attachmentWatch.candidateId === value.candidateId) attachmentWatch = null;
         refreshAfterCandidateRemoval(context);
         return "DISPOSED";
       },
@@ -5042,6 +5460,8 @@ function installProtectedBrowserWorld(input: Readonly<{
         candidates.clear();
         pendingTypeahead = null;
         pendingSelect = null;
+        pendingAttachment = null;
+        attachmentWatch = null;
         for (const observer of rootObservers.values()) {
           nativeApply(nativeDisconnect, observer, []);
         }

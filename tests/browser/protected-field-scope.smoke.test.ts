@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { after, before, test } from "node:test";
 
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
@@ -62,7 +63,11 @@ async function close(fixture: Fixture): Promise<void> {
 type WriteResult = Readonly<{ status: string; reason?: string }>;
 
 type Sealed = Readonly<{
+  candidateId: number;
   write(question: RegExp, proposal: unknown): Promise<WriteResult>;
+  // As the extension's content script asks: again while the world answers PENDING, waiting on the
+  // page's own changes (or 200 ms) between calls, for at most 8 s, then one last time.
+  writeUntilSettled(question: RegExp, proposal: unknown): Promise<Readonly<{ result: WriteResult; pendingAnswers: number }>>;
 }>;
 
 async function readAndSeal(fixture: Fixture): Promise<Sealed> {
@@ -70,23 +75,41 @@ async function readAndSeal(fixture: Fixture): Promise<Sealed> {
   const extracted = await fixture.world.call("verifyCandidate", { candidateId: sealed.candidateId }) as { status: string; report: unknown };
   assert.equal(extracted.status, "CURRENT");
   const report = applicationFormInspectionReportSchema.parse(extracted.report);
+  const write = async (question: RegExp, proposal: unknown): Promise<WriteResult> => {
+    const matches = sealed.bindings.filter((binding) => {
+      const { form, section, field } = binding.sourceOrdinal;
+      return question.test(report.forms[form]?.sections[section]?.fields[field]?.question ?? "");
+    });
+    assert.equal(matches.length, 1, `one bound field for ${question}`);
+    const binding = matches[0];
+    return fixture.world.call("writeCandidateField", {
+      candidateId: sealed.candidateId,
+      request: {
+        normalizedFieldKey: binding.normalizedFieldKey,
+        fieldFingerprint: binding.fieldFingerprint,
+        fieldType: binding.fieldType,
+        proposal
+      }
+    }) as Promise<WriteResult>;
+  };
   return {
-    async write(question, proposal) {
-      const matches = sealed.bindings.filter((binding) => {
-        const { form, section, field } = binding.sourceOrdinal;
-        return question.test(report.forms[form]?.sections[section]?.fields[field]?.question ?? "");
-      });
-      assert.equal(matches.length, 1, `one bound field for ${question}`);
-      const binding = matches[0];
-      return fixture.world.call("writeCandidateField", {
-        candidateId: sealed.candidateId,
-        request: {
-          normalizedFieldKey: binding.normalizedFieldKey,
-          fieldFingerprint: binding.fieldFingerprint,
-          fieldType: binding.fieldType,
-          proposal
+    candidateId: sealed.candidateId,
+    write,
+    async writeUntilSettled(question, proposal) {
+      let result = await write(question, proposal);
+      let pendingAnswers = 0;
+      const deadline = Date.now() + 8_000;
+      while (result.status === "PENDING") {
+        pendingAnswers += 1;
+        if (Date.now() >= deadline) {
+          result = await write(question, proposal);
+          break;
         }
-      }) as Promise<WriteResult>;
+        const fence = await fixture.world.call("snapshot") as Record<string, number>;
+        await fixture.world.call("waitForChange", { ...fence, timeoutMs: 200 });
+        result = await write(question, proposal);
+      }
+      return { result, pendingAnswers };
     }
   };
 }
@@ -311,5 +334,229 @@ test("a swapped form or a replaced control after the write still stops everythin
     } finally {
       await close(fixture);
     }
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Greenhouse's upload widget (owner, 2026-12-04, after the Figma run: "Yes, build both"). On the
+// real page the résumé was attached, but Greenhouse swapped its input for a progress bar at once
+// and then for a chip with the file's name, so the world read a missing field and stopped the Fill
+// (FAILED / WRITE_FAILED). A file chip now counts as done when the change stayed inside the field's
+// own group, the input is gone or replaced, the group shows exactly the attached file's name, and
+// nothing outside the group changed. Anything else fails closed, as before.
+
+const RESUME = /^Resume\/CV\*?$/u;
+const COVER_LETTER = /^Cover Letter\*?$/u;
+const RESUME_BYTES = Buffer.from("PK\u0003\u0004 synthetic approved résumé for Sam Synthetic", "utf8");
+const LETTER_BYTES = Buffer.from("PK\u0003\u0004 synthetic approved cover letter for Sam Synthetic", "utf8");
+
+function fileProposal(bytes: Buffer, fileName: string): Record<string, unknown> {
+  return {
+    kind: "FILE",
+    fileName,
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: bytes.byteLength,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    base64: bytes.toString("base64")
+  };
+}
+
+const RESUME_FILE = fileProposal(RESUME_BYTES, "Sam-Synthetic-Resume.docx");
+const LETTER_FILE = fileProposal(LETTER_BYTES, "Sam-Synthetic-Cover-Letter.docx");
+
+async function uploads(fixture: Fixture): Promise<Array<{ id: string; name: string; size: number }>> {
+  return fixture.page.evaluate(() => (window as unknown as { __greenhouseUploads: Array<{ id: string; name: string; size: number }> }).__greenhouseUploads);
+}
+
+async function chipText(fixture: Fixture, id: string): Promise<string | null> {
+  return fixture.page.evaluate((groupId) =>
+    document.querySelector(`[aria-labelledby="upload-label-${groupId}"] .file-upload__filename p`)?.textContent ?? null, id);
+}
+
+test("Greenhouse résumé (reproduction): the widget swaps its input for a chip with the file's name; the résumé is FILLED", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", uploadMs: 600 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    // Before the fix the first answer was FAILED / WRITE_FAILED: the input was gone.
+    const { result, pendingAnswers } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
+    assert.deepEqual(result, { status: "FILLED" });
+    assert.ok(pendingAnswers >= 1, "the world waited for the upload to finish");
+    assert.deepEqual(await uploads(fixture), [{ id: "resume", name: "Sam-Synthetic-Resume.docx", size: RESUME_BYTES.byteLength }]);
+    assert.equal(await chipText(fixture, "resume"), "Sam-Synthetic-Resume.docx");
+    assert.equal(await fixture.page.locator("#resume").count(), 0, "Greenhouse's input is gone");
+    // The world now stands for the form as it reads with the chip.
+    const current = await fixture.world.call("verifyCandidate", { candidateId: sealed.candidateId }) as { status: string; report: unknown };
+    assert.equal(current.status, "CURRENT");
+    const questions = applicationFormInspectionReportSchema.parse(current.report).forms
+      .flatMap((form) => form.sections.flatMap((section) => section.fields.map((field) => field.question)));
+    assert.equal(questions.includes("Resume/CV*"), false);
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+test("after a résumé chip, the cover letter's own upload still fills, and the résumé is never written again", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", coverLetter: true, uploadMs: 300 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FILLED" });
+    assert.deepEqual((await sealed.writeUntilSettled(COVER_LETTER, LETTER_FILE)).result, { status: "FILLED" });
+    assert.deepEqual((await uploads(fixture)).map((upload) => upload.name), [
+      "Sam-Synthetic-Resume.docx",
+      "Sam-Synthetic-Cover-Letter.docx"
+    ]);
+    assert.equal(await chipText(fixture, "cover_letter"), "Sam-Synthetic-Cover-Letter.docx");
+    // The résumé's target went with its input: a second write to it is refused, and attaches nothing.
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "FAILED", reason: "TARGET_INVALID" });
+    assert.equal((await uploads(fixture)).length, 2);
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+test("a widget that replaces its input with a fresh one and shows the file's name is FILLED", async () => {
+  const fixture = await openForm({
+    resumeWidget: "keeps",
+    script: `document.getElementById("resume").addEventListener("change", (event) => {
+      const input = event.currentTarget;
+      const name = input.files[0].name;
+      const fresh = document.createElement("input");
+      fresh.id = "resume";
+      fresh.className = "visually-hidden";
+      fresh.type = "file";
+      fresh.setAttribute("accept", input.getAttribute("accept"));
+      input.replaceWith(fresh);
+      const chip = document.createElement("p");
+      chip.className = "chosen-file";
+      chip.textContent = name;
+      document.querySelector('[aria-labelledby="upload-label-resume"] .file-upload__wrapper').append(chip);
+      event.stopImmediatePropagation();
+    }, true);`
+  });
+  try {
+    const sealed = await readAndSeal(fixture);
+    const { result, pendingAnswers } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
+    assert.deepEqual(result, { status: "FILLED" });
+    assert.equal(pendingAnswers, 0, "the name was shown at once");
+    // The fresh input is never written: Fill sends each document once.
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "FAILED", reason: "TARGET_INVALID" });
+    assert.equal(await fixture.page.evaluate(() => (document.getElementById("resume") as HTMLInputElement).files?.length), 0);
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+test("no chip with the file's name (the upload hangs, is refused, or names another file) fails the résumé closed after the wait", async () => {
+  const cases = [
+    ["hangs", "a progress bar that never ends"],
+    ["refused", "a new empty input and an error note"],
+    ["other-name", "a chip naming another file"]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      const started = Date.now();
+      const { result } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
+      assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED" }, label);
+      assert.ok(Date.now() - started < 8_500, `${label}: settled within the wait`);
+      // The candidate is gone: nothing more is written on this page.
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
+test("a chip with the right name, while the page also changed something outside the upload's group, fails closed", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", upload: "touches-outside", uploadMs: 300 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FAILED", reason: "WRITE_FAILED" });
+    await fixture.page.waitForSelector('[aria-labelledby="upload-label-resume"] .file-upload__filename');
+    assert.equal(await chipText(fixture, "resume"), "Sam-Synthetic-Resume.docx", "the page did show the name");
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+test("a widget that also changes another question when it swaps its input fails closed at once", async () => {
+  const fixture = await openForm({
+    resumeWidget: "greenhouse",
+    script: `document.getElementById("resume").addEventListener("change", () => {
+      const note = document.createElement("p"); note.id = "question_1001-help"; note.textContent = "Add your LinkedIn too.";
+      document.getElementById("question_1001").closest(".input-wrapper").append(note);
+    });`
+  });
+  try {
+    const sealed = await readAndSeal(fixture);
+    const { result, pendingAnswers } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
+    assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED" });
+    assert.equal(pendingAnswers, 0);
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
+  }
+});
+
+test("a group that showed the file's name before the write, or holds another field, gets no chip rule", async () => {
+  for (const [label, question, script] of [
+    [
+      "name shown before",
+      RESUME,
+      `const early = document.createElement("p"); early.textContent = "Sam-Synthetic-Resume.docx";
+       document.querySelector('[aria-labelledby="upload-label-resume"] .file-upload__wrapper').append(early);`
+    ],
+    [
+      // The group then names neither field (#130), so the input reads by its own label.
+      "another field in the group",
+      /^Attach$/u,
+      `const other = document.createElement("input"); other.type = "text"; other.id = "resume_note";
+       other.setAttribute("aria-label", "Résumé note");
+       document.querySelector('[aria-labelledby="upload-label-resume"]').append(other);`
+    ]
+  ] as const) {
+    const fixture = await openForm({ resumeWidget: "greenhouse", uploadMs: 100, script });
+    try {
+      const sealed = await readAndSeal(fixture);
+      assert.deepEqual(
+        (await sealed.writeUntilSettled(question, RESUME_FILE)).result,
+        { status: "FAILED", reason: "WRITE_FAILED" },
+        label
+      );
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }
+});
+
+test("the applicant's own key while Fill waits for the chip fails the résumé closed", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", uploadMs: 2_000 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "PENDING" });
+    await fixture.page.keyboard.press("Shift");
+    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FAILED", reason: "WRITE_FAILED" });
+  } finally {
+    await close(fixture);
+  }
+});
+
+test("another field's write while the résumé waits for its chip fails closed and writes nothing", async () => {
+  const fixture = await openForm({ resumeWidget: "greenhouse", uploadMs: 2_000 });
+  try {
+    const sealed = await readAndSeal(fixture);
+    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "PENDING" });
+    assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "UNEXPECTED_ACTIVITY" });
+    assert.equal(await value(fixture, "question_1002"), "");
+    await assertNothingElse(fixture);
+  } finally {
+    await close(fixture);
   }
 });

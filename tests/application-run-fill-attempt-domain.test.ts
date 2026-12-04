@@ -160,23 +160,46 @@ test("verified candidate projection keeps canonical order, puts attachments last
   ]);
 });
 
-test("phone numbers go after the attachments: their widgets react most to Fill (Fix 1)", () => {
+test("phone numbers go after the other answers: their widgets react most to Fill (Fix 1)", () => {
   const scalar = (value: string) => ({ kind: "SCALAR" as const, value });
   const candidates = [
     { normalizedFieldKey: fieldKey(1), fieldFingerprint: "a".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Sam") },
     { normalizedFieldKey: fieldKey(2), fieldFingerprint: "b".repeat(64), fieldType: "TEL" as const, proposal: scalar("+1 909 555 0100") },
-    {
-      normalizedFieldKey: fieldKey(3),
-      fieldFingerprint: "c".repeat(64),
-      fieldType: "FILE_UPLOAD" as const,
-      proposal: { kind: "DOCUMENT_REFERENCE" as const, artifactType: "RESUME" as const, documentId: "resume-1", contentHash: "f".repeat(64) }
-    },
     { normalizedFieldKey: fieldKey(4), fieldFingerprint: "d".repeat(64), fieldType: "TEXTAREA" as const, proposal: scalar("Why I want to join") },
     { normalizedFieldKey: fieldKey(5), fieldFingerprint: "e".repeat(64), fieldType: "TEL" as const, proposal: scalar("909 555 0101") }
   ];
   assert.deepEqual(
     projectVerifiedFillCandidates(candidates).map((candidate) => candidate.normalizedFieldKey),
-    [fieldKey(1), fieldKey(4), fieldKey(3), fieldKey(2), fieldKey(5)]
+    [fieldKey(1), fieldKey(4), fieldKey(2), fieldKey(5)]
+  );
+});
+
+// Owner, 2026-12-04 ("Yes, build both"), after Greenhouse's résumé widget swapped its input for a
+// chip and stopped the Fill before the phone: files go last, after the text, the written answers,
+// the phones, the react-select dropdowns and the location typeahead, so a file widget's reaction
+// can never cost another field.
+test("attachments go last: after the phones, the react-select dropdowns and the location typeahead", () => {
+  const scalar = (value: string) => ({ kind: "SCALAR" as const, value });
+  const document = (documentId: string, artifactType: "RESUME" | "COVER_LETTER") => ({
+    kind: "DOCUMENT_REFERENCE" as const,
+    artifactType,
+    documentId,
+    contentHash: "f".repeat(64)
+  });
+  const candidates = [
+    { normalizedFieldKey: fieldKey(1), fieldFingerprint: "a".repeat(64), fieldType: "FILE_UPLOAD" as const, proposal: document("resume-1", "RESUME") },
+    { normalizedFieldKey: fieldKey(2), fieldFingerprint: "b".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Sam") },
+    { normalizedFieldKey: fieldKey(3), fieldFingerprint: "c".repeat(64), fieldType: "TEL" as const, proposal: scalar("+1 909 555 0100") },
+    { normalizedFieldKey: fieldKey(4), fieldFingerprint: "d".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Fontana, CA") },
+    { normalizedFieldKey: fieldKey(5), fieldFingerprint: "e".repeat(64), fieldType: "TEXT" as const, proposal: scalar("Yes") },
+    { normalizedFieldKey: fieldKey(6), fieldFingerprint: "f".repeat(64), fieldType: "FILE_UPLOAD" as const, proposal: document("letter-1", "COVER_LETTER") },
+    { normalizedFieldKey: fieldKey(7), fieldFingerprint: "7".repeat(64), fieldType: "TEXTAREA" as const, proposal: scalar("Why I want to join") }
+  ];
+  const widgets = new Map([[fieldKey(4), "TYPEAHEAD"], [fieldKey(5), "CUSTOM_SELECT"]] as const);
+  assert.deepEqual(
+    projectVerifiedFillCandidates(candidates, (candidate) => widgets.get(candidate.normalizedFieldKey) ?? null)
+      .map((candidate) => candidate.normalizedFieldKey),
+    [fieldKey(2), fieldKey(7), fieldKey(3), fieldKey(5), fieldKey(4), fieldKey(1), fieldKey(6)]
   );
 });
 

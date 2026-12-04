@@ -571,7 +571,8 @@ function parseCandidateFieldWriteRequest(value: unknown): ProtectedCandidateFiel
   });
 }
 
-// The world's in-between answer for a location typeahead. It never leaves this session.
+// The world's in-between answer for a location typeahead, a react-select dropdown, or a file write
+// waiting for its upload widget's chip. It never leaves this session.
 function isPendingWriteResult(value: unknown): boolean {
   return isRecord(value) && exactKeys(value, ["status"]) && value.status === "PENDING";
 }
@@ -1356,8 +1357,9 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
           callDeadline()
         );
         // The location typeahead answers PENDING while it waits for the form's suggestions, or
-        // for the input to show the chosen one. Wait on the page's own changes (or a short tick)
-        // and ask again; the world bounds its own waits, so this ends within its limit.
+        // for the input to show the chosen one; a file write, while it waits for the upload
+        // widget to show the file's name. Wait on the page's own changes (or a short tick) and ask
+        // again; the world bounds its own waits, so this ends within its limit.
         const typeaheadDeadline = Date.now() + PROTECTED_TYPEAHEAD_MAX_MS;
         while (isPendingWriteResult(value)) {
           if (Date.now() >= typeaheadDeadline) {
@@ -1420,7 +1422,7 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
       // companion's controller may still refuse the next field if the reading changed at all.)
       if (result.status === "FAILED" && result.reason !== "FIELD_UNVERIFIED") invalidateCandidate(candidate);
       return result;
-    }, parsedRequest.fieldType === "TEXT" ? PROTECTED_TYPEAHEAD_MAX_MS : 0);
+    }, parsedRequest.fieldType === "TEXT" || parsedRequest.fieldType === "FILE_UPLOAD" ? PROTECTED_TYPEAHEAD_MAX_MS : 0);
   };
 
   const snapshot = (): Promise<BrowserDocumentFence> => runExclusive(async (captured, deadline) =>

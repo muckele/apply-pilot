@@ -95,11 +95,14 @@ type FileFixture = Readonly<{
   traps(): Promise<FormFillTrapSnapshot>;
 }>;
 
-async function fileFixture(prepare?: (page: Page) => Promise<void>): Promise<FileFixture> {
+async function fileFixture(
+  prepare?: (page: Page) => Promise<void>,
+  html: string = fileWriterFixture()
+): Promise<FileFixture> {
   let protectedSession: ProtectedApplicationBrowserSession | null = null;
   const fixture = await createFormFillFixturePage(browser, async (page) => {
     protectedSession = await createProtectedApplicationBrowserSession({ page });
-  }, fileWriterFixture());
+  }, html);
   assert.ok(protectedSession);
   const session = protectedSession as ProtectedApplicationBrowserSession;
   await prepare?.(fixture.page);
@@ -446,5 +449,66 @@ test("the isolated world itself refuses any file name outside the one strict pat
   } finally {
     await world.detach();
     await fixture.page.context().close();
+  }
+});
+
+// Greenhouse's upload widget, through the session (owner, 2026-12-04): before the change event
+// returns, the widget swaps its input for a progress bar; it shows the file's name only when its
+// upload is done, which can take longer than one browser call. The session keeps asking for as long
+// as the world may wait (PROTECTED_TYPEAHEAD_MAX_MS), as it does for the location typeahead.
+function chipWidgetFixture(uploadMs: number): string {
+  return `<!doctype html><html><head><style>
+      .visually-hidden{position:absolute!important;width:1px!important;height:1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important}
+    </style></head><body>
+    <form aria-label="Chip widget test application" action="https://fixture.invalid/__apply_pilot_submit" method="post">
+      <label for="first">First name</label><input id="first" type="text">
+      <div role="group" aria-labelledby="upload-label-resume" class="file-upload">
+        <div id="upload-label-resume">Resume/CV</div>
+        <div class="file-upload__wrapper"><div class="button-container">
+          <button type="button">Attach</button>
+          <label class="visually-hidden" for="resume">Attach</label>
+          <input id="resume" class="visually-hidden" type="file" accept=".pdf,.docx">
+        </div></div>
+      </div>
+      <button id="submit-control" type="submit">Submit application</button>
+    </form>
+    ${protectedWriterTrapScript(`
+        window.__uploads = [];
+        document.getElementById('resume').addEventListener('change', event => {
+          const file = event.currentTarget.files[0];
+          window.__uploads.push(file.name);
+          const wrapper = document.querySelector('.file-upload__wrapper');
+          wrapper.querySelector('.button-container').remove();
+          const bar = document.createElement('div');
+          bar.setAttribute('role', 'progressbar');
+          bar.setAttribute('aria-valuenow', '0');
+          wrapper.append(bar);
+          setTimeout(() => {
+            bar.remove();
+            const chip = document.createElement('p');
+            chip.textContent = file.name;
+            wrapper.append(chip);
+          }, ${uploadMs});
+        });
+`)}
+  </body></html>`;
+}
+
+test("Greenhouse's upload widget through the session: a chip that shows after a slow upload is FILLED", async () => {
+  // Longer than one browser call (5 s), inside the world's wait for the chip (7 s).
+  const value = await fileFixture(undefined, chipWidgetFixture(5_500));
+  try {
+    const field = fieldFor(value, "Resume/CV");
+    assert.equal(field.fieldType, "FILE_UPLOAD");
+    assert.deepEqual(
+      await value.session.writeCandidateField(value.correlated.candidate, requestFor(field, fileProposal())),
+      { status: "FILLED" }
+    );
+    assert.deepEqual(await value.page.evaluate(() => (window as unknown as { __uploads: string[] }).__uploads), ["Ada-Example-Resume.docx"]);
+    const traps = await value.traps();
+    assert.deepEqual(traps.eventDetails.map((event) => `${event.target}:${event.type}`), ["resume:input", "resume:change"]);
+    assertNoInteractionAuthority(traps);
+  } finally {
+    await cleanup(value);
   }
 });
