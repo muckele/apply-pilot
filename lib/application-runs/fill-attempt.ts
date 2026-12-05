@@ -34,6 +34,7 @@ import {
 import {
   FILL_CHIP_CHECKS,
   isFillSentDocumentReference,
+  parseFillSentDocumentReference,
   recordFillChipCheck,
   type FillChipCheck
 } from "@/lib/application-runs/fill-document-delivery";
@@ -642,6 +643,21 @@ function sentDocumentUpdate(
   }
 }
 
+// GET: why a FAILED / FILL_WRITE_FAILED step's sent file didn't count (2026-12-05), read back from
+// its record. A closed code only; on any other step, or with no record, nothing.
+function storedChipCheck(step: Readonly<{
+  redactedValueSummary: string | null;
+  errorCategory: string | null;
+  artifactReference: string | null;
+}>): { chipCheck?: FillChipCheck } {
+  if (step.artifactReference === null) return {};
+  const { chipCheck } = parseFillSentDocumentReference(step.artifactReference);
+  return chipCheck !== undefined &&
+    isAllowedStepChipCheck({ result: step.redactedValueSummary, errorCode: step.errorCategory, chipCheck })
+    ? { chipCheck }
+    : {};
+}
+
 function validTerminalSteps(fillAttemptId: string, steps: readonly StoredFillStep[]): boolean {
   const prefix = `fill:${fillAttemptId}:`;
   const keys = new Set<string>();
@@ -1118,7 +1134,8 @@ export function createApplicationRunFillAttemptService(
             steps: steps.map((step) => ({
               stepKey: step.stepKey,
               result: step.redactedValueSummary as FillStepResult,
-              errorCode: step.errorCategory as FillErrorCode | null
+              errorCode: step.errorCategory as FillErrorCode | null,
+              ...storedChipCheck(step)
             }))
           };
         }
