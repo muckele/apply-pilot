@@ -104,7 +104,7 @@ export type FillFileWriteProposal = Readonly<{
 // issues the bytes. Ids, hashes and the issued file name, which carries the applicant's own
 // name; never the bytes or the document text. No API returns this column.
 // A FAILED step's record may also say why the chip rule didn't count it (chipCheck), added once,
-// when the attempt is finalized.
+// when the attempt is finalized. That closed code alone is read back by the run's Fill status (GET).
 export type FillSentDocumentReference = Readonly<FillDocumentReference & {
   schema: typeof FILL_SENT_DOCUMENT_SCHEMA;
   fileSha256: string;

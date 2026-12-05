@@ -5,6 +5,7 @@ import {
   FILL_ERROR_CODES,
   FILL_STEP_RESULTS,
   STOPPED_EARLY_FILL_ERRORS,
+  isAllowedStepChipCheck,
   isValidCompletedStepPattern,
   isValidStoppedStepPattern,
   type FillAttemptOutcome,
@@ -172,7 +173,14 @@ export function parseFillStatusResponse(value: unknown): BrowserFillAttemptStatu
   const steps = value.steps.map((candidate): BrowserFillStepResult => {
     if (
       !isRecord(candidate) ||
-      !hasExactKeys(candidate, ["stepKey", "result", "errorCode"]) ||
+      !(
+        hasExactKeys(candidate, ["stepKey", "result", "errorCode"]) ||
+        // Why a sent file didn't count (2026-12-05): a closed code, on a failed write only. It is
+        // checked, then left out of the step as read here.
+        (hasExactKeys(candidate, ["stepKey", "result", "errorCode", "chipCheck"]) &&
+          candidate.chipCheck !== undefined &&
+          isAllowedStepChipCheck({ result: candidate.result, errorCode: candidate.errorCode, chipCheck: candidate.chipCheck }))
+      ) ||
       typeof candidate.stepKey !== "string" ||
       !isFillStepResult(candidate.result) ||
       !(candidate.errorCode === null || isFillErrorCode(candidate.errorCode)) ||
