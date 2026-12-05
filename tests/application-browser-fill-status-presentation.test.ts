@@ -120,6 +120,33 @@ test("strict Fill-status parsing enforces bounded unique attempt-bound step iden
   }
 });
 
+// 2026-12-05: GET now reports why a sent file's chip didn't count (chipCheck, a closed code) on that
+// FAILED / FILL_WRITE_FAILED step. The Apply page and the companion accept it there only, and keep
+// reading the step as before.
+test("strict Fill-status parsing accepts a closed chipCheck only on a failed write, and reads the step as before", () => {
+  const failed = { stepKey: STEP_KEY, result: "FAILED" as const, errorCode: "FILL_WRITE_FAILED" as const };
+  const parsed = parseFillStatusResponse(terminalStatus({
+    outcome: "STOPPED_EARLY",
+    errorCode: "FILL_WRITE_FAILED",
+    steps: [{ ...failed, chipCheck: "OUTSIDE_CHANGE_PAGE" } as never]
+  }));
+  assert.deepEqual(parsed.steps, [failed]);
+  assert.equal(Object.isFrozen(parsed.steps[0]), true);
+
+  for (const step of [
+    { ...failed, chipCheck: "PAGE_TEXT" },
+    { ...failed, chipCheck: null },
+    { ...failed, errorCode: "FILL_UNEXPECTED_MUTATION", chipCheck: "BUSY" },
+    { stepKey: STEP_KEY, result: "FILLED", errorCode: null, chipCheck: "BUSY" }
+  ]) {
+    assert.throws(
+      () => parseFillStatusResponse(terminalStatus({ outcome: "STOPPED_EARLY", errorCode: "FILL_WRITE_FAILED", steps: [step as never] })),
+      /Invalid Fill status response/i,
+      JSON.stringify(step)
+    );
+  }
+});
+
 test("semantic Fill-status classification is closed and conservative", () => {
   const cases: Array<[BrowserFillAttemptStatus, string]> = [
     [noAttemptStatus(), "NO_ATTEMPT"],

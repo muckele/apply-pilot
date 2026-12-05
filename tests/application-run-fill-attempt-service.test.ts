@@ -2662,7 +2662,9 @@ test("FINALIZE keeps the sent-document record for a filled or failed attachment 
 
 // 2026-12-04, the Figma run: the server recorded only FILL_WRITE_FAILED, so which chip check failed
 // was unknown. The failed step's sent-document record now keeps why; no other column changes.
-test("FINALIZE keeps why a failed attachment's chip didn't count in its sent-document record, and nowhere else", async () => {
+// 2026-12-05: the next Figma retry stored why, but no API read it back, so GET reports it on that
+// step (a closed code, never page text).
+test("FINALIZE keeps why a failed attachment's chip didn't count in its sent-document record, and GET reports it on that step", async () => {
   const steps = [createAttemptStep(RESUME_FIELD_KEY, 0, { artifactReference: SENT_RESUME })];
   const state = createFakeState({ run: createFillingRun(), terminalSteps: steps });
   const result = await serviceFor(state).finalizeFillAttempt(completedFinalizationInput(
@@ -2672,11 +2674,13 @@ test("FINALIZE keeps why a failed attachment's chip didn't count in its sent-doc
   assert.equal(state.terminalSteps[0].artifactReference, `${SENT_RESUME.slice(0, -1)},"chipCheck":"OUTSIDE_CHANGE_WIDGET"}`);
   assert.equal(state.terminalSteps[0].errorCategory, "FILL_WRITE_FAILED");
   assert.equal(state.terminalSteps[0].redactedValueSummary, "FAILED");
-  assert.equal(JSON.stringify(result).includes("OUTSIDE_CHANGE"), false, "no API returns it");
-  // The record still reads as a sent document afterwards.
+  assert.equal(JSON.stringify(result).includes("OUTSIDE_CHANGE"), false, "FINALIZE doesn't echo it");
+  // The record still reads as a sent document afterwards, and GET says why on that step.
   const status = await serviceFor(state).getFillAttemptStatus({ userId: USER_ID, runId: RUN_ID });
   assert.equal(status.outcome, "STOPPED_EARLY");
-  assert.equal(JSON.stringify(status).includes("OUTSIDE_CHANGE"), false);
+  assert.deepEqual(status.steps, [
+    { stepKey: steps[0].stepKey, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_WIDGET" }
+  ]);
 
   // A step with no sent-document record never gets one.
   const bare = [createAttemptStep(RESUME_FIELD_KEY, 0)];
