@@ -149,6 +149,9 @@ test("one Fill per Apply press: the in-flight guard is taken before any await", 
 
 test("the content script waits on a location typeahead exactly as long as the world allows", async () => {
   const {
+    PROTECTED_ATTACHMENT_MAX_MS,
+    PROTECTED_ATTACHMENT_SETTLE_MAX_MS,
+    PROTECTED_ATTACHMENT_SETTLE_QUIET_MS,
     PROTECTED_ATTACHMENT_SHOWN_WAIT_MS,
     PROTECTED_SELECT_CLOSE_WAIT_MS,
     PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
@@ -160,10 +163,15 @@ test("the content script waits on a location typeahead exactly as long as the wo
   assert.ok(
     PROTECTED_TYPEAHEAD_OPTION_WAIT_MS + PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS + PROTECTED_SELECT_CLOSE_WAIT_MS < PROTECTED_TYPEAHEAD_MAX_MS
   );
-  // A file write waits for its upload widget's chip inside the same limit (owner, 2026-12-04).
+  // A file write waits for the page to settle, then for its upload widget's chip, inside its own
+  // limit (2026-12-04), which the content script uses for file writes only.
   assert.ok(PROTECTED_ATTACHMENT_SHOWN_WAIT_MS < PROTECTED_TYPEAHEAD_MAX_MS);
+  assert.ok(PROTECTED_ATTACHMENT_SETTLE_MAX_MS + PROTECTED_ATTACHMENT_SHOWN_WAIT_MS < PROTECTED_ATTACHMENT_MAX_MS);
+  assert.ok(PROTECTED_ATTACHMENT_SETTLE_QUIET_MS < PROTECTED_ATTACHMENT_SETTLE_MAX_MS);
   const source = await readFile("browser-extension/src/form-filler.ts", "utf8");
   assert.match(source, new RegExp(`const TYPEAHEAD_MAX_MS = ${PROTECTED_TYPEAHEAD_MAX_MS.toLocaleString("en-US").replace(",", "_")};`));
+  assert.match(source, new RegExp(`const ATTACHMENT_MAX_MS = ${PROTECTED_ATTACHMENT_MAX_MS.toLocaleString("en-US").replace(",", "_")};`));
+  assert.match(source, /Date\.now\(\) \+ \(isFile \? ATTACHMENT_MAX_MS : TYPEAHEAD_MAX_MS\)/);
   // A PENDING answer is asked again only after waiting on the page; past the limit it is a failure.
   assert.match(source, /await world\.waitForChange\(\{ \.\.\.world\.snapshot\(\), timeoutMs: TYPEAHEAD_POLL_MS \}\);/);
   assert.match(source, /result = \{ status: "FAILED", reason: "WRITE_FAILED" \};/);

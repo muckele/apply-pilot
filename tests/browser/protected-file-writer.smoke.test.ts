@@ -15,6 +15,7 @@ import {
   type ProtectedApplicationBrowserSession,
   type ProtectedCandidateFieldWriteRequest
 } from "@/lib/application-browser/protected-browser-session";
+import { PROTECTED_ATTACHMENT_SETTLE_QUIET_MS } from "@/lib/application-browser/protected-browser-world";
 import type { NormalizedApplicationFormField } from "@/lib/application-runs/form-inspection";
 
 import {
@@ -431,6 +432,9 @@ test("the isolated world itself refuses any file name outside the one strict pat
     ] as const) {
       const sealed = await world.readAndSeal("fixture.invalid");
       const binding = sealed.bindingFor(question);
+      // A file is sent once the page has settled; this page is quiet after a short wait, so the one
+      // call sends it.
+      await fixture.page.waitForTimeout(PROTECTED_ATTACHMENT_SETTLE_QUIET_MS + 100);
       assert.deepEqual(
         await world.call("writeCandidateField", {
           candidateId: sealed.candidateId,

@@ -4,7 +4,7 @@ import {
   PAGE_NOTE_MAX_LABELS,
   type PageNote
 } from "@/lib/browser-extension/messages";
-import { buildPanelModel, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
+import { buildPanelModel, stoppedPartway, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
 import { saveOnceLinks, type SaveOnceLink } from "@/lib/browser-extension/save-once";
 
 // The note Apply Pilot shows on the employer's form after a Fill, so the user sees what happened
@@ -51,7 +51,9 @@ export function buildPageNote(state: ExtensionTabState | null, appOrigin: string
         .map((row) => row.question)));
       // Fields left only because nothing is saved or confirmed: one link per kind (save-once.ts).
       const saveOnce = Object.freeze(saveOnceLinks(rows.map((row) => row.saveOnce), appOrigin));
-      if (outcome.stoppedCode) {
+      // A stop only at the last field, a file whose upload shows its name, is that field to check
+      // (it is among those left for the user), not a Fill that stopped partway.
+      if (stoppedPartway(outcome)) {
         return Object.freeze({
           tone: "wait",
           message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",

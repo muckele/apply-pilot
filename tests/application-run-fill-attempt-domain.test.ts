@@ -42,6 +42,44 @@ function assertDomainRejects(operation: () => unknown): void {
   );
 }
 
+// 2026-12-04: a file step the world's chip rule couldn't count carries why (a closed code), only
+// on a FAILED / FILL_WRITE_FAILED step. It is a diagnostic: it never changes an outcome.
+test("a finalize step's chip check is accepted only on a FAILED / FILL_WRITE_FAILED step, and is carried to persistence", () => {
+  const steps = [
+    { stepKey: stepKey(1), result: "FILLED", errorCode: null },
+    { stepKey: stepKey(2), result: "FILLED", errorCode: null },
+    { stepKey: stepKey(3), result: "FILLED", errorCode: null },
+    { stepKey: stepKey(4), result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_WIDGET" }
+  ];
+  const assertion = { fillAttemptId: ATTEMPT_ID, outcome: "STOPPED_EARLY", errorCode: "FILL_WRITE_FAILED", steps };
+  const reconciled = reconcileFillFinalization({ fillAttemptId: ATTEMPT_ID, persistedSteps: PERSISTED_IDENTITIES, assertion });
+  assert.equal(reconciled.outcome, "STOPPED_EARLY");
+  assert.equal(reconciled.steps[3].chipCheck, "OUTSIDE_CHANGE_WIDGET");
+  assert.equal("chipCheck" in reconciled.steps[0], false);
+  assert.deepEqual(
+    [reconciled.steps[3].status, reconciled.steps[3].redactedValueSummary, reconciled.steps[3].errorCategory],
+    ["FAILED", "FAILED", "FILL_WRITE_FAILED"]
+  );
+  for (const wrong of [
+    { ...steps[3], chipCheck: "Ada-Example-Resume.docx" },
+    { ...steps[3], chipCheck: null },
+    { ...steps[3], errorCode: "FILL_UNEXPECTED_MUTATION" },
+    { ...steps[3], chipShown: true }
+  ]) {
+    const errorCode = wrong.errorCode === "FILL_UNEXPECTED_MUTATION" ? "FILL_UNEXPECTED_MUTATION" : "FILL_WRITE_FAILED";
+    assertDomainRejects(() => reconcileFillFinalization({
+      fillAttemptId: ATTEMPT_ID,
+      persistedSteps: PERSISTED_IDENTITIES,
+      assertion: { ...assertion, errorCode, steps: [...steps.slice(0, 3), wrong] }
+    }));
+  }
+  assertDomainRejects(() => reconcileFillFinalization({
+    fillAttemptId: ATTEMPT_ID,
+    persistedSteps: PERSISTED_IDENTITIES,
+    assertion: { ...assertion, steps: [{ ...steps[0], chipCheck: "BUSY" }, ...steps.slice(1)] }
+  }));
+});
+
 test("Fill constants expose only the frozen lease, field, result, outcome, and error sets", () => {
   assert.equal(FILL_LEASE_MS, 600_000);
   assert.deepEqual(FILL_ELIGIBLE_FIELD_TYPES, [

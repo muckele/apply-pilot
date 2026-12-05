@@ -63,6 +63,19 @@
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
+  function stoppedPartway(outcome) {
+    return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
+  }
+  function developerDetailsFor(outcome, packet) {
+    if (outcome?.phase !== "FILLED") return [];
+    const details = [];
+    if (outcome.stoppedCode) details.push(`Stopped: ${outcome.stoppedCode}`);
+    for (const [key, check] of Object.entries(outcome.fieldChecks ?? {})) {
+      const question = packet?.answers.find((answer) => answer.normalizedFieldKey === key)?.question?.trim() || "A file";
+      details.push(`${question}: file check ${check}`);
+    }
+    return details;
+  }
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
     "SPONSORSHIP",
@@ -162,7 +175,8 @@
         rows: [],
         leftForYou: [],
         askDidItGoThrough: false,
-        completed: false
+        completed: false,
+        developerDetails: []
       });
     }
     const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
@@ -181,7 +195,7 @@
         message = "Filling the form…";
         break;
       case "FILLED":
-        if (outcome?.phase === "FILLED" && outcome.stoppedCode) {
+        if (stoppedPartway(outcome)) {
           message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
         } else {
           tone = "ok";
@@ -211,7 +225,8 @@
       rows: Object.freeze(rows),
       leftForYou: Object.freeze(leftForYou),
       askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
-      completed: state.phase === "COMPLETED"
+      completed: state.phase === "COMPLETED",
+      developerDetails: Object.freeze(developerDetailsFor(outcome, packet))
     });
   }
 
@@ -284,6 +299,8 @@
     const allList = byId("all-list");
     allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map((row) => renderRow(row, appOrigin)));
     byId("all").classList.toggle("hidden", model.rows.length === model.leftForYou.length);
+    byId("developer-list").replaceChildren(...model.developerDetails.map((line) => element("li", void 0, line)));
+    byId("developer").classList.toggle("hidden", model.developerDetails.length === 0);
   }
   async function refresh() {
     tabId = await currentTabId();

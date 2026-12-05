@@ -4,7 +4,9 @@ import {
   type FillEligibleFieldType
 } from "@/lib/application-runs/fill-attempt-domain";
 import {
+  isFillChipCheck,
   verifyFillDocumentDelivery,
+  type FillChipCheck,
   type FillDocumentArtifactType,
   type FillFileWriteProposal
 } from "@/lib/application-runs/fill-document-delivery";
@@ -82,10 +84,13 @@ export type WorldWriteRequest = Readonly<{
   proposal: Exclude<FillProposal, { kind: "DOCUMENT_REFERENCE" }> | FillFileWriteProposal;
 }>;
 
+// chipCheck: on a file step the world's chip rule couldn't count (FAILED / FILL_WRITE_FAILED), why,
+// as a closed code. The server keeps it in that step's sent-document record.
 export type FinalizeStep = Readonly<{
   stepKey: string;
   result: "FILLED" | "PRESERVED_EXISTING" | "MANUAL" | "FAILED" | "NOT_ATTEMPTED";
   errorCode: StoppedEarlyCode | null;
+  chipCheck?: FillChipCheck;
 }>;
 
 export type FinalizeBody = Readonly<{
@@ -311,7 +316,28 @@ export function isFieldOnlyWorldFailure(value: unknown): boolean {
   return isRecord(value) && value.status === "FAILED" && value.reason === "FIELD_UNVERIFIED";
 }
 
-function mapWorldWriteResult(value: unknown): { result: FinalizeStep["result"]; errorCode: StoppedEarlyCode | null; fieldOnly?: true } {
+// A file write the world's chip rule couldn't count: WRITE_FAILED with why (chipCheck, a closed code)
+// and whether the upload's group shows the file's name (chipShown). Exactly that shape, or null.
+export function worldChipFailure(value: unknown): Readonly<{ chipCheck: FillChipCheck; chipShown: boolean }> | null {
+  if (
+    !isRecord(value) ||
+    !exactKeys(value, ["status", "reason", "chipCheck", "chipShown"]) ||
+    value.status !== "FAILED" ||
+    value.reason !== "WRITE_FAILED" ||
+    !isFillChipCheck(value.chipCheck) ||
+    typeof value.chipShown !== "boolean"
+  ) return null;
+  return Object.freeze({ chipCheck: value.chipCheck, chipShown: value.chipShown });
+}
+
+function mapWorldWriteResult(value: unknown): {
+  result: FinalizeStep["result"];
+  errorCode: StoppedEarlyCode | null;
+  fieldOnly?: true;
+  chipCheck?: FillChipCheck;
+} {
+  const chip = worldChipFailure(value);
+  if (chip !== null) return { result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: chip.chipCheck };
   if (isRecord(value)) {
     if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
     if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
@@ -381,7 +407,12 @@ export function finalizeBodyFromResults(
   for (let index = 0; index < steps.length; index += 1) {
     if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
     const mapped = mapWorldWriteResult(results[index]);
-    steps[index] = { stepKey: steps[index].stepKey, result: mapped.result, errorCode: mapped.errorCode };
+    steps[index] = {
+      stepKey: steps[index].stepKey,
+      result: mapped.result,
+      errorCode: mapped.errorCode,
+      ...(mapped.chipCheck !== undefined ? { chipCheck: mapped.chipCheck } : {})
+    };
     if (mapped.result === "FAILED" && mapped.fieldOnly !== true) return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
   }
   if (results.length !== steps.length) return body(acquisition, steps, "FILL_INTERNAL");

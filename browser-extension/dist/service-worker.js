@@ -130,52 +130,6 @@
     };
   }
 
-  // lib/application-runs/fill-attempt-domain.ts
-  var FILL_ELIGIBLE_FIELD_TYPES = [
-    "TEXT",
-    "EMAIL",
-    "TEL",
-    "URL",
-    "TEXTAREA",
-    "SELECT_ONE",
-    "RADIO_GROUP",
-    "CHECKBOX_BOOLEAN",
-    "CHECKBOX_GROUP",
-    // QA-2c: the approved résumé or cover letter, delivered during the live attempt only.
-    "FILE_UPLOAD"
-  ];
-  var FILL_STEP_RESULTS = [
-    "FILLED",
-    "PRESERVED_EXISTING",
-    "MANUAL",
-    "FAILED",
-    "NOT_ATTEMPTED"
-  ];
-  var FILL_ERROR_CODES = [
-    "FILL_POLICY_DENIED",
-    "FILL_REVIEW_REQUIRED",
-    "FILL_ALREADY_IN_PROGRESS",
-    "FILL_NO_ELIGIBLE_FIELDS",
-    "FILL_STALE",
-    "FILL_TARGET_TRUST_LOST",
-    "FILL_UNEXPECTED_MUTATION",
-    "FILL_WRITE_FAILED",
-    "FILL_INTERNAL"
-  ];
-  var STOPPED_EARLY_FILL_ERRORS = [
-    "FILL_POLICY_DENIED",
-    "FILL_STALE",
-    "FILL_TARGET_TRUST_LOST",
-    "FILL_UNEXPECTED_MUTATION",
-    "FILL_WRITE_FAILED",
-    "FILL_INTERNAL"
-  ];
-  var FIELD_ONLY_FILL_ERROR = "FILL_WRITE_FAILED";
-  var eligibleFieldTypes = new Set(FILL_ELIGIBLE_FIELD_TYPES);
-  var fillStepResults = new Set(FILL_STEP_RESULTS);
-  var fillErrorCodes = new Set(FILL_ERROR_CODES);
-  var stoppedEarlyFillErrors = new Set(STOPPED_EARLY_FILL_ERRORS);
-
   // lib/application-runs/fill-document-delivery.ts
   var FILL_DOCUMENT_MAX_BYTES = 2 * 1024 * 1024;
   var FILL_DOCUMENT_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
@@ -191,6 +145,23 @@
     RESUME: "apply-pilot-resume.docx",
     COVER_LETTER: "apply-pilot-cover-letter.docx"
   });
+  var FILL_CHIP_CHECKS = [
+    "OUTSIDE_CHANGE_HEAD",
+    "OUTSIDE_CHANGE_WIDGET",
+    "OUTSIDE_CHANGE_FORM",
+    "OUTSIDE_CHANGE_PAGE",
+    "OUTSIDE_EVENT",
+    "NEW_TEXT",
+    "BUSY",
+    "NAME_NOT_SHOWN",
+    "READING_CHANGED",
+    "APPLICANT",
+    "CANDIDATE_LOST",
+    "WORK_BUDGET"
+  ];
+  function isFillChipCheck(value) {
+    return typeof value === "string" && FILL_CHIP_CHECKS.includes(value);
+  }
   var FillDocumentDeliveryError = class extends Error {
     constructor(reason) {
       super(`The approved document could not be verified: ${reason}`);
@@ -316,6 +287,52 @@
       base64: delivery.base64
     });
   }
+
+  // lib/application-runs/fill-attempt-domain.ts
+  var FILL_ELIGIBLE_FIELD_TYPES = [
+    "TEXT",
+    "EMAIL",
+    "TEL",
+    "URL",
+    "TEXTAREA",
+    "SELECT_ONE",
+    "RADIO_GROUP",
+    "CHECKBOX_BOOLEAN",
+    "CHECKBOX_GROUP",
+    // QA-2c: the approved résumé or cover letter, delivered during the live attempt only.
+    "FILE_UPLOAD"
+  ];
+  var FILL_STEP_RESULTS = [
+    "FILLED",
+    "PRESERVED_EXISTING",
+    "MANUAL",
+    "FAILED",
+    "NOT_ATTEMPTED"
+  ];
+  var FILL_ERROR_CODES = [
+    "FILL_POLICY_DENIED",
+    "FILL_REVIEW_REQUIRED",
+    "FILL_ALREADY_IN_PROGRESS",
+    "FILL_NO_ELIGIBLE_FIELDS",
+    "FILL_STALE",
+    "FILL_TARGET_TRUST_LOST",
+    "FILL_UNEXPECTED_MUTATION",
+    "FILL_WRITE_FAILED",
+    "FILL_INTERNAL"
+  ];
+  var STOPPED_EARLY_FILL_ERRORS = [
+    "FILL_POLICY_DENIED",
+    "FILL_STALE",
+    "FILL_TARGET_TRUST_LOST",
+    "FILL_UNEXPECTED_MUTATION",
+    "FILL_WRITE_FAILED",
+    "FILL_INTERNAL"
+  ];
+  var FIELD_ONLY_FILL_ERROR = "FILL_WRITE_FAILED";
+  var eligibleFieldTypes = new Set(FILL_ELIGIBLE_FIELD_TYPES);
+  var fillStepResults = new Set(FILL_STEP_RESULTS);
+  var fillErrorCodes = new Set(FILL_ERROR_CODES);
+  var stoppedEarlyFillErrors = new Set(STOPPED_EARLY_FILL_ERRORS);
 
   // lib/browser-extension/fill-plan.ts
   var EXTENSION_WRITABLE_FIELD_TYPES = FILL_ELIGIBLE_FIELD_TYPES;
@@ -455,7 +472,13 @@
   function isFieldOnlyWorldFailure(value) {
     return isRecord2(value) && value.status === "FAILED" && value.reason === "FIELD_UNVERIFIED";
   }
+  function worldChipFailure(value) {
+    if (!isRecord2(value) || !exactKeys2(value, ["status", "reason", "chipCheck", "chipShown"]) || value.status !== "FAILED" || value.reason !== "WRITE_FAILED" || !isFillChipCheck(value.chipCheck) || typeof value.chipShown !== "boolean") return null;
+    return Object.freeze({ chipCheck: value.chipCheck, chipShown: value.chipShown });
+  }
   function mapWorldWriteResult(value) {
+    const chip = worldChipFailure(value);
+    if (chip !== null) return { result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: chip.chipCheck };
     if (isRecord2(value)) {
       if (value.status === "FILLED") return { result: "FILLED", errorCode: null };
       if (value.status === "PRESERVED_EXISTING") return { result: "PRESERVED_EXISTING", errorCode: null };
@@ -506,7 +529,12 @@
     for (let index = 0; index < steps.length; index += 1) {
       if (index >= results.length) return body(acquisition, steps, "FILL_INTERNAL");
       const mapped = mapWorldWriteResult(results[index]);
-      steps[index] = { stepKey: steps[index].stepKey, result: mapped.result, errorCode: mapped.errorCode };
+      steps[index] = {
+        stepKey: steps[index].stepKey,
+        result: mapped.result,
+        errorCode: mapped.errorCode,
+        ...mapped.chipCheck !== void 0 ? { chipCheck: mapped.chipCheck } : {}
+      };
       if (mapped.result === "FAILED" && mapped.fieldOnly !== true) return body(acquisition, steps, mapped.errorCode ?? "FILL_INTERNAL");
     }
     if (results.length !== steps.length) return body(acquisition, steps, "FILL_INTERNAL");
@@ -611,8 +639,28 @@
       const write = writes[index];
       if (write && value?.status === "MANUAL" && value.reason === "NO_MATCHING_OPTION") notes[write.normalizedFieldKey] = "NO_MATCHING_OPTION";
       if (write && value?.status === "FAILED" && value.reason === "FIELD_UNVERIFIED") notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
+      if (write && worldChipFailure(result)?.chipShown === true) notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
     });
     return notes;
+  }
+  function fieldChecks(writes, results) {
+    const checks = {};
+    results.forEach((result, index) => {
+      const chip = worldChipFailure(result);
+      const write = writes[index];
+      if (write && chip) checks[write.normalizedFieldKey] = chip.chipCheck;
+    });
+    return checks;
+  }
+  var CHIP_CHECKS_LOCAL_TO_FILE = /* @__PURE__ */ new Set([
+    "BUSY",
+    "NEW_TEXT",
+    "NAME_NOT_SHOWN"
+  ]);
+  function stoppedOnlyAtShownFile(finalize, writes, results) {
+    const last = finalize.steps[finalize.steps.length - 1];
+    const lastWrite = writes[writes.length - 1];
+    return finalize.errorCode === "FILL_WRITE_FAILED" && last !== void 0 && last.result === "FAILED" && last.chipCheck !== void 0 && CHIP_CHECKS_LOCAL_TO_FILE.has(last.chipCheck) && finalize.steps.every((step) => step.result !== "NOT_ATTEMPTED") && results.length === writes.length && lastWrite !== void 0 && lastWrite.fieldType === "FILE_UPLOAD" && last.stepKey.endsWith(`:${lastWrite.normalizedFieldKey}`) && worldChipFailure(results[results.length - 1])?.chipShown === true;
   }
   function questionsLeftForYou(packet, results) {
     return packet.answers.filter((answer) => results[answer.normalizedFieldKey] !== "FILLED" && results[answer.normalizedFieldKey] !== "PRESERVED_EXISTING").map((answer) => answer.question).filter((question) => typeof question === "string" && question.length > 0);
@@ -666,6 +714,8 @@
       }
       let finalize;
       let notes = {};
+      let checks = {};
+      let lastFileUnconfirmed = false;
       try {
         const plan = planFillWrites(acquired, bindings);
         const resolved = await resolveDocumentWrites(
@@ -691,6 +741,8 @@
           if (reply?.verified === true && Array.isArray(reply.results)) {
             finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
             notes = fieldNotes(resolved.writes, reply.results);
+            checks = fieldChecks(resolved.writes, reply.results);
+            lastFileUnconfirmed = stoppedOnlyAtShownFile(finalize, resolved.writes, reply.results);
           } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
             return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
           } else {
@@ -708,7 +760,15 @@
       await api2.finalizeFill(run.id, finalize);
       const results = fieldResults(finalize);
       await tab.highlight(questionsLeftForYou(packet, results));
-      return { phase: "FILLED", packet, fieldResults: results, fieldNotes: notes, stoppedCode: finalize.errorCode };
+      return {
+        phase: "FILLED",
+        packet,
+        fieldResults: results,
+        fieldNotes: notes,
+        stoppedCode: finalize.errorCode,
+        ...Object.keys(checks).length > 0 ? { fieldChecks: checks } : {},
+        ...lastFileUnconfirmed ? { lastFileUnconfirmed: true } : {}
+      };
     } catch (error) {
       return { phase: "FAILED", code: codeOf(error), packet };
     } finally {
@@ -807,6 +867,19 @@
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
+  function stoppedPartway(outcome) {
+    return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
+  }
+  function developerDetailsFor(outcome, packet) {
+    if (outcome?.phase !== "FILLED") return [];
+    const details = [];
+    if (outcome.stoppedCode) details.push(`Stopped: ${outcome.stoppedCode}`);
+    for (const [key, check] of Object.entries(outcome.fieldChecks ?? {})) {
+      const question = packet?.answers.find((answer) => answer.normalizedFieldKey === key)?.question?.trim() || "A file";
+      details.push(`${question}: file check ${check}`);
+    }
+    return details;
+  }
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
     "SPONSORSHIP",
@@ -906,7 +979,8 @@
         rows: [],
         leftForYou: [],
         askDidItGoThrough: false,
-        completed: false
+        completed: false,
+        developerDetails: []
       });
     }
     const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
@@ -925,7 +999,7 @@
         message = "Filling the form…";
         break;
       case "FILLED":
-        if (outcome?.phase === "FILLED" && outcome.stoppedCode) {
+        if (stoppedPartway(outcome)) {
           message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
         } else {
           tone = "ok";
@@ -955,7 +1029,8 @@
       rows: Object.freeze(rows),
       leftForYou: Object.freeze(leftForYou),
       askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
-      completed: state.phase === "COMPLETED"
+      completed: state.phase === "COMPLETED",
+      developerDetails: Object.freeze(developerDetailsFor(outcome, packet))
     });
   }
 
@@ -985,7 +1060,7 @@
         const rows = buildPanelModel(state).rows;
         const written = Object.freeze(labels(rows.filter((row) => row.aiWritten && row.state === "FILLED").map((row) => row.question)));
         const saveOnce = Object.freeze(saveOnceLinks(rows.map((row) => row.saveOnce), appOrigin2));
-        if (outcome.stoppedCode) {
+        if (stoppedPartway(outcome)) {
           return Object.freeze({
             tone: "wait",
             message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",

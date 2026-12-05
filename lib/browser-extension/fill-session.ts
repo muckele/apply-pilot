@@ -13,8 +13,10 @@ import {
   type ExtensionWriterBindingSet,
   type FinalizeBody,
   type StoppedEarlyCode,
-  type WorldWriteRequest
+  type WorldWriteRequest,
+  worldChipFailure
 } from "@/lib/browser-extension/fill-plan";
+import type { FillChipCheck } from "@/lib/application-runs/fill-document-delivery";
 import { isExactRunTarget } from "@/lib/browser-extension/targets";
 
 // One Fill for one Apply press, as the service worker runs it. Pure apart from the two ports, so
@@ -52,6 +54,12 @@ export type FillOutcome =
     fieldResults: Readonly<Record<string, FieldResult>>;
     fieldNotes?: Readonly<Record<string, FieldNote>>;
     stoppedCode: string | null;
+    // Developer details: why the world's file-chip rule didn't count a sent document, by field.
+    fieldChecks?: Readonly<Record<string, FillChipCheck>>;
+    // The only stop was the last field, a file whose upload shows the file's name: the user is told
+    // to check that field, not that Fill stopped partway (2026-12-04). The attempt is still
+    // recorded as it ended (STOPPED_EARLY / FILL_WRITE_FAILED).
+    lastFileUnconfirmed?: true;
   }>
   | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket | null }>
   | Readonly<{ phase: "WRONG_PAGE" }>
@@ -71,7 +79,8 @@ function fieldResults(body: FinalizeBody): Record<string, FieldResult> {
   return Object.fromEntries(body.steps.map((step) => [step.stepKey.split(":")[2], step.result]));
 }
 
-// The page's answers line up with the writes it was sent, in order.
+// The page's answers line up with the writes it was sent, in order. A file the world sent whose
+// upload shows its name, but whose chip couldn't be counted, is a field to check, as Fix 1's.
 function fieldNotes(writes: readonly WorldWriteRequest[], results: readonly unknown[]): Record<string, FieldNote> {
   const notes: Record<string, FieldNote> = {};
   results.forEach((result, index) => {
@@ -79,8 +88,49 @@ function fieldNotes(writes: readonly WorldWriteRequest[], results: readonly unkn
     const write = writes[index];
     if (write && value?.status === "MANUAL" && value.reason === "NO_MATCHING_OPTION") notes[write.normalizedFieldKey] = "NO_MATCHING_OPTION";
     if (write && value?.status === "FAILED" && value.reason === "FIELD_UNVERIFIED") notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
+    if (write && worldChipFailure(result)?.chipShown === true) notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
   });
   return notes;
+}
+
+function fieldChecks(writes: readonly WorldWriteRequest[], results: readonly unknown[]): Record<string, FillChipCheck> {
+  const checks: Record<string, FillChipCheck> = {};
+  results.forEach((result, index) => {
+    const chip = worldChipFailure(result);
+    const write = writes[index];
+    if (write && chip) checks[write.normalizedFieldKey] = chip.chipCheck;
+  });
+  return checks;
+}
+
+// The checks that prove nothing outside the file's own upload changed: the upload itself wasn't done
+// (busy, new text beside the name, no name). The world gives one of these only when, at its last
+// look, no outside change or event had been seen and the reading and every field were as before.
+// Any other check may hide another answer changing (security review F1 and its re-check R1: the
+// world keeps only the first outside change, so a <head> or page change first says nothing about
+// what came after), and the user is told the Fill stopped and to check every field.
+const CHIP_CHECKS_LOCAL_TO_FILE: ReadonlySet<FillChipCheck> = new Set<FillChipCheck>([
+  "BUSY",
+  "NEW_TEXT",
+  "NAME_NOT_SHOWN"
+]);
+
+// The attempt stopped only at its last field, a file whose upload shows the file's name, for a
+// reason that left the rest of the form alone.
+function stoppedOnlyAtShownFile(finalize: FinalizeBody, writes: readonly WorldWriteRequest[], results: readonly unknown[]): boolean {
+  const last = finalize.steps[finalize.steps.length - 1];
+  const lastWrite = writes[writes.length - 1];
+  return finalize.errorCode === "FILL_WRITE_FAILED" &&
+    last !== undefined &&
+    last.result === "FAILED" &&
+    last.chipCheck !== undefined &&
+    CHIP_CHECKS_LOCAL_TO_FILE.has(last.chipCheck) &&
+    finalize.steps.every((step) => step.result !== "NOT_ATTEMPTED") &&
+    results.length === writes.length &&
+    lastWrite !== undefined &&
+    lastWrite.fieldType === "FILE_UPLOAD" &&
+    last.stepKey.endsWith(`:${lastWrite.normalizedFieldKey}`) &&
+    worldChipFailure(results[results.length - 1])?.chipShown === true;
 }
 
 // Questions the user still has to answer: every packet row Fill did not fill or find filled.
@@ -159,6 +209,8 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
 
     let finalize: FinalizeBody;
     let notes: Record<string, FieldNote> = {};
+    let checks: Record<string, FillChipCheck> = {};
+    let lastFileUnconfirmed = false;
     try {
       const plan = planFillWrites(acquired, bindings);
       const resolved:
@@ -187,6 +239,8 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
         if (reply?.verified === true && Array.isArray(reply.results)) {
           finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
           notes = fieldNotes(resolved.writes, reply.results);
+          checks = fieldChecks(resolved.writes, reply.results);
+          lastFileUnconfirmed = stoppedOnlyAtShownFile(finalize, resolved.writes, reply.results);
         } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
           return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
         } else {
@@ -205,7 +259,15 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     await api.finalizeFill(run.id, finalize);
     const results = fieldResults(finalize);
     await tab.highlight(questionsLeftForYou(packet, results));
-    return { phase: "FILLED", packet, fieldResults: results, fieldNotes: notes, stoppedCode: finalize.errorCode };
+    return {
+      phase: "FILLED",
+      packet,
+      fieldResults: results,
+      fieldNotes: notes,
+      stoppedCode: finalize.errorCode,
+      ...(Object.keys(checks).length > 0 ? { fieldChecks: checks } : {}),
+      ...(lastFileUnconfirmed ? { lastFileUnconfirmed: true as const } : {})
+    };
   } catch (error) {
     return { phase: "FAILED", code: codeOf(error), packet };
   } finally {

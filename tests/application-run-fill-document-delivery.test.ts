@@ -5,9 +5,11 @@ import { test } from "node:test";
 import {
   PROTECTED_ATTACHMENT_FILE_NAME_PATTERN,
   PROTECTED_ATTACHMENT_MEDIA_TYPE,
+  PROTECTED_CHIP_CHECKS,
   PROTECTED_MAX_ATTACHMENT_BYTES
 } from "@/lib/application-browser/protected-browser-world";
 import {
+  FILL_CHIP_CHECKS,
   FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE,
   FILL_DOCUMENT_MAX_BYTES,
   FILL_DOCUMENT_MEDIA_TYPE,
@@ -15,8 +17,10 @@ import {
   fillDocumentFileName,
   fillDocumentNamePrefix,
   isFillDocumentFileName,
+  isFillSentDocumentReference,
   parseFillDocumentDelivery,
   parseFillSentDocumentReference,
+  recordFillChipCheck,
   serializeFillSentDocumentReference,
   verifyFillDocumentDelivery
 } from "@/lib/application-runs/fill-document-delivery";
@@ -342,6 +346,39 @@ test("the sent-document record holds ids, hashes and the issued name, in one can
       fileName
     }), FillDocumentDeliveryError, fileName);
   }
+});
+
+// 2026-12-04: a FAILED file step's record also says why the world's chip rule didn't count it.
+test("a sent record can carry why the file chip didn't count: one closed code, last, and only that", () => {
+  const serialized = serializeFillSentDocumentReference({
+    artifactType: "RESUME",
+    documentId: DOCUMENT_ID,
+    contentHash: CONTENT_HASH,
+    fileSha256: SHA,
+    byteLength: BYTES.length,
+    fileName: "Ada-Example-Resume.docx"
+  });
+  const checked = recordFillChipCheck(serialized, "OUTSIDE_CHANGE_WIDGET");
+  assert.equal(checked, `${serialized.slice(0, -1)},"chipCheck":"OUTSIDE_CHANGE_WIDGET"}`);
+  assert.equal(parseFillSentDocumentReference(checked).chipCheck, "OUTSIDE_CHANGE_WIDGET");
+  assert.equal(parseFillSentDocumentReference(serialized).chipCheck, undefined);
+  assert.equal(isFillSentDocumentReference(checked), true);
+  // Written again, the code is replaced, never added twice.
+  assert.equal(recordFillChipCheck(checked, "BUSY"), `${serialized.slice(0, -1)},"chipCheck":"BUSY"}`);
+  // An unknown code, page text, or any other extra key is no record.
+  for (const tampered of [
+    `${serialized.slice(0, -1)},"chipCheck":"Ada-Example-Resume.docx"}`,
+    `${serialized.slice(0, -1)},"chipCheck":null}`,
+    `${serialized.slice(0, -1)},"chipCheck":"BUSY","chipShown":true}`,
+    `${serialized.slice(0, -1)},"note":"BUSY"}`
+  ]) {
+    assert.equal(isFillSentDocumentReference(tampered), false, tampered);
+  }
+  assert.throws(() => recordFillChipCheck(serialized, "Ada" as never), FillDocumentDeliveryError);
+  assert.throws(() => recordFillChipCheck("{}", "BUSY"), FillDocumentDeliveryError);
+  // The world and the record share the one list.
+  assert.deepEqual([...PROTECTED_CHIP_CHECKS], [...FILL_CHIP_CHECKS]);
+  assert.ok(FILL_CHIP_CHECKS.every((check) => /^[A-Z_]+$/u.test(check)));
 });
 
 test("a sent record written before applicant names still reads, but is never written again", () => {

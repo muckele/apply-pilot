@@ -1,4 +1,5 @@
 import type { ApplicationAnswerProposal } from "@/lib/application-runs/answer-packet-domain";
+import { isFillChipCheck, type FillChipCheck } from "@/lib/application-runs/fill-document-delivery";
 import type { ApplicationFormFieldType } from "@/lib/application-runs/form-inspection";
 
 export const FILL_LEASE_MS = 600_000;
@@ -201,11 +202,20 @@ export type PersistedFillStepIdentity = Readonly<{
   stepKey: string;
 }>;
 
+// chipCheck: why the protected world's file-chip rule didn't count a sent document (a closed code),
+// only on a FAILED / FILL_WRITE_FAILED step. Diagnostic only: it never changes an outcome.
 export type FillFinalizationStepAssertion = Readonly<{
   stepKey: string;
   result: FillStepResult;
   errorCode: FillErrorCode | null;
+  chipCheck?: FillChipCheck;
 }>;
+
+// A finalize step may say why a file's chip didn't count only on a FAILED / FILL_WRITE_FAILED step.
+export function isAllowedStepChipCheck(step: Readonly<{ result: unknown; errorCode: unknown; chipCheck?: unknown }>): boolean {
+  return step.chipCheck === undefined ||
+    (isFillChipCheck(step.chipCheck) && step.result === "FAILED" && step.errorCode === "FILL_WRITE_FAILED");
+}
 
 export type FillFinalizationAssertion = Readonly<{
   fillAttemptId: string;
@@ -217,7 +227,7 @@ export type FillFinalizationAssertion = Readonly<{
 export type FillFinalizationReconciliation = Readonly<{
   outcome: "COMPLETED" | "STOPPED_EARLY";
   errorCategory: StoppedEarlyFillError | null;
-  steps: readonly (FillStepPersistence & { stepKey: string })[];
+  steps: readonly (FillStepPersistence & { stepKey: string; chipCheck?: FillChipCheck })[];
 }>;
 
 function parseFinalizationAssertion(value: unknown): FillFinalizationAssertion {
@@ -233,20 +243,26 @@ function parseFinalizationAssertion(value: unknown): FillFinalizationAssertion {
   }
 
   const steps = value.steps.map((step): FillFinalizationStepAssertion => {
-    if (!isRecord(step) || !hasExactKeys(step, ["stepKey", "result", "errorCode"])) {
+    if (
+      !isRecord(step) ||
+      !(hasExactKeys(step, ["stepKey", "result", "errorCode"]) || hasExactKeys(step, ["stepKey", "result", "errorCode", "chipCheck"]))
+    ) {
       invalidFillDomain();
     }
     if (
       typeof step.stepKey !== "string" ||
       !isFillStepResult(step.result) ||
-      (step.errorCode !== null && !isFillErrorCode(step.errorCode))
+      (step.errorCode !== null && !isFillErrorCode(step.errorCode)) ||
+      ("chipCheck" in step && !isFillChipCheck(step.chipCheck)) ||
+      !isAllowedStepChipCheck({ result: step.result, errorCode: step.errorCode, chipCheck: step.chipCheck })
     ) {
       invalidFillDomain();
     }
     return {
       stepKey: step.stepKey,
       result: step.result,
-      errorCode: step.errorCode
+      errorCode: step.errorCode,
+      ...(isFillChipCheck(step.chipCheck) ? { chipCheck: step.chipCheck } : {})
     };
   });
 
@@ -356,7 +372,8 @@ export function reconcileFillFinalization(input: {
     errorCategory: assertion.errorCode,
     steps: assertion.steps.map((step) => ({
       stepKey: step.stepKey,
-      ...mapFillStepResultToPersistence({ result: step.result, errorCode: step.errorCode })
+      ...mapFillStepResultToPersistence({ result: step.result, errorCode: step.errorCode }),
+      ...(step.chipCheck !== undefined ? { chipCheck: step.chipCheck } : {})
     }))
   };
 }

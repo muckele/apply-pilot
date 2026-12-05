@@ -58,7 +58,27 @@ export type PanelModel = Readonly<{
   leftForYou: readonly PanelRow[];
   askDidItGoThrough: boolean;
   completed: boolean;
+  // Developer details, folded away below the answers: the stop's code, and why a sent file's chip
+  // didn't count (closed codes, never an answer). Empty when there is nothing to say.
+  developerDetails: readonly string[];
 }>;
+
+// The attempt stopped only at its last field, a file whose upload shows the file's name: that
+// field is the user's to check (Fix 1's wording), not a Fill that stopped partway.
+export function stoppedPartway(outcome: FillOutcome | null): boolean {
+  return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
+}
+
+function developerDetailsFor(outcome: FillOutcome | null, packet: PublicPacket | null): string[] {
+  if (outcome?.phase !== "FILLED") return [];
+  const details: string[] = [];
+  if (outcome.stoppedCode) details.push(`Stopped: ${outcome.stoppedCode}`);
+  for (const [key, check] of Object.entries(outcome.fieldChecks ?? {})) {
+    const question = packet?.answers.find((answer) => answer.normalizedFieldKey === key)?.question?.trim() || "A file";
+    details.push(`${question}: file check ${check}`);
+  }
+  return details;
+}
 
 const SAVED_ANSWER_CLASSES = new Set([
   "WORK_AUTHORIZATION", "SPONSORSHIP", "AVAILABILITY", "RELOCATION", "COMPENSATION", "DEMOGRAPHIC", "DISABILITY", "VETERAN"
@@ -182,7 +202,8 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
       rows: [],
       leftForYou: [],
       askDidItGoThrough: false,
-      completed: false
+      completed: false,
+      developerDetails: []
     });
   }
 
@@ -203,7 +224,7 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
       message = "Filling the form…";
       break;
     case "FILLED":
-      if (outcome?.phase === "FILLED" && outcome.stoppedCode) {
+      if (stoppedPartway(outcome)) {
         message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
       } else {
         tone = "ok";
@@ -237,6 +258,7 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
     rows: Object.freeze(rows),
     leftForYou: Object.freeze(leftForYou),
     askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
-    completed: state.phase === "COMPLETED"
+    completed: state.phase === "COMPLETED",
+    developerDetails: Object.freeze(developerDetailsFor(outcome, packet))
   });
 }

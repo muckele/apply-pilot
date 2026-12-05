@@ -35,6 +35,31 @@ const LEGACY_FILL_DOCUMENT_FILE_NAMES = Object.freeze({
 } as const);
 export const FILL_SENT_DOCUMENT_SCHEMA = "apply-pilot/fill-sent-document/v1";
 
+// Why the protected world's file-chip rule didn't count a sent document as filled (2026-12-04,
+// after the Figma run's false failure). A closed code, never page text: the world's result carries
+// it, the extension's finalize step reports it, and the server keeps it in that step's sent-document
+// record (artifactReference), so a failed attachment says which check failed. The world's
+// PROTECTED_CHIP_CHECKS documents each code.
+export const FILL_CHIP_CHECKS = [
+  "OUTSIDE_CHANGE_HEAD",
+  "OUTSIDE_CHANGE_WIDGET",
+  "OUTSIDE_CHANGE_FORM",
+  "OUTSIDE_CHANGE_PAGE",
+  "OUTSIDE_EVENT",
+  "NEW_TEXT",
+  "BUSY",
+  "NAME_NOT_SHOWN",
+  "READING_CHANGED",
+  "APPLICANT",
+  "CANDIDATE_LOST",
+  "WORK_BUDGET"
+] as const;
+export type FillChipCheck = (typeof FILL_CHIP_CHECKS)[number];
+
+export function isFillChipCheck(value: unknown): value is FillChipCheck {
+  return typeof value === "string" && (FILL_CHIP_CHECKS as readonly string[]).includes(value);
+}
+
 export type FillDocumentArtifactType = keyof typeof FILL_DOCUMENT_FILE_SUFFIXES;
 // A name that passed isFillDocumentFileName: the only names issued, sent or attached.
 export type FillDocumentFileName = string & { readonly __fillDocumentFileName: true };
@@ -78,11 +103,14 @@ export type FillFileWriteProposal = Readonly<{
 // "What I sent": stored in the Fill step's existing artifactReference column when the server
 // issues the bytes. Ids, hashes and the issued file name, which carries the applicant's own
 // name; never the bytes or the document text. No API returns this column.
+// A FAILED step's record may also say why the chip rule didn't count it (chipCheck), added once,
+// when the attempt is finalized.
 export type FillSentDocumentReference = Readonly<FillDocumentReference & {
   schema: typeof FILL_SENT_DOCUMENT_SCHEMA;
   fileSha256: string;
   byteLength: number;
   fileName: StoredFillDocumentFileName;
+  chipCheck?: FillChipCheck;
 }>;
 
 export class FillDocumentDeliveryError extends Error {
@@ -112,6 +140,16 @@ const DELIVERY_KEYS = [
 const SENT_KEYS = [
   "artifactType",
   "byteLength",
+  "contentHash",
+  "documentId",
+  "fileName",
+  "fileSha256",
+  "schema"
+] as const;
+const SENT_KEYS_WITH_CHIP_CHECK = [
+  "artifactType",
+  "byteLength",
+  "chipCheck",
   "contentHash",
   "documentId",
   "fileName",
@@ -291,7 +329,7 @@ function isStoredFillDocumentFileName(
 
 export function serializeFillSentDocumentReference(
   // Validating boundary: the name must pass the one strict pattern for its document.
-  input: Omit<FillSentDocumentReference, "schema" | "fileName"> & { fileName: string }
+  input: Omit<FillSentDocumentReference, "schema" | "fileName" | "chipCheck"> & { fileName: string }
 ): string {
   if (!isFillDocumentFileName(input.fileName, input.artifactType)) refuse("sent record");
   const parsed = parseFillSentDocumentReference(JSON.stringify({ schema: FILL_SENT_DOCUMENT_SCHEMA, ...input }));
@@ -315,7 +353,8 @@ export function parseFillSentDocumentReference(value: unknown): FillSentDocument
   } catch {
     refuse("sent record");
   }
-  if (!isRecord(raw) || !exactKeys(raw, SENT_KEYS)) refuse("sent record");
+  if (!isRecord(raw) || !(exactKeys(raw, SENT_KEYS) || exactKeys(raw, SENT_KEYS_WITH_CHIP_CHECK))) refuse("sent record");
+  if ("chipCheck" in raw && !isFillChipCheck(raw.chipCheck)) refuse("sent record");
   const { schema, artifactType, documentId, contentHash, fileSha256, byteLength, fileName } = raw;
   if (
     schema !== FILL_SENT_DOCUMENT_SCHEMA ||
@@ -336,7 +375,25 @@ export function parseFillSentDocumentReference(value: unknown): FillSentDocument
     contentHash,
     fileSha256,
     byteLength,
-    fileName
+    fileName,
+    ...(isFillChipCheck(raw.chipCheck) ? { chipCheck: raw.chipCheck } : {})
+  });
+}
+
+// The stored record with why the chip rule didn't count the sent document, in the fixed key order
+// with chipCheck last. Throws on anything that isn't a valid stored record.
+export function recordFillChipCheck(reference: string, chipCheck: FillChipCheck): string {
+  const parsed = parseFillSentDocumentReference(reference);
+  if (!isFillChipCheck(chipCheck)) refuse("sent record");
+  return JSON.stringify({
+    schema: parsed.schema,
+    artifactType: parsed.artifactType,
+    documentId: parsed.documentId,
+    contentHash: parsed.contentHash,
+    fileSha256: parsed.fileSha256,
+    byteLength: parsed.byteLength,
+    fileName: parsed.fileName,
+    chipCheck
   });
 }
 
