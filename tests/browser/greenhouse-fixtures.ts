@@ -147,7 +147,21 @@ export type GreenhouseUpload =
   // silent); a second, enabled submit button after Submit changes its class (only the form's
   // default button is excused).
   | "turnstile-text-cleared"
-  | "second-submit-class";
+  | "second-submit-class"
+  // The security re-review's repros of faf23ea (M1–M3): a plain <div> in Turnstile's box, with no
+  // text node and no ::before/::after, styled to draw something: a list-item marker string, a
+  // background image of text, an image of text as the element's own content, a list style image,
+  // a border image. A hidden input in that box named like a non-field hidden input of the upload's
+  // own group. A text-free <span> inside Submit restyled as a spinner. And an empty ::before a
+  // page rule makes a list item, whose marker shows a string.
+  | "turnstile-list-marker"
+  | "turnstile-background-image"
+  | "turnstile-content-image"
+  | "turnstile-list-style-image"
+  | "turnstile-border-image"
+  | "turnstile-group-name"
+  | "submit-spinner"
+  | "turnstile-before-marker";
 
 export type GreenhouseTraps = Readonly<{
   submit: number;
@@ -388,6 +402,12 @@ const RENDER_TURNSTILE = `const box = ${TURNSTILE_BOX};
 const pageStyle = (css: string): string =>
   `document.head.append(Object.assign(document.createElement("style"), { textContent: ${JSON.stringify(css)} }));`;
 const UPLOAD_FAILED = "Upload failed. Attach it again.";
+// A CSS image of that text (an SVG data URL), and a plain <div> with only an inline style added to
+// Turnstile's box (each a script expression).
+const TEXT_IMAGE = `'url("data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="300" height="20"><text x="0" y="15">${UPLOAD_FAILED}</text></svg>') + '")'`;
+const drawInTurnstile = (style: string): string => `const drawn = document.createElement("div");
+  drawn.setAttribute("style", ${style});
+  ${TURNSTILE_BOX}.append(drawn);`;
 type FormEndChange = Readonly<{ load?: string; uploading?: string; chip?: string }>;
 const FORM_END_CHANGES: Partial<Record<GreenhouseUpload, FormEndChange>> = {
   "turnstile-enables-submit": { uploading: ENABLE_SUBMIT },
@@ -492,6 +512,34 @@ const FORM_END_CHANGES: Partial<Record<GreenhouseUpload, FormEndChange>> = {
   "second-submit-class": {
     load: `document.querySelector(".application--submit").append(Object.assign(document.createElement("button"), { id: "second-submit", className: "btn", textContent: "Submit and save" }));`,
     uploading: `document.getElementById("second-submit").className = "btn btn--pill";`
+  },
+  "turnstile-list-marker": {
+    uploading: drawInTurnstile(JSON.stringify(`display:list-item;list-style-type:"${UPLOAD_FAILED}";list-style-position:inside`))
+  },
+  "turnstile-background-image": {
+    uploading: drawInTurnstile(`"width:300px;height:20px;background-image:" + ${TEXT_IMAGE}`)
+  },
+  "turnstile-content-image": {
+    uploading: drawInTurnstile(`"content:" + ${TEXT_IMAGE}`)
+  },
+  // Not a list item itself: drawn once anything makes it one.
+  "turnstile-list-style-image": {
+    uploading: drawInTurnstile(`"list-style-image:" + ${TEXT_IMAGE}`)
+  },
+  "turnstile-border-image": {
+    uploading: drawInTurnstile(`"width:300px;border:10px solid transparent;border-image-slice:10;border-image-source:" + ${TEXT_IMAGE}`)
+  },
+  "turnstile-group-name": {
+    load: `document.querySelector('[aria-labelledby="upload-label-resume"]').append(Object.assign(document.createElement("input"), { type: "hidden", name: "job_application[resume_url]" }));`,
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("input"), { type: "hidden", name: "job_application[resume_url]", value: "synthetic-other-file" }));`
+  },
+  "turnstile-before-marker": {
+    load: pageStyle(`.turnstile-note::before{content:"";display:list-item;list-style-type:"${UPLOAD_FAILED}";list-style-position:inside}`),
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("div"), { className: "turnstile-note" }));`
+  },
+  "submit-spinner": {
+    load: `${SUBMIT}.append(Object.assign(document.createElement("span"), { id: "submit-spinner" }));`,
+    uploading: `document.getElementById("submit-spinner").setAttribute("style", "display:inline-block;width:12px;height:12px;border:2px solid gray;border-radius:50%");`
   },
   "submit-disables": {
     load: ENABLE_SUBMIT,

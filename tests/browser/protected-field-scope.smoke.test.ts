@@ -627,6 +627,38 @@ test("the security review's repros at the end of the form still fail the résum�
   }));
 });
 
+// The security re-review of faf23ea (2026-12-05, M1–M3): a silent box's elements are also judged
+// by their own computed style, a hidden input there may share no name with any of the form's
+// controls, and every element from the changed one up to its part of the form is a <div> or
+// <span>. A silent element styled to draw anything beyond those checks stays an accepted limit.
+test("the security re-review's repros at the end of the form still fail the résumé closed", async () => {
+  const cases = [
+    ["turnstile-list-marker", "M1: a list-item marker string", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-background-image", "M1: a background image of text", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-content-image", "M1: an image of text as the element's own content", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-list-style-image", "M1: a list style image", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-border-image", "M1: a border image", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-before-marker", "M1: an empty ::before made a list item, its marker a string", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-group-name", "M2: a hidden input named like a control in the upload's own group", "OUTSIDE_CHANGE_FORM"],
+    ["submit-spinner", "M3: a text-free span inside Submit restyled as a spinner", "OUTSIDE_CHANGE_FORM"]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, chipCheck]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      assert.deepEqual(
+        (await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result,
+        { status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true },
+        label
+      );
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
 // Security review F1: an earlier answer rewritten by the page while the file uploads (its own input
 // event, no change to the reading's text) must not end in a clean FILLED.
 test("an earlier answer the page rewrites while the file uploads fails the résumé closed, and nothing more is written", async () => {
