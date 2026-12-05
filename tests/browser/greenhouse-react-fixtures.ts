@@ -55,7 +55,8 @@ export const DEFAULT_GREENHOUSE_APP: GreenhouseAppConfig = {
   locationDebounceMs: null,
   revalidateOnFile: false,
   phoneSettleMs: null,
-  headScriptDuringUpload: false
+  headScriptDuringUpload: false,
+  turnstile: false
 };
 
 export type GreenhouseReactTraps = Readonly<{

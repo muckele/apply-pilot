@@ -394,6 +394,51 @@ test("attribute churn on a non-control part of another sealed field's widget doe
   }
 });
 
+// The Figma run's next failure (read from production, 2026-12-05: OUTSIDE_CHANGE_FORM, chip shown):
+// Cloudflare Turnstile at the end of Greenhouse's form completes on its own timing, which can fall
+// inside the upload. Its widget, and Submit's disabled state that the form's own re-render then
+// flips, are no answer, control or shape of the form: the résumé is filled.
+async function turnstile(fixture: Fixture, step: "render" | "complete"): Promise<void> {
+  await fixture.page.evaluate((name) => { window.__greenhouseTurnstile?.[name](); }, step);
+}
+
+async function submitEnabled(fixture: Fixture): Promise<boolean> {
+  return fixture.page.evaluate(() => {
+    const submit = document.querySelector(".application--submit [data-submit]") as HTMLButtonElement;
+    return !submit.disabled && submit.getAttribute("aria-disabled") === "false" && !submit.classList.contains("btn__disabled");
+  });
+}
+
+test("Turnstile completing while the file uploads (its widget, and Submit enabled by the form's re-render): every answer and the résumé are filled", async () => {
+  for (const label of ["rendered before Fill", "rendered during the upload"] as const) {
+    const fixture = await openForm({ turnstile: true, uploadMs: 1_200, uploadSteps: 3 });
+    try {
+      assert.equal(await submitEnabled(fixture), false, `${label}: Submit waits for Turnstile`);
+      const { results } = await fillInRealOrder(fixture, {
+        before: label === "rendered before Fill" ? { "First Name*": () => turnstile(fixture, "render") } : {},
+        whileUploading: async () => {
+          await turnstile(fixture, "render");
+          await turnstile(fixture, "complete");
+        }
+      });
+      assertEveryAnswerFilled(results);
+      const records = await outside(fixture);
+      assert.deepEqual(results.get(RESUME), { status: "FILLED" }, `${label}: ${JSON.stringify(records)}`);
+      assert.equal(await chipText(fixture), RESUME_NAME, label);
+      assert.equal(await submitEnabled(fixture), true, `${label}: Turnstile completed`);
+      assert.ok(records.some((record) => record.where.includes("application--submit")), `${label}: Submit changed during the upload`);
+      assert.ok(records.some((record) => record.where.includes("application--turnstile")), `${label}: Turnstile changed during the upload`);
+      assert.ok(
+        records.every((record) => record.where.includes("application--submit") || record.where.includes("application--turnstile")),
+        `${label}: nothing else changed: ${JSON.stringify(records)}`
+      );
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }
+});
+
 test("(c) a form that validates every answer when the file is set still fails closed", async () => {
   const fixture = await openForm({ revalidateOnFile: true });
   try {

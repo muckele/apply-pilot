@@ -81,6 +81,12 @@ export type GreenhouseAppConfig = {
   // A third-party script the page loads late (Google Drive picker, Dropbox chooser, reCAPTCHA):
   // halfway through the résumé's upload, an inert <script> is added to <head>.
   headScriptDuringUpload: boolean;
+  // Cloudflare Turnstile on (2026-12-05, the Figma run's OUTSIDE_CHANGE_FORM), as the form renders
+  // it: Turnstile's box after Submit, and Submit `disabled: turnstileEnabled && !turnstileComplete`.
+  // Tests drive it through window.__greenhouseTurnstile: render() draws the widget into the box (a
+  // wrapper with an iframe in a closed shadow root, and a hidden response input), and complete()
+  // restyles the wrapper and calls the page's callback, which sets the form's state.
+  turnstile: boolean;
 };
 
 type Counters = {
@@ -96,6 +102,7 @@ declare global {
   interface Window {
     __greenhouseApp: GreenhouseAppConfig;
     __greenhouseCounters: Counters;
+    __greenhouseTurnstile?: { render(): void; complete(): void };
   }
 }
 
@@ -673,6 +680,38 @@ function ApplicationForm() {
     return value?.name;
   };
 
+  // Turnstile, when on: Cloudflare's script draws into the box and calls back on its own timing.
+  const [turnstileComplete, setTurnstileComplete] = useState(false);
+  const turnstileBox = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!config.turnstile) return;
+    let wrapper: HTMLDivElement | null = null;
+    window.__greenhouseTurnstile = {
+      render() {
+        const box = turnstileBox.current;
+        if (!box || wrapper) return;
+        wrapper = document.createElement("div");
+        wrapper.style.display = "none";
+        const frame = document.createElement("iframe");
+        frame.src = "about:blank";
+        frame.title = "Widget containing a security challenge";
+        wrapper.attachShadow({ mode: "closed" }).append(frame);
+        const response = document.createElement("input");
+        response.type = "hidden";
+        response.name = "cf-turnstile-response";
+        box.append(wrapper, response);
+      },
+      complete() {
+        this.render();
+        if (wrapper) wrapper.style.display = "block";
+        const response = turnstileBox.current?.querySelector<HTMLInputElement>('input[name="cf-turnstile-response"]');
+        if (response) response.value = "synthetic-token";
+        setTurnstileComplete(true);
+      }
+    };
+  }, []);
+  const submitDisabled = config.turnstile && !turnstileComplete;
+
   const memoYesNo = useMemo(() => YES_NO, []);
   return (
     <form method="get" action="/acmesynthetic/jobs/5000003" id="application-form" className="application--form" onSubmit={(event) => event.preventDefault()}>
@@ -706,7 +745,8 @@ function ApplicationForm() {
         <div className="eeoc__question__wrapper"><SelectField id="gender" label="Gender" options={[{ label: "Female", value: "1" }, { label: "Male", value: "2" }]} onSelect={select("gender")} /></div>
         <div className="eeoc__question__wrapper"><SelectField id="veteran_status" label="Veteran Status" options={[{ label: "I am not a protected veteran", value: "1" }]} onSelect={select("veteran_status")} /></div>
       </div>
-      <div className="application--submit"><button type="submit" className="btn btn--pill" aria-disabled="false" data-submit>Submit application</button></div>
+      <div className="application--submit"><button type="submit" className={submitDisabled ? "btn btn--pill btn__disabled" : "btn btn--pill"} disabled={submitDisabled} aria-disabled={submitDisabled ? "true" : "false"} data-submit>Submit application</button></div>
+      {config.turnstile && <div className="application--turnstile" ref={turnstileBox} />}
     </form>
   );
 }

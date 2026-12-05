@@ -175,6 +175,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const NativeHTMLSelectElement = HTMLSelectElement;
     const NativeHTMLOptionElement = HTMLOptionElement;
     const NativeHTMLFormElement = HTMLFormElement;
+    const NativeHTMLButtonElement = HTMLButtonElement;
     const NativeEvent = Event;
     // The location typeahead's one activation (pointerdown, mousedown, mouseup, click) on the
     // one matching option. Nothing else is ever sent a pointer or mouse event.
@@ -229,6 +230,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     const optionSelectedDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLOptionElement.prototype, "selected");
     const optionValueDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLOptionElement.prototype, "value");
     const optionDisabledDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLOptionElement.prototype, "disabled");
+    // The chip rule's Submit exception (submitButtonState): a <button>'s type as HTML reads it (a
+    // missing, empty or invalid type is "submit"), and a button's or input's form owner.
+    const buttonTypeDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLButtonElement.prototype, "type");
+    const buttonFormDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLButtonElement.prototype, "form");
+    const inputFormDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLInputElement.prototype, "form");
     if (
       typeof inputValueDescriptor?.get !== "function" ||
       typeof inputValueDescriptor.set !== "function" ||
@@ -258,6 +264,9 @@ function installProtectedBrowserWorld(input: Readonly<{
       typeof optionSelectedDescriptor.set !== "function" ||
       typeof optionValueDescriptor?.get !== "function" ||
       typeof optionDisabledDescriptor?.get !== "function" ||
+      typeof buttonTypeDescriptor?.get !== "function" ||
+      typeof buttonFormDescriptor?.get !== "function" ||
+      typeof inputFormDescriptor?.get !== "function" ||
       typeof nativeDispatchEvent !== "function" ||
       typeof nativeMatches !== "function" ||
       typeof NativeMouseEvent !== "function" ||
@@ -291,6 +300,9 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeOptionSelectedSet = optionSelectedDescriptor.set;
     const nativeOptionValueGet = optionValueDescriptor.get;
     const nativeOptionDisabledGet = optionDisabledDescriptor.get;
+    const nativeButtonTypeGet = buttonTypeDescriptor.get;
+    const nativeButtonFormGet = buttonFormDescriptor.get;
+    const nativeInputFormGet = inputFormDescriptor.get;
     const limits = input.limits;
     // Compiled once at install; a pattern that does not compile exposes no capability.
     const attachmentFileNamePattern = new RegExp(limits.attachmentFileNamePattern, "u");
@@ -2664,6 +2676,12 @@ function installProtectedBrowserWorld(input: Readonly<{
     //   Fill filled on this page, when what is added or removed there holds no control;
     // - an attribute changing on an element that is no control and no field's choice, inside another
     //   field's own widget: its #130 box (fieldOwnBox), or a react-select's own container.
+    // Two more (2026-12-05, after the Figma run's OUTSIDE_CHANGE_FORM: Greenhouse's Cloudflare
+    // Turnstile, and the Submit button it enables, at the end of the form):
+    // - the disabled, aria-disabled or class of a submit button of the file's own form
+    //   (submitButtonState);
+    // - any change in a silent box of the form: an element outside every field, holding no control
+    //   but hidden inputs and no shown text (silentBox).
     // Everything else outside the group still counts: a text or element change in another widget
     // (its shown value included), anything in <head>, the rest of the form or the page.
     type ChipCheck = (typeof PROTECTED_CHIP_CHECKS)[number];
@@ -2954,10 +2972,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     // Anything else did not: a target elsewhere, or out of the page from anywhere else. A node moved
     // into the group from elsewhere is caught by its removal there.
     //
-    // The two exceptions (see AttachmentWatch): announcements in a filled react-select's live
-    // regions; and an attribute on an element that is no control, no field's choice and not in a
-    // react-select's shown value, inside another field's own widget. Anything else is classed by
-    // where it happened: <head>, another field's widget, the rest of the form, the rest of the page.
+    // The exceptions (see AttachmentWatch): announcements in a filled react-select's live regions;
+    // an attribute on an element that is no control, no field's choice and not in a react-select's
+    // shown value, inside another field's own widget; the file's form's Submit state; and a silent
+    // box of the form. Anything else is classed by where it happened: <head>, another field's
+    // widget, the rest of the form, the rest of the page.
     const isControlElement = [(context: OperationContext, node: Node): boolean => {
       charge(context);
       return node instanceof NativeHTMLInputElement ||
@@ -3039,6 +3058,86 @@ function installProtectedBrowserWorld(input: Readonly<{
       if (watch.liveRegions.some((region) => isInsideElement(context, element, region))) return false;
       return watch.widgetBoxes.some((box) => isInsideElement(context, element, box));
     }][0];
+    // Submit's own state (2026-12-05, after the Figma run's OUTSIDE_CHANGE_FORM): Greenhouse renders
+    // its Submit button disabled until Cloudflare Turnstile completes, so the button's disabled,
+    // aria-disabled and class flip on Cloudflare's timing, whatever Fill does. Only exactly those
+    // three attributes, with no namespace, on a submit button (a <button> whose type reads "submit",
+    // an <input> of type submit or image) inside the file's own form and owned by it, that is no
+    // field's element, holds none, and neither is nor holds the upload's group. Its text, any other
+    // attribute and any other button still count.
+    const submitStateAttributes = new Set(["disabled", "aria-disabled", "class"]);
+    const submitButtonState = [(context: OperationContext, watch: AttachmentWatch, record: MutationRecord): boolean => {
+      if (
+        record.type !== "attributes" ||
+        record.attributeNamespace !== null ||
+        record.attributeName === null ||
+        !submitStateAttributes.has(record.attributeName)
+      ) return false;
+      const element = record.target;
+      let owner: unknown;
+      if (element instanceof NativeHTMLButtonElement) {
+        if (nativeApply(nativeButtonTypeGet, element, []) !== "submit") return false;
+        owner = nativeApply(nativeButtonFormGet, element, []);
+      } else if (element instanceof NativeHTMLInputElement) {
+        // The type as HTML reads it, read as attachmentSurroundings reads it: nativeInputTypeGet is
+        // the atomic writer's own.
+        const kind = element.type;
+        if (kind !== "submit" && kind !== "image") return false;
+        owner = nativeApply(nativeInputFormGet, element, []);
+      } else {
+        return false;
+      }
+      if (owner !== watch.form || !isInsideElement(context, element, watch.form)) return false;
+      if (isInsideElement(context, watch.group, element)) return false;
+      for (const field of watch.fieldElements) {
+        charge(context);
+        if (isInsideElement(context, field, element)) return false;
+      }
+      return true;
+    }][0];
+    // A silent box (2026-12-05, after the Figma run's OUTSIDE_CHANGE_FORM): Cloudflare Turnstile
+    // draws its widget into its own box at the end of Greenhouse's form (a wrapper, an iframe, a
+    // hidden response input) and restyles it on Cloudflare's timing. A change counts as in a silent
+    // box when its target element (a text change's parent element) B, as the page is when the
+    // change is judged, is inside the file's own form and not the form itself; the part of the form
+    // B is in (B, or its ancestor right below the form) holds no field's element and neither is nor
+    // holds the upload's group, so B is outside every field and its widget (a dropdown Fill didn't
+    // fill, emptying its own live regions, still counts); and B's own tree holds no native control
+    // but <input type="hidden">, no style sheet or form-owner rewiring (isStructuralSurface), no
+    // open shadow root and no shown text (groupTextNodes, rendered). Only B itself is judged, never
+    // a larger box around it. A closed shadow root inside B is allowed: what it holds is the
+    // widget's own (Turnstile's iframe), never the form's, and the world never reads into it; an
+    // open one could hold the form's own controls or text, so it rules B out.
+    const silentBox = [(context: OperationContext, watch: AttachmentWatch, record: MutationRecord): boolean => {
+      const box = record.type === "characterData" ? record.target.parentNode : record.target;
+      if (!(box instanceof NativeElement) || box === watch.form) return false;
+      let part: Element = box;
+      for (let parent = composedParent(box); parent !== watch.form; parent = composedParent(part)) {
+        charge(context);
+        if (!(parent instanceof NativeElement)) return false;
+        part = parent;
+      }
+      if (isInsideElement(context, watch.group, part)) return false;
+      for (const field of watch.fieldElements) {
+        charge(context);
+        if (isInsideElement(context, field, part)) return false;
+      }
+      const walker = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT);
+      for (let node: Node | null = box; node; node = walker.nextNode()) {
+        charge(context);
+        if (!(node instanceof NativeElement)) return false;
+        if (node.shadowRoot !== null || isStructuralSurface(context, node)) return false;
+        if (
+          isControlElement(context, node) &&
+          !(node instanceof NativeHTMLInputElement && node.type === "hidden")
+        ) return false;
+      }
+      for (const { holder } of groupTextNodes(context, box)) {
+        charge(context);
+        if (isRenderedElement(context, holder)) return false;
+      }
+      return true;
+    }][0];
     const outsideKind = [(context: OperationContext, watch: AttachmentWatch, target: Node): ChipCheck => {
       const head = document.head;
       if (head !== null && isInsideElement(context, target, head)) return "OUTSIDE_CHANGE_HEAD";
@@ -3070,7 +3169,12 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
         }
         if (takenOutInside && !record.target.isConnected) continue;
-        if (liveRegionText(context, watch, record) || widgetAttributeChurn(context, watch, record)) continue;
+        if (
+          liveRegionText(context, watch, record) ||
+          widgetAttributeChurn(context, watch, record) ||
+          submitButtonState(context, watch, record) ||
+          silentBox(context, watch, record)
+        ) continue;
         watch.outside = outsideKind(context, watch, record.target);
         return;
       }

@@ -499,6 +499,80 @@ test("a chip with the right name, while the page also changed something outside 
   }
 });
 
+// The Figma run's OUTSIDE_CHANGE_FORM (2026-12-05): Cloudflare Turnstile at the end of
+// Greenhouse's form renders, completes or expires on its own timing, and Submit's disabled state
+// follows it. Neither is a change to any answer, control or the form's shape.
+async function formEnd(fixture: Fixture): Promise<Readonly<{ submitEnabled: boolean; turnstileRendered: boolean }>> {
+  return fixture.page.evaluate(() => {
+    const submit = document.querySelector(".application--submit [data-submit]") as HTMLButtonElement;
+    const box = document.querySelector(".application--turnstile");
+    return {
+      submitEnabled: !submit.disabled && submit.getAttribute("aria-disabled") === "false" && !submit.classList.contains("btn__disabled"),
+      turnstileRendered: box?.querySelector("div > iframe") !== null && box?.querySelector('input[type="hidden"][name="cf-turnstile-response"]') !== null
+    };
+  });
+}
+
+test("Turnstile rendering at the end of the form, or Submit flipping as it completes, while the file uploads: the résumé is FILLED and Fill goes on", async () => {
+  const cases = [
+    ["turnstile-enables-submit", "Submit's disabled, aria-disabled and class flip", { submitEnabled: true, turnstileRendered: false }],
+    ["turnstile-renders", "Turnstile's widget renders and is restyled", { submitEnabled: false, turnstileRendered: true }],
+    ["turnstile-completes", "both, Submit as the chip shows", { submitEnabled: true, turnstileRendered: true }]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, expected]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      assert.deepEqual(await formEnd(fixture), { submitEnabled: false, turnstileRendered: false }, `${label}: before`);
+      assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FILLED" }, label);
+      assert.equal(await chipText(fixture, "resume"), "Sam-Synthetic-Resume.docx", label);
+      assert.deepEqual(await formEnd(fixture), expected, `${label}: the page did change`);
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FILLED" }, `${label}: the next answer is still written`);
+      assert.equal(await value(fixture, "question_1002"), WHY_ANSWER.value, label);
+      assert.deepEqual((await uploads(fixture)).map((upload) => upload.name), ["Sam-Synthetic-Resume.docx"], label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
+test("any other change at the end of the form while the file uploads still fails the résumé closed, with where", async () => {
+  const cases = [
+    ["turnstile-shows-text", "shown text in Turnstile's box", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-adds-input", "a text input in Turnstile's box", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-adds-select", "a <select> in Turnstile's box", "OUTSIDE_CHANGE_FORM"],
+    ["submit-formaction", "Submit's formaction", "OUTSIDE_CHANGE_FORM"],
+    ["submit-hidden", "Submit hidden", "OUTSIDE_CHANGE_FORM"],
+    ["submit-style", "Submit's style", "OUTSIDE_CHANGE_FORM"],
+    ["submit-text", "Submit's text", "OUTSIDE_CHANGE_FORM"],
+    ["plain-button-disables", "a type=button button disabled", "OUTSIDE_CHANGE_FORM"],
+    ["field-shell-attribute", "a text-free box around a field's input", "OUTSIDE_CHANGE_FORM"],
+    ["silent-box-holds-upload", "a text-free box around the upload's own group", "OUTSIDE_CHANGE_FORM"],
+    // Not Submit-state: whichever outside code it gets.
+    ["other-form-submit-disables", "a submit button of another form disabled", /^OUTSIDE_CHANGE_/u],
+    ["loose-submit-disables", "a submit button outside every form disabled", /^OUTSIDE_CHANGE_/u]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, chipCheck]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      const { result } = await sealed.writeUntilSettled(RESUME, RESUME_FILE) as { result: WriteResult & { chipCheck?: string; chipShown?: boolean } };
+      if (typeof chipCheck === "string") {
+        assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true }, label);
+      } else {
+        assert.equal(result.status, "FAILED", label);
+        assert.equal(result.reason, "WRITE_FAILED", label);
+        assert.match(result.chipCheck ?? "", chipCheck, label);
+      }
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
 // Security review F1: an earlier answer rewritten by the page while the file uploads (its own input
 // event, no change to the reading's text) must not end in a clean FILLED.
 test("an earlier answer the page rewrites while the file uploads fails the résumé closed, and nothing more is written", async () => {
