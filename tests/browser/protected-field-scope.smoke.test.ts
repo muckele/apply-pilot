@@ -499,6 +499,166 @@ test("a chip with the right name, while the page also changed something outside 
   }
 });
 
+// The Figma run's OUTSIDE_CHANGE_FORM (2026-12-05): Cloudflare Turnstile at the end of
+// Greenhouse's form renders, completes or expires on its own timing, and Submit's disabled state
+// follows it. Neither is a change to any answer, control or the form's shape.
+async function formEnd(fixture: Fixture): Promise<Readonly<{ submitEnabled: boolean; turnstileRendered: boolean }>> {
+  return fixture.page.evaluate(() => {
+    const submit = document.querySelector(".application--submit [data-submit]") as HTMLButtonElement;
+    const box = document.querySelector(".application--turnstile");
+    return {
+      submitEnabled: !submit.disabled && submit.getAttribute("aria-disabled") === "false" && !submit.classList.contains("btn__disabled"),
+      // Turnstile's light DOM exactly: the box styled, a bare wrapper, a bare and empty closed-shadow
+      // iframe host, the hidden response input holding the token, and no light-DOM iframe.
+      turnstileRendered: (() => {
+        const wrapper = box?.firstElementChild;
+        const host = wrapper?.firstElementChild;
+        const response = wrapper?.querySelector('input[type="hidden"][name="cf-turnstile-response"]');
+        return box?.hasAttribute("style") === true &&
+          wrapper instanceof HTMLDivElement && wrapper.attributes.length === 0 &&
+          host instanceof HTMLDivElement && host.attributes.length === 0 && host.childNodes.length === 0 &&
+          response instanceof HTMLInputElement && response.value === "synthetic-token" &&
+          box?.querySelector("iframe") === null;
+      })()
+    };
+  });
+}
+
+test("Turnstile rendering at the end of the form, or Submit flipping as it completes, while the file uploads: the résumé is FILLED and Fill goes on", async () => {
+  const cases = [
+    ["turnstile-enables-submit", "Submit's disabled, aria-disabled and class flip", { submitEnabled: true, turnstileRendered: false }],
+    ["turnstile-renders", "Turnstile's widget renders, its token is set and its box restyled", { submitEnabled: false, turnstileRendered: true }],
+    ["turnstile-completes", "both, Submit as the chip shows", { submitEnabled: true, turnstileRendered: true }]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, expected]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      assert.deepEqual(await formEnd(fixture), { submitEnabled: false, turnstileRendered: false }, `${label}: before`);
+      assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FILLED" }, label);
+      assert.equal(await chipText(fixture, "resume"), "Sam-Synthetic-Resume.docx", label);
+      assert.deepEqual(await formEnd(fixture), expected, `${label}: the page did change`);
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FILLED" }, `${label}: the next answer is still written`);
+      assert.equal(await value(fixture, "question_1002"), WHY_ANSWER.value, label);
+      assert.deepEqual((await uploads(fixture)).map((upload) => upload.name), ["Sam-Synthetic-Resume.docx"], label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
+test("any other change at the end of the form while the file uploads still fails the résumé closed, with where", async () => {
+  const cases = [
+    ["turnstile-shows-text", "shown text in Turnstile's box", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-adds-input", "a text input in Turnstile's box", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-adds-select", "a <select> in Turnstile's box", "OUTSIDE_CHANGE_FORM"],
+    ["submit-formaction", "Submit's formaction", "OUTSIDE_CHANGE_FORM"],
+    ["submit-hidden", "Submit hidden", "OUTSIDE_CHANGE_FORM"],
+    ["submit-style", "Submit's style", "OUTSIDE_CHANGE_FORM"],
+    ["submit-text", "Submit's text", "OUTSIDE_CHANGE_FORM"],
+    ["plain-button-disables", "a type=button button disabled", "OUTSIDE_CHANGE_FORM"],
+    ["field-shell-attribute", "a text-free box around a field's input", "OUTSIDE_CHANGE_FORM"],
+    ["silent-box-holds-upload", "a text-free box around the upload's own group", "OUTSIDE_CHANGE_FORM"],
+    // Not Submit-state: whichever outside code it gets.
+    ["other-form-submit-disables", "a submit button of another form disabled", /^OUTSIDE_CHANGE_/u],
+    ["loose-submit-disables", "a submit button outside every form disabled", /^OUTSIDE_CHANGE_/u]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, chipCheck]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      const { result } = await sealed.writeUntilSettled(RESUME, RESUME_FILE) as { result: WriteResult & { chipCheck?: string; chipShown?: boolean } };
+      if (typeof chipCheck === "string") {
+        assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true }, label);
+      } else {
+        assert.equal(result.status, "FAILED", label);
+        assert.equal(result.reason, "WRITE_FAILED", label);
+        assert.match(result.chipCheck ?? "", chipCheck, label);
+      }
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
+// The security review of 8dc2e54 (2026-12-05, N1–N5): each of its repros that the narrowed rules
+// close fails the résumé closed again. One repro stays FILLED by design and has no case here: a
+// <div> or <span> showing text from a closed shadow root in Turnstile's box. The world can't see
+// into a closed shadow root, or even tell that an element hosts one, and Turnstile's own iframe
+// host is such an element (an accepted limit, see silentBox).
+test("the security review's repros at the end of the form still fail the résumé closed", async () => {
+  const cases = [
+    ["turnstile-custom-element-text", "N1: text in a custom (hyphenated) element", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-image-alt", "N1: an image's alt text", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-after-text", "N1: ::after text a page rule shows for an attribute", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-revealed-text", "N1: text added hidden and shown later by a CSS animation", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-slot", "N1: a <slot> added in an open shadow tree shows its host's text", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-busy-spinner", "N3: a busy spinner (role=progressbar, aria-busy)", "OUTSIDE_CHANGE_FORM"],
+    ["field-part-button-class", "N2: a typeless button in another field's own part changes its class", "OUTSIDE_CHANGE_FORM"],
+    ["submit-after-text", "N2: an enabled Submit's class shows ::after text", "OUTSIDE_CHANGE_FORM"],
+    ["submit-disables", "N4: an enabled Submit is disabled", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-answer-name", "N5: a hidden input named like an answer", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-text-cleared", "a text change in Turnstile's box that leaves only white space", "OUTSIDE_CHANGE_FORM"],
+    ["second-submit-class", "a second, enabled submit button's class", "OUTSIDE_CHANGE_FORM"],
+    // A light-DOM iframe is no part of Turnstile's light DOM. The reader also refuses a shown iframe
+    // in the form, so the chip may fail as the form lost instead.
+    ["turnstile-light-iframe", "N7: a light-DOM iframe in Turnstile's box", /^(OUTSIDE_CHANGE_FORM|CANDIDATE_LOST)$/u]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, chipCheck]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      const { result } = await sealed.writeUntilSettled(RESUME, RESUME_FILE) as { result: WriteResult & { chipCheck?: string; chipShown?: boolean } };
+      if (typeof chipCheck === "string") {
+        assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true }, label);
+      } else {
+        assert.equal(result.status, "FAILED", label);
+        assert.equal(result.reason, "WRITE_FAILED", label);
+        assert.match(result.chipCheck ?? "", chipCheck, label);
+      }
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
+// The security re-review of faf23ea (2026-12-05, M1–M3): a silent box's elements are also judged
+// by their own computed style, a hidden input there may share no name with any of the form's
+// controls, and every element from the changed one up to its part of the form is a <div> or
+// <span>. A silent element styled to draw anything beyond those checks stays an accepted limit.
+test("the security re-review's repros at the end of the form still fail the résumé closed", async () => {
+  const cases = [
+    ["turnstile-list-marker", "M1: a list-item marker string", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-background-image", "M1: a background image of text", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-content-image", "M1: an image of text as the element's own content", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-list-style-image", "M1: a list style image", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-border-image", "M1: a border image", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-before-marker", "M1: an empty ::before made a list item, its marker a string", "OUTSIDE_CHANGE_FORM"],
+    ["turnstile-group-name", "M2: a hidden input named like a control in the upload's own group", "OUTSIDE_CHANGE_FORM"],
+    ["submit-spinner", "M3: a text-free span inside Submit restyled as a spinner", "OUTSIDE_CHANGE_FORM"]
+  ] as const;
+  await Promise.all(cases.map(async ([upload, label, chipCheck]) => {
+    const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
+    try {
+      const sealed = await readAndSeal(fixture);
+      assert.deepEqual(
+        (await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result,
+        { status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true },
+        label
+      );
+      assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
+      await assertNothingElse(fixture);
+    } finally {
+      await close(fixture);
+    }
+  }));
+});
+
 // Security review F1: an earlier answer rewritten by the page while the file uploads (its own input
 // event, no change to the reading's text) must not end in a clean FILLED.
 test("an earlier answer the page rewrites while the file uploads fails the résumé closed, and nothing more is written", async () => {

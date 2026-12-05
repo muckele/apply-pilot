@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Apply Pilot",
-  "version": "0.2.8",
+  "version": "0.2.9",
   "description": "Save job posts, and fill the application forms you open from Apply Pilot. You press Submit; Apply Pilot never does.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAoizAZUPBRUPz74sbu6cnTD/bVJUBO0RbEaIb3yiTodaFQGp6UwKH81HTIqcWT/UlILaw2JpTW3niYrdy593nC40kEmVoY9abCKPLYR71PQRAJMmEVycJV5xQnr7/zKv85yXElzvh4gBw6wAu6MR8PXUnKVdTaARyXsETk9GQvhbU3EsyiD64UZYmWrY7ha4NqfI58Op43y1mFu6/D0tr6RAW9PRCFBWb0HUjRVOMCuCtWRv3Ozdu/06rPa2WPxYs3VlHaRHlLUm8u5SFayBiTWemag1Jxbnu5IU+Ck2f7qQdqp2L++o56h93YPTlPkMl0EpclZJMJPC23VxKS67vNQIDAQAB",
   "minimum_chrome_version": "116",

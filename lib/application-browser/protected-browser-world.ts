@@ -175,6 +175,7 @@ function installProtectedBrowserWorld(input: Readonly<{
     const NativeHTMLSelectElement = HTMLSelectElement;
     const NativeHTMLOptionElement = HTMLOptionElement;
     const NativeHTMLFormElement = HTMLFormElement;
+    const NativeHTMLButtonElement = HTMLButtonElement;
     const NativeEvent = Event;
     // The location typeahead's one activation (pointerdown, mousedown, mouseup, click) on the
     // one matching option. Nothing else is ever sent a pointer or mouse event.
@@ -229,6 +230,12 @@ function installProtectedBrowserWorld(input: Readonly<{
     const optionSelectedDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLOptionElement.prototype, "selected");
     const optionValueDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLOptionElement.prototype, "value");
     const optionDisabledDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLOptionElement.prototype, "disabled");
+    // The chip rule's Submit and silent-box exceptions (submitButtonState, silentBox): a <button>'s
+    // type as HTML reads it (a missing, empty or invalid type is "submit") and its own disabled
+    // state, and an element's ::before and ::after content.
+    const buttonTypeDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLButtonElement.prototype, "type");
+    const buttonDisabledDescriptor = nativeGetOwnPropertyDescriptor(NativeHTMLButtonElement.prototype, "disabled");
+    const nativeGetComputedStyle = protectedWindow.getComputedStyle;
     if (
       typeof inputValueDescriptor?.get !== "function" ||
       typeof inputValueDescriptor.set !== "function" ||
@@ -258,6 +265,9 @@ function installProtectedBrowserWorld(input: Readonly<{
       typeof optionSelectedDescriptor.set !== "function" ||
       typeof optionValueDescriptor?.get !== "function" ||
       typeof optionDisabledDescriptor?.get !== "function" ||
+      typeof buttonTypeDescriptor?.get !== "function" ||
+      typeof buttonDisabledDescriptor?.get !== "function" ||
+      typeof nativeGetComputedStyle !== "function" ||
       typeof nativeDispatchEvent !== "function" ||
       typeof nativeMatches !== "function" ||
       typeof NativeMouseEvent !== "function" ||
@@ -291,6 +301,8 @@ function installProtectedBrowserWorld(input: Readonly<{
     const nativeOptionSelectedSet = optionSelectedDescriptor.set;
     const nativeOptionValueGet = optionValueDescriptor.get;
     const nativeOptionDisabledGet = optionDisabledDescriptor.get;
+    const nativeButtonTypeGet = buttonTypeDescriptor.get;
+    const nativeButtonDisabledGet = buttonDisabledDescriptor.get;
     const limits = input.limits;
     // Compiled once at install; a pattern that does not compile exposes no capability.
     const attachmentFileNamePattern = new RegExp(limits.attachmentFileNamePattern, "u");
@@ -2664,6 +2676,15 @@ function installProtectedBrowserWorld(input: Readonly<{
     //   Fill filled on this page, when what is added or removed there holds no control;
     // - an attribute changing on an element that is no control and no field's choice, inside another
     //   field's own widget: its #130 box (fieldOwnBox), or a react-select's own container.
+    // Two more (2026-12-05, after the Figma run's OUTSIDE_CHANGE_FORM: Greenhouse's Cloudflare
+    // Turnstile, and the Submit button it enables, at the end of the form):
+    // - the disabled, aria-disabled or class of the file's form's default button, outside every
+    //   field, once it reads enabled (submitButtonState);
+    // - a change that is no text change in a silent box of the form: an element outside every field,
+    //   inside only <div> and <span> up to the form, whose own light tree is only <div>, <span> and
+    //   hidden inputs named like none of the form's controls, with no text, no role, title or
+    //   aria-* attribute, no generated text and nothing drawn of its own (silentBox, with its
+    //   accepted limits).
     // Everything else outside the group still counts: a text or element change in another widget
     // (its shown value included), anything in <head>, the rest of the form or the page.
     type ChipCheck = (typeof PROTECTED_CHIP_CHECKS)[number];
@@ -2684,6 +2705,10 @@ function installProtectedBrowserWorld(input: Readonly<{
       // The group's own text before the write: anything else new beside the file's name means the
       // widget isn't done (security review F2).
       readonly textBefore: ReadonlySet<string>;
+      // Whether the page held an image button when the write began (worked out once per write, not
+      // per change: security re-review M5). One the page adds while the file uploads is itself a
+      // change, judged as any other.
+      readonly imageButton: boolean;
       // Nodes a change inside the group took out of it.
       readonly removedInside: Set<Node>;
       // The first change or event outside the group, by kind; null while there is none.
@@ -2954,10 +2979,11 @@ function installProtectedBrowserWorld(input: Readonly<{
     // Anything else did not: a target elsewhere, or out of the page from anywhere else. A node moved
     // into the group from elsewhere is caught by its removal there.
     //
-    // The two exceptions (see AttachmentWatch): announcements in a filled react-select's live
-    // regions; and an attribute on an element that is no control, no field's choice and not in a
-    // react-select's shown value, inside another field's own widget. Anything else is classed by
-    // where it happened: <head>, another field's widget, the rest of the form, the rest of the page.
+    // The exceptions (see AttachmentWatch): announcements in a filled react-select's live regions;
+    // an attribute on an element that is no control, no field's choice and not in a react-select's
+    // shown value, inside another field's own widget; the file's form's Submit state; and a silent
+    // box of the form. Anything else is classed by where it happened: <head>, another field's
+    // widget, the rest of the form, the rest of the page.
     const isControlElement = [(context: OperationContext, node: Node): boolean => {
       charge(context);
       return node instanceof NativeHTMLInputElement ||
@@ -3039,6 +3065,186 @@ function installProtectedBrowserWorld(input: Readonly<{
       if (watch.liveRegions.some((region) => isInsideElement(context, element, region))) return false;
       return watch.widgetBoxes.some((box) => isInsideElement(context, element, box));
     }][0];
+    // The part of the file's form an element is in (the element, or its ancestor right below the
+    // form, across open shadow roots and slots) holds no field's element and neither is nor holds
+    // the upload's group: the element is outside every field and its widget. Greenhouse's form holds
+    // every field in its .application--questions parts; Submit and Turnstile sit in their own.
+    const inFieldFreePart = [(context: OperationContext, watch: AttachmentWatch, element: Element): boolean => {
+      if (element === watch.form) return false;
+      let part: Element = element;
+      for (let parent = composedParent(element); parent !== watch.form; parent = composedParent(part)) {
+        charge(context);
+        if (!(parent instanceof NativeElement)) return false;
+        part = parent;
+      }
+      if (isInsideElement(context, watch.group, part)) return false;
+      for (const field of watch.fieldElements) {
+        charge(context);
+        if (isInsideElement(context, field, part)) return false;
+      }
+      return true;
+    }][0];
+    // No text a style sheet generates on the element: its ::before and ::after content is none,
+    // normal or "", and an empty one is no list item (its marker can be any string: security
+    // re-review M1).
+    const noGeneratedContent = [(context: OperationContext, element: Element): boolean => {
+      for (const pseudo of ["::before", "::after"]) {
+        charge(context);
+        const style = nativeGetComputedStyle(element, pseudo);
+        const content = style.content;
+        chargeString(context, content);
+        if (content === "none" || content === "normal") continue;
+        if (content !== "\"\"" && content !== "") return false;
+        const display = style.display;
+        chargeString(context, display);
+        if (display.includes("list-item")) return false;
+      }
+      return true;
+    }][0];
+    // Nothing the element draws of its own beyond its box (security re-review M1): no list item (a
+    // marker can be any string), no background, border or list-style image (an image of text), and
+    // no content of its own (content: url() replaces the element with an image).
+    const drawsNothingOfItsOwn = [(context: OperationContext, element: Element): boolean => {
+      charge(context);
+      const style = nativeGetComputedStyle(element);
+      const display = style.display;
+      chargeString(context, display);
+      if (display.includes("list-item")) return false;
+      for (const image of [style.backgroundImage, style.borderImageSource, style.listStyleImage]) {
+        charge(context);
+        chargeString(context, image);
+        if (image !== "none") return false;
+      }
+      const content = style.content;
+      chargeString(context, content);
+      return content === "normal" || content === "none";
+    }][0];
+    // Submit's own state (2026-12-05, after the Figma run's OUTSIDE_CHANGE_FORM; narrowed after its
+    // security review, N2 and N4): Greenhouse renders its Submit button disabled until Cloudflare
+    // Turnstile completes, so the button's disabled, aria-disabled and class flip on Cloudflare's
+    // timing, whatever Fill does. Excused only: exactly one of those three attributes, with no
+    // namespace, on the file's form's default button (the first submit button in tree order among
+    // the form's own controls), a <button>, in a part of the form outside every field
+    // (inFieldFreePart), that reads enabled when judged (not disabled, itself or by a fieldset, and
+    // aria-disabled not "true": Turnstile completing, never Submit turning off) and has no generated
+    // text. A page that held an image button anywhere when the write began gets no exception (the
+    // form's controls leave image buttons out, so its default button can't be told). Submit's text,
+    // any other attribute and any other button still count.
+    const submitStateAttributes = new Set(["disabled", "aria-disabled", "class"]);
+    const pageHasImageButton = [(context: OperationContext): boolean => {
+      const imageButtons = document.querySelectorAll("input[type=\"image\" i]");
+      charge(context, imageButtons.length + 1);
+      return imageButtons.length > 0;
+    }][0];
+    const submitButtonState = [(context: OperationContext, watch: AttachmentWatch, record: MutationRecord): boolean => {
+      if (
+        record.type !== "attributes" ||
+        record.attributeNamespace !== null ||
+        record.attributeName === null ||
+        !submitStateAttributes.has(record.attributeName)
+      ) return false;
+      const button = record.target;
+      if (!(button instanceof NativeHTMLButtonElement) || !(watch.form instanceof NativeHTMLFormElement)) return false;
+      charge(context);
+      if (watch.imageButton) return false;
+      let defaultButton: Element | null = null;
+      for (const member of nativeApply(nativeFormElementsGet, watch.form, []) as HTMLFormControlsCollection) {
+        charge(context);
+        if (
+          member instanceof NativeHTMLButtonElement
+            ? nativeApply(nativeButtonTypeGet, member, []) === "submit"
+            : member instanceof NativeHTMLInputElement && member.type === "submit"
+        ) {
+          defaultButton = member;
+          break;
+        }
+      }
+      if (button !== defaultButton || !inFieldFreePart(context, watch, button)) return false;
+      if (
+        nativeApply(nativeButtonDisabledGet, button, []) !== false ||
+        button.matches(":disabled") ||
+        ariaTokenFor(context, button, "aria-disabled") === "true"
+      ) return false;
+      return noGeneratedContent(context, button);
+    }][0];
+    // A silent box (2026-12-05, after the Figma run's OUTSIDE_CHANGE_FORM; narrowed after its
+    // security review, N1, N3 and N5, and its re-review, M1–M3): Cloudflare Turnstile draws its
+    // widget into Greenhouse's box at the end of the form. Its whole light DOM is that box (given a
+    // style), a plain wrapper <div>, a plain <div> in it that hosts a closed shadow root (the
+    // iframe), and an <input type="hidden" name="cf-turnstile-response">. A change counts as in a
+    // silent box when it is no text change (a characterData record never is), its target element B
+    // is in a part of the form outside every field (inFieldFreePart), every element from B's parent
+    // up to and including that part is a <div> or a <span> (never inside a button, a label, a
+    // slot…), and, as the page is when the change is judged, B and every element in its own light
+    // tree (never entering a shadow root):
+    // - is a <div>, a <span> or an <input type="hidden">, and nothing else (no iframe, image, svg,
+    //   custom element, slot, template, style, progress…);
+    // - carries no role, no title and no aria-* attribute, and rewires no form owner;
+    // - hosts no open shadow root;
+    // - has no ::before or ::after text (noGeneratedContent);
+    // - draws nothing of its own: no list item, no background, border or list-style image, no
+    //   content of its own (drawsNothingOfItsOwn);
+    // - as a hidden input, shares no name with any field's control or choice, or with any other of
+    //   the form's own controls;
+    // and no text node in that tree holds anything but white space, shown or hidden.
+    // Accepted limits (the world can't see or stop them, and a hostile page has other ways to the
+    // same end): what a closed shadow root holds, as the world can't even tell that an element hosts
+    // one (Turnstile's iframe host is such a <div>; a <div> or <span> showing text from a closed
+    // root there is excused too); a silent element styled to draw anything beyond those checks (e.g.
+    // via other CSS: shadows, coloured boxes, an image on an empty ::before or ::after), in place or
+    // over other content (the chip, an answer); text a style rule elsewhere (:has(), sibling
+    // selectors) shows because of an excused change; text or elements a change removes from a part
+    // of the form outside every field, as B is judged after it (a field removed still breaks the
+    // reading); and a custom field inside a closed shadow root, which the reader never sees.
+    const silentBox = [(context: OperationContext, watch: AttachmentWatch, record: MutationRecord): boolean => {
+      if (record.type === "characterData") return false;
+      const box = record.target;
+      if (!(box instanceof NativeElement) || !inFieldFreePart(context, watch, box)) return false;
+      for (let up = composedParent(box); up !== watch.form; up = composedParent(up)) {
+        charge(context);
+        if (!(up instanceof HTMLDivElement || up instanceof HTMLSpanElement)) return false;
+      }
+      const walker = document.createTreeWalker(box, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+      for (let node: Node | null = box; node; node = walker.nextNode()) {
+        charge(context);
+        if (node.nodeType === NativeNode.TEXT_NODE) {
+          const text = node.nodeValue ?? "";
+          chargeString(context, text);
+          if (text.trim().length > 0) return false;
+          continue;
+        }
+        if (!(node instanceof NativeElement)) return false;
+        const hiddenInput = node instanceof NativeHTMLInputElement && node.type === "hidden";
+        if (!(node instanceof HTMLDivElement || node instanceof HTMLSpanElement || hiddenInput)) return false;
+        if (node.shadowRoot !== null || isStructuralSurface(context, node)) return false;
+        for (const name of node.getAttributeNames()) {
+          charge(context);
+          chargeString(context, name);
+          if (name === "role" || name === "title" || name.startsWith("aria-")) return false;
+        }
+        const inputName = hiddenInput ? node.getAttribute("name") : null;
+        if (inputName !== null && inputName !== "") {
+          chargeString(context, inputName);
+          for (const field of watch.fieldElements) {
+            charge(context);
+            if (field.getAttribute("name") === inputName) return false;
+          }
+          // Any other of the form's own controls (security re-review M2), read through the native
+          // form.elements: the upload's own hidden inputs included.
+          if (!(watch.form instanceof NativeHTMLFormElement)) return false;
+          for (const member of nativeApply(nativeFormElementsGet, watch.form, []) as HTMLFormControlsCollection) {
+            charge(context);
+            if (member === node) continue;
+            const memberName = member.getAttribute("name");
+            if (memberName === null) continue;
+            chargeString(context, memberName);
+            if (memberName === inputName) return false;
+          }
+        }
+        if (!noGeneratedContent(context, node) || !drawsNothingOfItsOwn(context, node)) return false;
+      }
+      return true;
+    }][0];
     const outsideKind = [(context: OperationContext, watch: AttachmentWatch, target: Node): ChipCheck => {
       const head = document.head;
       if (head !== null && isInsideElement(context, target, head)) return "OUTSIDE_CHANGE_HEAD";
@@ -3070,7 +3276,12 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
         }
         if (takenOutInside && !record.target.isConnected) continue;
-        if (liveRegionText(context, watch, record) || widgetAttributeChurn(context, watch, record)) continue;
+        if (
+          liveRegionText(context, watch, record) ||
+          widgetAttributeChurn(context, watch, record) ||
+          submitButtonState(context, watch, record) ||
+          silentBox(context, watch, record)
+        ) continue;
         watch.outside = outsideKind(context, watch, record.target);
         return;
       }
@@ -5548,6 +5759,7 @@ function installProtectedBrowserWorld(input: Readonly<{
                 shownValues: surroundings.shownValues,
                 liveRegions: surroundings.liveRegions,
                 textBefore: attachmentGroup.textBefore,
+                imageButton: pageHasImageButton(context),
                 removedInside: new Set<Node>(),
                 outside: null,
                 inputDetached: false
