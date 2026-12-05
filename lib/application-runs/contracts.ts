@@ -8,9 +8,11 @@ import { z } from "zod";
 import {
   FILL_ERROR_CODES,
   FILL_STEP_RESULTS,
+  isAllowedStepChipCheck,
   isValidEvidenceStaleStopPattern,
   STOPPED_EARLY_FILL_ERRORS
 } from "@/lib/application-runs/fill-attempt-domain";
+import { FILL_CHIP_CHECKS } from "@/lib/application-runs/fill-document-delivery";
 import {
   MAX_FIELDS_TOTAL,
   MAX_FUTURE_OBSERVED_URL_CODE_POINTS
@@ -90,13 +92,20 @@ const fillStepKeySchema = z
     }
   });
 
+// chipCheck: why the file-chip rule didn't count a sent document (a closed code), only on a
+// FAILED / FILL_WRITE_FAILED step. Kept in that step's sent-document record; never an outcome.
 const fillFinalizationStepSchema = z
   .object({
     stepKey: fillStepKeySchema,
     result: z.enum(FILL_STEP_RESULTS),
-    errorCode: z.enum(FILL_ERROR_CODES).nullable()
+    errorCode: z.enum(FILL_ERROR_CODES).nullable(),
+    chipCheck: z.enum(FILL_CHIP_CHECKS).optional()
   })
-  .strict();
+  .strict()
+  .refine(isAllowedStepChipCheck, {
+    path: ["chipCheck"],
+    message: "A chip check belongs only to a FAILED / FILL_WRITE_FAILED step."
+  });
 
 const finalizeApplicationRunFillAttemptBodySchema = z
   .object({

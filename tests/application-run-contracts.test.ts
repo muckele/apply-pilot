@@ -418,3 +418,27 @@ test("fill FINALIZE and RECOVER_EXPIRED requests form one strict closed action c
     assert.equal(schema.safeParse(invalid).success, false, JSON.stringify(invalid));
   }
 });
+
+// 2026-12-04: a file step the world's chip rule couldn't count may say why, as one closed code, and
+// only on a FAILED / FILL_WRITE_FAILED step.
+test("a FINALIZE step may carry a chip check only on a FAILED / FILL_WRITE_FAILED step", () => {
+  const schema = contractSchema("applicationRunFillAttemptPatchBodySchema");
+  const stopped = {
+    action: "FINALIZE",
+    fillAttemptId: FILL_ATTEMPT_ID,
+    expectedStateVersion: 12,
+    outcome: "STOPPED_EARLY",
+    errorCode: "FILL_WRITE_FAILED",
+    steps: [{ stepKey: FILL_STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_WIDGET" }]
+  } as const;
+  assert.deepEqual(schema.parse(stopped), stopped);
+  for (const step of [
+    { stepKey: FILL_STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "Ada-Example-Resume.docx" },
+    { stepKey: FILL_STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: null },
+    { stepKey: FILL_STEP_KEY, result: "FAILED", errorCode: "FILL_UNEXPECTED_MUTATION", chipCheck: "BUSY" },
+    { stepKey: FILL_STEP_KEY, result: "FILLED", errorCode: null, chipCheck: "BUSY" },
+    { stepKey: FILL_STEP_KEY, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "BUSY", chipShown: true }
+  ]) {
+    assert.equal(schema.safeParse({ ...stopped, steps: [step] }).success, false, JSON.stringify(step));
+  }
+});

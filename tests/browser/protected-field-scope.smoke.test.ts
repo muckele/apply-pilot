@@ -5,6 +5,7 @@ import { after, before, test } from "node:test";
 import { chromium, type Browser, type BrowserContext, type Page } from "playwright";
 
 import { MISSING_CHROMIUM_MESSAGE } from "@/lib/application-browser/browser-runtime";
+import { PROTECTED_ATTACHMENT_SETTLE_QUIET_MS } from "@/lib/application-browser/protected-browser-world";
 import { applicationFormInspectionReportSchema } from "@/lib/application-runs/form-inspection";
 
 import {
@@ -75,6 +76,10 @@ async function readAndSeal(fixture: Fixture): Promise<Sealed> {
   const extracted = await fixture.world.call("verifyCandidate", { candidateId: sealed.candidateId }) as { status: string; report: unknown };
   assert.equal(extracted.status, "CURRENT");
   const report = applicationFormInspectionReportSchema.parse(extracted.report);
+  // A file is sent only once the page has settled (no DOM change or input event for
+  // PROTECTED_ATTACHMENT_SETTLE_QUIET_MS): these pages are quiet, so after this wait a file write's
+  // first call sends it, and each test sees the widget's own reaction at once.
+  await fixture.page.waitForTimeout(PROTECTED_ATTACHMENT_SETTLE_QUIET_MS + 100);
   const write = async (question: RegExp, proposal: unknown): Promise<WriteResult> => {
     const matches = sealed.bindings.filter((binding) => {
       const { form, section, field } = binding.sourceOrdinal;
@@ -450,23 +455,24 @@ test("a widget that replaces its input with a fresh one and shows the file's nam
 });
 
 test("no chip with the file's name alone (the upload hangs, is refused, names another file, or shows an error or 'Uploading…' beside it) fails the résumé closed after the wait", async () => {
+  // Each with the reason the chip rule records (never page text), and whether the name was shown.
   const cases = [
-    ["hangs", "a progress bar that never ends"],
-    ["refused", "a new empty input and an error note"],
-    ["other-name", "a chip naming another file"],
+    ["hangs", "a progress bar that never ends", "BUSY", false],
+    ["refused", "a new empty input and an error note", "NAME_NOT_SHOWN", false],
+    ["other-name", "a chip naming another file", "NAME_NOT_SHOWN", false],
     // Security review F2: the name beside new text the widget added is not done yet.
-    ["error-beside-name", "the name beside an error"],
-    ["uploading-beside-name", "the name beside 'Uploading…'"],
+    ["error-beside-name", "the name beside an error", "BUSY", true],
+    ["uploading-beside-name", "the name beside 'Uploading…'", "NEW_TEXT", true],
     // Security re-check R9: text that was there before the write but hidden is new once shown.
-    ["reveals-hidden-error", "the name beside an error note that was hidden before the write"]
+    ["reveals-hidden-error", "the name beside an error note that was hidden before the write", "NEW_TEXT", true]
   ] as const;
-  await Promise.all(cases.map(async ([upload, label]) => {
+  await Promise.all(cases.map(async ([upload, label, chipCheck, chipShown]) => {
     const fixture = await openForm({ resumeWidget: "greenhouse", upload, uploadMs: 300 });
     try {
       const sealed = await readAndSeal(fixture);
       const started = Date.now();
       const { result } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
-      assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED" }, label);
+      assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown }, label);
       assert.ok(Date.now() - started < 8_500, `${label}: settled within the wait`);
       // The candidate is gone: nothing more is written on this page.
       assert.deepEqual(await sealed.write(WHY, WHY_ANSWER), { status: "FAILED", reason: "CANDIDATE_INVALID" }, label);
@@ -481,7 +487,10 @@ test("a chip with the right name, while the page also changed something outside 
   const fixture = await openForm({ resumeWidget: "greenhouse", upload: "touches-outside", uploadMs: 300 });
   try {
     const sealed = await readAndSeal(fixture);
-    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FAILED", reason: "WRITE_FAILED" });
+    assert.deepEqual(
+      (await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result,
+      { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_PAGE", chipShown: true }
+    );
     await fixture.page.waitForSelector('[aria-labelledby="upload-label-resume"] .file-upload__filename');
     assert.equal(await chipText(fixture, "resume"), "Sam-Synthetic-Resume.docx", "the page did show the name");
     await assertNothingElse(fixture);
@@ -496,7 +505,10 @@ test("an earlier answer the page rewrites while the file uploads fails the résu
   const fixture = await openForm({ resumeWidget: "greenhouse", upload: "rewrites-answer", coverLetter: true, uploadMs: 400 });
   try {
     const sealed = await readAndSeal(fixture);
-    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FAILED", reason: "WRITE_FAILED" });
+    assert.deepEqual(
+      (await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result,
+      { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "OUTSIDE_EVENT", chipShown: true }
+    );
     assert.deepEqual(await sealed.write(COVER_LETTER, LETTER_FILE), { status: "FAILED", reason: "CANDIDATE_INVALID" });
     assert.deepEqual((await uploads(fixture)).map((upload) => upload.name), ["Sam-Synthetic-Resume.docx"]);
     await assertNothingElse(fixture);
@@ -527,7 +539,10 @@ test("the résumé's own caller gets WRITE_FAILED after its candidate is dropped
     // Mid-write, the candidate's reading is in flux: it is not current, and is dropped.
     assert.deepEqual(await dropped.world.call("verifyCandidate", { candidateId: sealed.candidateId }), { status: "INVALID" });
     assert.equal(await dropped.world.call("disposeCandidate", { candidateId: sealed.candidateId }), "MISSING");
-    assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "FAILED", reason: "WRITE_FAILED" });
+    assert.deepEqual(
+      await sealed.write(RESUME, RESUME_FILE),
+      { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "CANDIDATE_LOST", chipShown: false }
+    );
     // A new reading of the page is not held up by the old wait.
     const again = await readAndSeal(dropped);
     assert.deepEqual(await again.write(WHY, WHY_ANSWER), { status: "FILLED" });
@@ -548,7 +563,9 @@ test("the résumé's own caller gets WRITE_FAILED after its candidate is dropped
   }
 });
 
-test("a widget that also changes another question when it swaps its input fails closed at once", async () => {
+// The answer is final the moment the change is seen; Fill only waits (inside the same deadline) to
+// see whether the widget shows the file's name, which decides how the failure is worded.
+test("a widget that also changes another question when it swaps its input fails closed, whatever the chip then shows", async () => {
   const fixture = await openForm({
     resumeWidget: "greenhouse",
     script: `document.getElementById("resume").addEventListener("change", () => {
@@ -558,9 +575,9 @@ test("a widget that also changes another question when it swaps its input fails 
   });
   try {
     const sealed = await readAndSeal(fixture);
-    const { result, pendingAnswers } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
-    assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED" });
-    assert.equal(pendingAnswers, 0);
+    const { result } = await sealed.writeUntilSettled(RESUME, RESUME_FILE);
+    assert.deepEqual(result, { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_FORM", chipShown: true });
+    assert.equal(await chipText(fixture, "resume"), "Sam-Synthetic-Resume.docx");
     await assertNothingElse(fixture);
   } finally {
     await close(fixture);
@@ -605,7 +622,10 @@ test("the applicant's own key while Fill waits for the chip fails the résumé c
     const sealed = await readAndSeal(fixture);
     assert.deepEqual(await sealed.write(RESUME, RESUME_FILE), { status: "PENDING" });
     await fixture.page.keyboard.press("Shift");
-    assert.deepEqual((await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result, { status: "FAILED", reason: "WRITE_FAILED" });
+    assert.deepEqual(
+      (await sealed.writeUntilSettled(RESUME, RESUME_FILE)).result,
+      { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "APPLICANT", chipShown: true }
+    );
   } finally {
     await close(fixture);
   }

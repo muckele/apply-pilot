@@ -101,6 +101,23 @@ test("the counts read naturally for one, and for nothing left", () => {
   );
 });
 
+// 2026-12-04, the Figma run: the only stop was the last step, the résumé, whose upload showed the
+// file's name. The note names it among the fields to check; it doesn't say Fill stopped partway.
+test("a stop only at a last résumé that shows its name: the note asks to check it, never 'stopped partway' or a code", () => {
+  const state = filled({ [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED", [key("e")]: "FAILED" }, "FILL_WRITE_FAILED");
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = { ...state.outcome, fieldChecks: { [key("e")]: "NEW_TEXT" }, lastFileUnconfirmed: true };
+  const note = noteFor(state);
+  assert.ok(note);
+  assert.equal(note.tone, "ok");
+  assert.equal(note.message, "Apply Pilot filled 4 answers. 1 is left for you; it's outlined. Check everything, then press Submit.");
+  assert.deepEqual(note.leftForYou, ["Resume"]);
+  assert.equal(JSON.stringify(note).includes("OUTSIDE_CHANGE"), false, "no code on the employer's page");
+  // Without that, the same stop is a stop.
+  state.outcome = { ...state.outcome, lastFileUnconfirmed: undefined };
+  assert.match(noteFor(state)?.message ?? "", /stopped partway because the form changed/);
+});
+
 test("a stopped Fill, a gate, a failure or the wrong page is one plain sentence with what to do", () => {
   const stopped = noteFor(filled({ [key("a")]: "FILLED" }, "FILL_TARGET_TRUST_LOST"));
   assert.equal(stopped?.tone, "wait");

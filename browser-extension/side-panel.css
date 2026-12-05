@@ -51,4 +51,8 @@ button:disabled { cursor: wait; opacity: .55; }
 .chip.state-KEPT_YOURS { background: #e0f2fe; color: #075985; }
 .chip.state-LEFT_FOR_YOU { background: #fef3c7; color: #78350f; }
 .chip.ai { background: #e0e7ff; color: #3730a3; }
+.developer { margin-top: 18px; color: #64748b; font-size: 11px; }
+.developer summary { cursor: pointer; font-weight: 700; }
+.developer ul { margin: 6px 0 0; padding-left: 16px; }
+.developer li { margin: 2px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
 .hidden { display: none; }

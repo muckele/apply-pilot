@@ -169,6 +169,43 @@ test("a field-only failure (FIELD_UNVERIFIED) fails that field and the Fill goes
   }
 });
 
+// 2026-12-04, the Figma run: the file chip rule's failure now says why (a closed code), and that
+// code reaches the server on the step, which keeps it in the step's sent-document record.
+test("a file chip the world couldn't count stops the Fill as before, and the step carries why", () => {
+  const body = finalizeBodyFromResults(acquisition(), [
+    { status: "FILLED" },
+    { status: "FILLED" },
+    { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_WIDGET", chipShown: true }
+  ]);
+  assert.equal(body.outcome, "STOPPED_EARLY");
+  assert.equal(body.errorCode, "FILL_WRITE_FAILED");
+  assert.deepEqual(body.steps[2], {
+    stepKey: `fill:${ATTEMPT}:${KEY_C}`,
+    result: "FAILED",
+    errorCode: "FILL_WRITE_FAILED",
+    chipCheck: "OUTSIDE_CHANGE_WIDGET"
+  });
+  assert.equal("chipCheck" in body.steps[0], false, "only the chip's own step says why");
+  // The server's own rules accept it.
+  assert.doesNotThrow(() => reconcileFillFinalization({
+    fillAttemptId: body.fillAttemptId,
+    persistedSteps: body.steps.map((step) => ({ fillAttemptId: body.fillAttemptId, stepKey: step.stepKey })),
+    assertion: { fillAttemptId: body.fillAttemptId, outcome: body.outcome, errorCode: body.errorCode, steps: body.steps }
+  }));
+  // A malformed chip answer (an unknown code, page text, a missing or extra key) carries nothing.
+  for (const answer of [
+    { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "Mathew-Resume.docx", chipShown: true },
+    { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "BUSY" },
+    { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "BUSY", chipShown: "yes" },
+    { status: "FAILED", reason: "WRITE_FAILED", chipCheck: "BUSY", chipShown: true, note: "x" },
+    { status: "FAILED", reason: "CANDIDATE_INVALID", chipCheck: "BUSY", chipShown: true }
+  ]) {
+    const stopped = finalizeBodyFromResults(acquisition(), [{ status: "FILLED" }, { status: "FILLED" }, answer]);
+    assert.equal("chipCheck" in stopped.steps[2], false, JSON.stringify(answer));
+    assert.equal(stopped.outcome, "STOPPED_EARLY");
+  }
+});
+
 test("a form that changed before writing stops with nothing attempted", () => {
   const body = stoppedBeforeWriting(acquisition(), "FILL_TARGET_TRUST_LOST");
   assert.equal(body.outcome, "STOPPED_EARLY");

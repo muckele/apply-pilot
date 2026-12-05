@@ -4,8 +4,10 @@ import type { CDPSession, Page } from "playwright";
 import {
   PROTECTED_ATTACHMENT_FILE_NAME_MAX_LENGTH,
   PROTECTED_ATTACHMENT_FILE_NAME_PATTERN,
+  PROTECTED_ATTACHMENT_MAX_MS,
   PROTECTED_ATTACHMENT_MEDIA_TYPE,
   PROTECTED_BROWSER_CAPABILITY_METHODS,
+  PROTECTED_CHIP_CHECKS,
   PROTECTED_MAX_ATTACHMENT_BYTES,
   PROTECTED_TYPEAHEAD_MAX_MS,
   PROTECTED_WRITABLE_FIELD_TYPES,
@@ -152,9 +154,19 @@ export type ProtectedCandidateFieldWriteResult =
       status: "FAILED";
       reason: "CANDIDATE_INVALID" | "TARGET_INVALID" | "UNEXPECTED_ACTIVITY" | "WRITE_FAILED";
     }>
+  // A file write the chip rule couldn't count (the file may have gone): why, as a closed code, and
+  // whether the upload's group shows the file's name (only how the failure is worded).
+  | Readonly<{
+      status: "FAILED";
+      reason: "WRITE_FAILED";
+      chipCheck: ProtectedChipCheck;
+      chipShown: boolean;
+    }>
   // Fix 1: the field was written, the page's reaction stayed inside that field's own box, and its
   // value can't be confirmed. Only this field failed; the candidate stays live for the rest.
   | Readonly<{ status: "FAILED"; reason: "FIELD_UNVERIFIED" }>;
+
+export type ProtectedChipCheck = (typeof PROTECTED_CHIP_CHECKS)[number];
 
 export type ProtectedChoiceSlot = Readonly<{
   sourceOrdinal: ProtectedSourceChoiceOrdinal;
@@ -591,6 +603,9 @@ function parseCandidateFieldWriteResult(value: unknown): ProtectedCandidateField
     exactKeys(value, ["status", "reason"]) &&
     (value.reason === "UNWRITABLE" || value.reason === "NO_MATCHING_OPTION")
   ) return Object.freeze({ status: "MANUAL", reason: value.reason });
+  if (value.status === "FAILED" && exactKeys(value, ["status", "reason"]) && value.reason === "FIELD_UNVERIFIED") {
+    return Object.freeze({ status: "FAILED", reason: "FIELD_UNVERIFIED" });
+  }
   if (
     value.status === "FAILED" &&
     exactKeys(value, ["status", "reason"]) &&
@@ -598,10 +613,24 @@ function parseCandidateFieldWriteResult(value: unknown): ProtectedCandidateField
       value.reason === "CANDIDATE_INVALID" ||
       value.reason === "TARGET_INVALID" ||
       value.reason === "UNEXPECTED_ACTIVITY" ||
-      value.reason === "WRITE_FAILED" ||
-      value.reason === "FIELD_UNVERIFIED"
+      value.reason === "WRITE_FAILED"
     )
   ) return Object.freeze({ status: "FAILED", reason: value.reason });
+  if (
+    value.status === "FAILED" &&
+    exactKeys(value, ["status", "reason", "chipCheck", "chipShown"]) &&
+    value.reason === "WRITE_FAILED" &&
+    typeof value.chipCheck === "string" &&
+    (PROTECTED_CHIP_CHECKS as readonly string[]).includes(value.chipCheck) &&
+    typeof value.chipShown === "boolean"
+  ) {
+    return Object.freeze({
+      status: "FAILED",
+      reason: "WRITE_FAILED",
+      chipCheck: value.chipCheck as ProtectedChipCheck,
+      chipShown: value.chipShown
+    });
+  }
   return null;
 }
 
@@ -1357,10 +1386,12 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
           callDeadline()
         );
         // The location typeahead answers PENDING while it waits for the form's suggestions, or
-        // for the input to show the chosen one; a file write, while it waits for the upload
-        // widget to show the file's name. Wait on the page's own changes (or a short tick) and ask
-        // again; the world bounds its own waits, so this ends within its limit.
-        const typeaheadDeadline = Date.now() + PROTECTED_TYPEAHEAD_MAX_MS;
+        // for the input to show the chosen one; a file write, while the page settles before it is
+        // sent and then while it waits for the upload widget to show the file's name. Wait on the
+        // page's own changes (or a short tick) and ask again; the world bounds its own waits, so
+        // this ends within its limit.
+        const typeaheadDeadline = Date.now() +
+          (parsedRequest.fieldType === "FILE_UPLOAD" ? PROTECTED_ATTACHMENT_MAX_MS : PROTECTED_TYPEAHEAD_MAX_MS);
         while (isPendingWriteResult(value)) {
           if (Date.now() >= typeaheadDeadline) {
             // One last answer: the world's own deadlines have passed by now, so it settles (and
@@ -1422,7 +1453,9 @@ export async function createProtectedApplicationBrowserSession(input: Readonly<{
       // companion's controller may still refuse the next field if the reading changed at all.)
       if (result.status === "FAILED" && result.reason !== "FIELD_UNVERIFIED") invalidateCandidate(candidate);
       return result;
-    }, parsedRequest.fieldType === "TEXT" || parsedRequest.fieldType === "FILE_UPLOAD" ? PROTECTED_TYPEAHEAD_MAX_MS : 0);
+    }, parsedRequest.fieldType === "FILE_UPLOAD"
+      ? PROTECTED_ATTACHMENT_MAX_MS
+      : parsedRequest.fieldType === "TEXT" ? PROTECTED_TYPEAHEAD_MAX_MS : 0);
   };
 
   const snapshot = (): Promise<BrowserDocumentFence> => runExclusive(async (captured, deadline) =>

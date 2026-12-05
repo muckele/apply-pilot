@@ -939,6 +939,9 @@ export function createApplicationFormInspectionControllerWithRuntime(
         throw controllerError("FORM_GENERATION_INVALIDATED");
       }
       if (result.status === "FAILED") {
+        // A file chip's diagnostic (chipCheck, chipShown) stays with the extension's report; the
+        // companion records the code alone.
+        if (result.reason === "FIELD_UNVERIFIED") return Object.freeze({ status: "FAILED" as const, reason: "FIELD_UNVERIFIED" as const });
         return Object.freeze({ status: "FAILED" as const, reason: result.reason });
       }
       if (result.status === "MANUAL") {

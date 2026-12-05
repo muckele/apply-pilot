@@ -21,6 +21,7 @@ import {
   FILL_ERROR_CODES,
   FILL_LEASE_MS,
   FILL_STEP_RESULTS,
+  isAllowedStepChipCheck,
   isValidEvidenceStaleStopPattern,
   projectVerifiedFillCandidates,
   reconcileFillFinalization,
@@ -30,7 +31,12 @@ import {
   type FillStepResult,
   type VerifiedFillCandidate
 } from "@/lib/application-runs/fill-attempt-domain";
-import { isFillSentDocumentReference } from "@/lib/application-runs/fill-document-delivery";
+import {
+  FILL_CHIP_CHECKS,
+  isFillSentDocumentReference,
+  recordFillChipCheck,
+  type FillChipCheck
+} from "@/lib/application-runs/fill-document-delivery";
 import { MAX_FIELDS_TOTAL } from "@/lib/application-runs/form-inspection";
 import { isHostAllowedForExecution, parseExecutionTargetUrl } from "@/lib/application-runs/host-policy";
 import { isApplicationAutomationEnabled, type AutomationEnv } from "@/lib/application-runs/policy";
@@ -85,8 +91,9 @@ const finalizeInputSchema = z.object({
   steps: z.array(z.object({
     stepKey: fillStepKeySchema,
     result: z.enum(FILL_STEP_RESULTS),
-    errorCode: z.enum(FILL_ERROR_CODES).nullable()
-  }).strict()).min(1).max(MAX_FIELDS_TOTAL)
+    errorCode: z.enum(FILL_ERROR_CODES).nullable(),
+    chipCheck: z.enum(FILL_CHIP_CHECKS).optional()
+  }).strict().refine(isAllowedStepChipCheck)).min(1).max(MAX_FIELDS_TOTAL)
 }).strict().superRefine((value, context) => {
   if (
     (value.outcome === "COMPLETED" && value.errorCode !== null) ||
@@ -615,6 +622,24 @@ function gateDocumentFields(
 // A step holds a sent-document record only after the server issued that file (QA-2c).
 function keepsSentDocument(result: FillStepResult): boolean {
   return result === "FILLED" || result === "FAILED";
+}
+
+// At finalize: a step that didn't keep its sent document drops the record; a FAILED step whose file
+// chip didn't count (2026-12-04) keeps the record with why (chipCheck), so the step record says
+// which check failed. A step with no record keeps none: the check is never stored on its own.
+function sentDocumentUpdate(
+  artifactReference: string | null,
+  terminal: Readonly<{ redactedValueSummary: FillStepResult; chipCheck?: FillChipCheck }>
+): { artifactReference?: string | null } {
+  if (artifactReference === null) return {};
+  if (!keepsSentDocument(terminal.redactedValueSummary)) return { artifactReference: null };
+  if (terminal.chipCheck === undefined || terminal.redactedValueSummary !== "FAILED") return {};
+  try {
+    return { artifactReference: recordFillChipCheck(artifactReference, terminal.chipCheck) };
+  } catch {
+    // A record that doesn't read back keeps as it is; the diagnostic is dropped, never the record.
+    return {};
+  }
 }
 
 function validTerminalSteps(fillAttemptId: string, steps: readonly StoredFillStep[]): boolean {
@@ -1179,9 +1204,7 @@ export function createApplicationRunFillAttemptService(
               redactedValueSummary: terminal.redactedValueSummary,
               errorCategory: terminal.errorCategory,
               completedAt: databaseNow,
-              ...(source.artifactReference !== null && !keepsSentDocument(terminal.redactedValueSummary)
-                ? { artifactReference: null }
-                : {})
+              ...sentDocumentUpdate(source.artifactReference, terminal)
             }
           });
           if (update.count !== 1) throw fillInternal();

@@ -37,6 +37,7 @@
   var QUIET_MS = 400;
   var QUIET_DEADLINE_MS = 8e3;
   var TYPEAHEAD_MAX_MS = 8e3;
+  var ATTACHMENT_MAX_MS = 11e3;
   var TYPEAHEAD_POLL_MS = 200;
   var HIGHLIGHT = "3px solid #d97706";
   (() => {
@@ -116,7 +117,8 @@
           const results = [];
           for (const request of command.writes) {
             let result = world.writeCandidateField({ candidateId, request });
-            const typeaheadDeadline = Date.now() + TYPEAHEAD_MAX_MS;
+            const isFile = request.fieldType === "FILE_UPLOAD";
+            const typeaheadDeadline = Date.now() + (isFile ? ATTACHMENT_MAX_MS : TYPEAHEAD_MAX_MS);
             while (result?.status === "PENDING") {
               if (Date.now() >= typeaheadDeadline) {
                 result = world.writeCandidateField({ candidateId, request });

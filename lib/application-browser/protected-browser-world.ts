@@ -9,6 +9,7 @@ import {
   MAX_SECTIONS_PER_FORM
 } from "@/lib/application-runs/form-inspection";
 import {
+  FILL_CHIP_CHECKS,
   FILL_DOCUMENT_FILE_NAME_MAX_LENGTH,
   FILL_DOCUMENT_FILE_NAME_PATTERN_SOURCE
 } from "@/lib/application-runs/fill-document-delivery";
@@ -76,6 +77,30 @@ export const PROTECTED_SELECT_CLOSE_WAIT_MS = 500;
 // file's name. Fill waits at most this long, from the write, for that chip. It fits inside
 // PROTECTED_TYPEAHEAD_MAX_MS, which bounds every caller's PENDING loop.
 export const PROTECTED_ATTACHMENT_SHOWN_WAIT_MS = 7_000;
+// Before a file write, the page settles (2026-12-04, after the Figma run's false failure): an earlier
+// answer's widget may still be reacting (a location search's reload, a phone widget that formats
+// late), and the chip rule counts any such change during the upload against the file. Fill writes
+// the file once the page has made no DOM change and fired no input or change event for this long,
+// or once it has waited this long in all; then the chip rule judges as before.
+export const PROTECTED_ATTACHMENT_SETTLE_QUIET_MS = 500;
+export const PROTECTED_ATTACHMENT_SETTLE_MAX_MS = 3_000;
+// The longest a caller ever needs to keep asking about a file write: the settling, the wait for the
+// chip, and slack for its own polling.
+export const PROTECTED_ATTACHMENT_MAX_MS =
+  PROTECTED_ATTACHMENT_SETTLE_MAX_MS + PROTECTED_ATTACHMENT_SHOWN_WAIT_MS + 1_000;
+// Why a file write the chip rule judged was not counted as filled, for the server's step record
+// and the side panel's developer details: a closed code, never page text.
+// - OUTSIDE_CHANGE_HEAD / _WIDGET / _FORM / _PAGE: a DOM change outside the file's own group, in the
+//   document's <head>, inside another field's own widget, elsewhere in the form, or elsewhere on
+//   the page;
+// - OUTSIDE_EVENT: a page input or change event outside the group;
+// - NEW_TEXT: new shown text beside the name; BUSY: a progress bar, alert, aria-busy or aria-invalid;
+// - NAME_NOT_SHOWN: the group never showed the file's name before the deadline;
+// - READING_CHANGED: the form reads differently (beyond the file field leaving it);
+// - APPLICANT: the applicant's own hand on the page; CANDIDATE_LOST: the form Fill read is gone;
+// - WORK_BUDGET: the world ran out of its work budget.
+// The one list lives with the sent-document record that keeps it (fill-document-delivery.ts).
+export const PROTECTED_CHIP_CHECKS = FILL_CHIP_CHECKS;
 // A suggestion list longer than this is never searched: no unique match is trusted in it.
 const PROTECTED_TYPEAHEAD_MAX_OPTIONS = 100;
 // Before typing, Fill records every element on the page (see typeaheadPageElements). A page with
@@ -123,6 +148,8 @@ const PROTECTED_WORLD_LIMITS = {
   typeaheadConfirmWaitMs: PROTECTED_TYPEAHEAD_CONFIRM_WAIT_MS,
   selectCloseWaitMs: PROTECTED_SELECT_CLOSE_WAIT_MS,
   attachmentShownWaitMs: PROTECTED_ATTACHMENT_SHOWN_WAIT_MS,
+  attachmentSettleQuietMs: PROTECTED_ATTACHMENT_SETTLE_QUIET_MS,
+  attachmentSettleMaxMs: PROTECTED_ATTACHMENT_SETTLE_MAX_MS,
   typeaheadMaxOptions: PROTECTED_TYPEAHEAD_MAX_OPTIONS,
   typeaheadMaxPageElements: PROTECTED_TYPEAHEAD_MAX_PAGE_ELEMENTS,
   placeAliases: PROTECTED_PLACE_ALIASES,
@@ -2629,16 +2656,38 @@ function installProtectedBrowserWorld(input: Readonly<{
     // detachment (markStickyDetachments): the chip rule decides what it means. Changes that make no
     // DOM record or event (a value set with no event, style sheets, closed shadow roots) are not seen
     // here; the reading comparison guards the fields themselves.
+    //
+    // Two kinds of change elsewhere don't count (2026-12-04, after the Figma run's false failure),
+    // because neither can change an answer, a control or the form's shape, and the reading comparison
+    // and the field-by-field identity check still run before a chip counts:
+    // - text inside the live regions (the aria-live announcer and its log) of a react-select dropdown
+    //   Fill filled on this page, when what is added or removed there holds no control;
+    // - an attribute changing on an element that is no control and no field's choice, inside another
+    //   field's own widget: its #130 box (fieldOwnBox), or a react-select's own container.
+    // Everything else outside the group still counts: a text or element change in another widget
+    // (its shown value included), anything in <head>, the rest of the form or the page.
+    type ChipCheck = (typeof PROTECTED_CHIP_CHECKS)[number];
     type AttachmentWatch = {
       readonly candidateId: number;
       readonly input: HTMLInputElement;
       readonly group: Element;
+      // The written field's form: a change outside the group is classed by where it happened.
+      readonly form: Element;
+      // The other sealed fields' own widgets (each inside the form, around neither the file's group
+      // nor any other field), every field's control and choices, and each react-select's shown value.
+      readonly widgetBoxes: readonly Element[];
+      readonly fieldElements: ReadonlySet<Element>;
+      readonly shownValues: readonly Element[];
+      // The live region and log of each react-select Fill filled on this page, when they hold only
+      // announcements.
+      readonly liveRegions: readonly Element[];
       // The group's own text before the write: anything else new beside the file's name means the
       // widget isn't done (security review F2).
       readonly textBefore: ReadonlySet<string>;
       // Nodes a change inside the group took out of it.
       readonly removedInside: Set<Node>;
-      outside: boolean;
+      // The first change or event outside the group, by kind; null while there is none.
+      outside: ChipCheck | null;
       inputDetached: boolean;
     };
     let attachmentWatch: AttachmentWatch | null = null;
@@ -2650,21 +2699,45 @@ function installProtectedBrowserWorld(input: Readonly<{
     // (security review F3): the file may have gone, so the write's own caller always gets
     // WRITE_FAILED, never a reason that says nothing was sent. Any other caller finds it stale once
     // its candidate is gone, and it is dropped (F4).
-    type PendingAttachment = Readonly<{
+    //
+    // Its answer is final once broken (the first reason the chip can't count is kept: a later
+    // reading that looks right again never counts), but Fill still waits, until the deadline, to see
+    // whether the widget shows the file's name: that only decides how the failure is worded for the
+    // user (chipShown), never whether it failed. `lastWaiting` is why it was still waiting.
+    type PendingAttachment = {
+      readonly candidateId: number;
+      readonly normalizedFieldKey: string;
+      readonly fieldFingerprint: string;
+      readonly fileName: string;
+      readonly sha256: string;
+      readonly watch: AttachmentWatch;
+      readonly trustedEpoch: number;
+      readonly deadline: number;
+      readonly fieldIndex: number;
+      readonly fieldsBefore: readonly FlatField[];
+      readonly canonicalBefore: string;
+      readonly canonicalWithout: string;
+      broken: ChipCheck | null;
+      lastWaiting: ChipCheck;
+    };
+    let pendingAttachment: PendingAttachment | null = null;
+    // A file write waiting for the page to settle before anything is sent (see
+    // PROTECTED_ATTACHMENT_SETTLE_QUIET_MS): only for the field, file and candidate that started it.
+    // Any other call drops it; nothing was sent.
+    type PendingSettle = Readonly<{
       candidateId: number;
       normalizedFieldKey: string;
       fieldFingerprint: string;
-      fileName: string;
       sha256: string;
-      watch: AttachmentWatch;
+      startedAt: number;
+      // The applicant's own hand on the page when it started (see trustedApplicantEpoch).
       trustedEpoch: number;
-      deadline: number;
-      fieldIndex: number;
-      fieldsBefore: readonly FlatField[];
-      canonicalBefore: string;
-      canonicalWithout: string;
     }>;
-    let pendingAttachment: PendingAttachment | null = null;
+    let pendingSettle: PendingSettle | null = null;
+    // When the page last made a DOM change or fired an input or change event.
+    let lastPageActivityAt = nativeNow();
+    // The react-select inputs Fill filled on this page, for the chip rule's live-region exception.
+    const filledSelectInputs = new Set<HTMLInputElement>();
     // The list Fill may pick from while it waits: one the input named before Fill typed, or one the
     // page made after it. Never an element that was already on the page under another name.
     const isTypeaheadListTrusted = [(pending: PendingTypeahead, listbox: Element): boolean =>
@@ -2880,9 +2953,102 @@ function installProtectedBrowserWorld(input: Readonly<{
     // group took out (a progress bar updated, then removed; the records arrive later, together).
     // Anything else did not: a target elsewhere, or out of the page from anywhere else. A node moved
     // into the group from elsewhere is caught by its removal there.
+    //
+    // The two exceptions (see AttachmentWatch): announcements in a filled react-select's live
+    // regions; and an attribute on an element that is no control, no field's choice and not in a
+    // react-select's shown value, inside another field's own widget. Anything else is classed by
+    // where it happened: <head>, another field's widget, the rest of the form, the rest of the page.
+    const isControlElement = [(context: OperationContext, node: Node): boolean => {
+      charge(context);
+      return node instanceof NativeHTMLInputElement ||
+        node instanceof NativeHTMLSelectElement ||
+        node instanceof NativeHTMLTextAreaElement ||
+        node instanceof NativeHTMLOptionElement ||
+        node instanceof NativeHTMLFormElement ||
+        node instanceof HTMLButtonElement ||
+        node instanceof HTMLFieldSetElement;
+    }][0];
+    // An announcement as react-select writes one into its live regions: text, and <span> elements
+    // with no attribute but an id, no open shadow root, holding only the same. Anything else (a
+    // control, contenteditable, a role, a style, any other element) is no announcement (security
+    // review F3).
+    const plainSpan = [(context: OperationContext, node: Node): boolean => {
+      charge(context);
+      if (!(node instanceof HTMLSpanElement) || node.shadowRoot !== null) return false;
+      for (const name of node.getAttributeNames()) {
+        charge(context);
+        if (name !== "id") return false;
+      }
+      return true;
+    }][0];
+    const plainAnnouncement = [(context: OperationContext, node: Node): boolean => {
+      const pending: Node[] = [node];
+      for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+        charge(context);
+        if (current.nodeType === NativeNode.TEXT_NODE) continue;
+        if (!plainSpan(context, current)) return false;
+        for (const child of current.childNodes) {
+          charge(context);
+          pending.push(child);
+        }
+      }
+      return true;
+    }][0];
+    // A filled react-select's live region holding only announcements (checked when the watch starts).
+    const announcementsOnly = [(context: OperationContext, region: Element): boolean => {
+      for (const child of region.childNodes) {
+        charge(context);
+        if (!plainAnnouncement(context, child)) return false;
+      }
+      return true;
+    }][0];
+    // Text in a filled react-select's live region: the change lands in the region itself or in a
+    // plain span inside it, and everything it adds or removes is an announcement.
+    const liveRegionText = [(context: OperationContext, watch: AttachmentWatch, record: MutationRecord): boolean => {
+      if (record.type !== "childList" && record.type !== "characterData") return false;
+      const region = watch.liveRegions.find((candidateRegion) => isInsideElement(context, record.target, candidateRegion));
+      if (region === undefined) return false;
+      for (
+        let current: Node | null = record.type === "characterData" ? record.target.parentNode : record.target;
+        current !== region;
+        current = current.parentNode
+      ) {
+        if (current === null || !plainSpan(context, current)) return false;
+      }
+      if (record.type === "characterData") return record.target.nodeType === NativeNode.TEXT_NODE;
+      for (const node of record.addedNodes) {
+        charge(context);
+        if (!plainAnnouncement(context, node)) return false;
+      }
+      for (const node of record.removedNodes) {
+        charge(context);
+        if (!plainAnnouncement(context, node)) return false;
+      }
+      return true;
+    }][0];
+    // An attribute on an element that is no control and no field's choice, inside another field's
+    // own widget, but never inside a react-select's shown value (its answer is only seen there:
+    // review F5) or its live regions (only their announcements are excused).
+    const widgetAttributeChurn = [(context: OperationContext, watch: AttachmentWatch, record: MutationRecord): boolean => {
+      if (record.type !== "attributes") return false;
+      const element = record.target;
+      // The element itself is no control (an ancestor's attribute that hides or disables a control
+      // changes the reading, which is still compared).
+      if (!(element instanceof NativeElement) || watch.fieldElements.has(element) || isControlElement(context, element)) return false;
+      if (watch.shownValues.some((shown) => isInsideElement(context, element, shown))) return false;
+      if (watch.liveRegions.some((region) => isInsideElement(context, element, region))) return false;
+      return watch.widgetBoxes.some((box) => isInsideElement(context, element, box));
+    }][0];
+    const outsideKind = [(context: OperationContext, watch: AttachmentWatch, target: Node): ChipCheck => {
+      const head = document.head;
+      if (head !== null && isInsideElement(context, target, head)) return "OUTSIDE_CHANGE_HEAD";
+      if (watch.widgetBoxes.some((box) => isInsideElement(context, target, box))) return "OUTSIDE_CHANGE_WIDGET";
+      if (isInsideElement(context, target, watch.form)) return "OUTSIDE_CHANGE_FORM";
+      return "OUTSIDE_CHANGE_PAGE";
+    }][0];
     const noteAttachmentChanges = [(context: OperationContext, records: readonly MutationRecord[]) => {
       const watch = attachmentWatch;
-      if (watch === null || watch.outside) return;
+      if (watch === null || watch.outside !== null) return;
       for (const record of records) {
         charge(context);
         if (record.type !== "childList" || !isInsideElement(context, record.target, watch.group)) continue;
@@ -2904,7 +3070,8 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
         }
         if (takenOutInside && !record.target.isConnected) continue;
-        watch.outside = true;
+        if (liveRegionText(context, watch, record) || widgetAttributeChurn(context, watch, record)) continue;
+        watch.outside = outsideKind(context, watch, record.target);
         return;
       }
     }][0];
@@ -3152,6 +3319,8 @@ function installProtectedBrowserWorld(input: Readonly<{
       return false;
     }][0];
     const onRecords = [(context: OperationContext, records: readonly MutationRecord[]) => {
+      // Any DOM change is page activity: a file write waits for the page to settle.
+      if (records.length > 0) lastPageActivityAt = nativeNow();
       let relevant = refreshSelectedAriaWinners(context);
       noteAttachmentChanges(context, records);
       for (const record of records) {
@@ -3166,6 +3335,8 @@ function installProtectedBrowserWorld(input: Readonly<{
       // A file write's wait outlives its candidate (its own caller hears WRITE_FAILED); its watch
       // has nothing left to watch.
       attachmentWatch = null;
+      if (pendingAttachment !== null && pendingAttachment.broken === null) pendingAttachment.broken = "WORK_BUDGET";
+      pendingSettle = null;
       explicitSemanticNodes = new WeakSet<Node>();
       semanticAncestors = new WeakSet<Node>();
       unresolvedSemanticReferenceIds = new Set<string>();
@@ -3387,18 +3558,20 @@ function installProtectedBrowserWorld(input: Readonly<{
     // while the file uploads, security review F1) means the change did not stay inside that group.
     const noteAttachmentEvent = [(event: Event) => {
       const watch = attachmentWatch;
-      if (watch === null || watch.outside) return;
+      if (watch === null || watch.outside !== null) return;
       try {
         const path = nativeApply(nativeComposedPath, event, []) as EventTarget[];
         const origin = path.length > 0 ? path[0] : event.target;
         if (!(origin instanceof NativeNode) || !isInsideElement(operationContext(), origin, watch.group)) {
-          watch.outside = true;
+          watch.outside = "OUTSIDE_EVENT";
         }
       } catch {
-        watch.outside = true;
+        watch.outside = "OUTSIDE_EVENT";
       }
     }][0];
     const onApplicantState = [(event: Event) => {
+      // Any input or change event is page activity: a file write waits for the page to settle.
+      lastPageActivityAt = nativeNow();
       if (isApplicantFileEvent(event)) applicantChoseFile = true;
       if (event.isTrusted) trustedApplicantEpoch += 1;
       const owned = ownedWriterEventWindow;
@@ -3543,13 +3716,14 @@ function installProtectedBrowserWorld(input: Readonly<{
     // picker, a validation note) happens here, and is that field's, not the whole form's. The box
     // is the control itself; the nearest fieldset, or element with role group or radiogroup, around
     // it inside its form, if that holds no other field Fill may write; and each element the control
-    // names with aria-controls or aria-owns that holds no such field. Returns the flattened indexes
-    // of the fields whose controls sit in the box, the written field's own always among them.
-    const fieldOwnBox = [(
+    // names with aria-controls or aria-owns that holds no such field. fieldOwnRoots returns those
+    // elements; fieldOwnBox the flattened indexes of the fields whose controls sit in them, the
+    // written field's own always among them.
+    const fieldOwnRoots = [(
       context: OperationContext,
       fields: readonly FlatField[],
       fieldIndex: number
-    ): ReadonlySet<number> => {
+    ): Element[] => {
       const written = fields[fieldIndex];
       const isInside = [(node: Node, root: Element): boolean => {
         for (let current: Node | null | false = node; current && current !== document; current = composedParent(current)) {
@@ -3600,12 +3774,82 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (named !== null && !holdsOtherWritable(named)) roots.push(named);
         }
       }
+      return roots;
+    }][0];
+    const fieldOwnBox = [(
+      context: OperationContext,
+      fields: readonly FlatField[],
+      fieldIndex: number
+    ): ReadonlySet<number> => {
+      const roots = fieldOwnRoots(context, fields, fieldIndex);
       const box = new Set<number>([fieldIndex]);
       for (let index = 0; index < fields.length; index += 1) {
         charge(context);
-        if (roots.some((root) => isInside(fields[index].control, root))) box.add(index);
+        if (roots.some((root) => isInsideElement(context, fields[index].control, root))) box.add(index);
       }
       return box;
+    }][0];
+    // For the chip rule (AttachmentWatch): the other sealed fields' own widgets (each one's
+    // fieldOwnRoots, and a react-select's own container), every field's control and choices, each
+    // react-select's shown value, and the live regions of the react-selects Fill filled on this
+    // page. A widget box counts only inside the file's form (never the form itself or <head>), around
+    // neither the file's group nor any other field's control or choice (security review F4); a live
+    // region only while it holds announcements alone (F3).
+    const attachmentSurroundings = [(
+      context: OperationContext,
+      candidate: Candidate,
+      fields: readonly FlatField[],
+      fieldIndex: number,
+      group: Element
+    ): Readonly<{ widgetBoxes: Element[]; fieldElements: Set<Element>; shownValues: Element[]; liveRegions: Element[] }> => {
+      const widgetBoxes: Element[] = [];
+      const fieldElements = new Set<Element>();
+      const shownValues: Element[] = [];
+      const liveRegions: Element[] = [];
+      const form = fields[fieldIndex].ownerForm;
+      for (const field of fields) {
+        charge(context);
+        fieldElements.add(field.control);
+        for (const choice of field.choices) {
+          charge(context);
+          fieldElements.add(choice);
+        }
+      }
+      const ownBoxOnly = [(root: Element, own: FlatField): boolean => {
+        if (root === form || !isInsideElement(context, root, form) || isInsideElement(context, group, root)) return false;
+        for (const element of fieldElements) {
+          charge(context);
+          if (element === own.control || own.choices.includes(element)) continue;
+          if (isInsideElement(context, element, root)) return false;
+        }
+        return true;
+      }][0];
+      for (const sealed of candidate.writerTargets?.values() ?? []) {
+        charge(context);
+        const own = fields[sealed.fieldIndex];
+        if (sealed.fieldIndex === fieldIndex || own === undefined || own.control !== sealed.control) continue;
+        for (const root of fieldOwnRoots(context, fields, sealed.fieldIndex)) {
+          charge(context);
+          if (root !== sealed.control && ownBoxOnly(root, own)) widgetBoxes.push(root);
+        }
+        const parts = reactSelectParts(context, sealed.control, (input) => input.type);
+        if (parts === null) continue;
+        shownValues.push(parts.valueContainer);
+        if (!ownBoxOnly(parts.container, own)) continue;
+        widgetBoxes.push(parts.container);
+        if (!(sealed.control instanceof NativeHTMLInputElement) || !filledSelectInputs.has(sealed.control)) continue;
+        const region = parts.container.firstElementChild;
+        const log = region === null ? null : region.nextElementSibling;
+        for (const candidateRegion of [region, log]) {
+          charge(context);
+          if (
+            candidateRegion !== null &&
+            !isInsideElement(context, sealed.control, candidateRegion) &&
+            announcementsOnly(context, candidateRegion)
+          ) liveRegions.push(candidateRegion);
+        }
+      }
+      return nativeFreeze({ widgetBoxes, fieldElements, shownValues, liveRegions });
     }][0];
     // After a write: the reading is the candidate's everywhere outside the written field's own box
     // (fieldOwnBox). The same forms, sections and fields, the same elements, and every other
@@ -3764,31 +4008,44 @@ function installProtectedBrowserWorld(input: Readonly<{
     //   shown text that wasn't there before the write, and nothing that says it is busy or wrong (a
     //   progress bar, an alert, aria-busy, aria-invalid).
     // WAITING: all but the last hold (the upload may still be under way). BROKEN: anything else.
+    // Each answer but SHOWN carries why (a ChipCheck, never page text).
+    type ChipJudgment = Readonly<{ state: "SHOWN" | "WAITING" | "BROKEN"; check: ChipCheck | null }>;
+    const chipWaiting = [(check: ChipCheck): ChipJudgment => nativeFreeze({ state: "WAITING", check })][0];
+    const chipBroken = [(check: ChipCheck): ChipJudgment => nativeFreeze({ state: "BROKEN", check })][0];
+    // Whether the group, shown, holds a text node that reads exactly the file's name: only how a
+    // failure is worded for the user (chipShown), never whether a chip counts.
+    const groupShowsFileName = [(context: OperationContext, group: Element, fileName: string): boolean => {
+      if (!group.isConnected || group.ownerDocument !== document || !isRenderedElement(context, group)) return false;
+      for (const { text, holder } of groupTextNodes(context, group)) {
+        charge(context);
+        if (text === fileName && isRenderedElement(context, holder)) return true;
+      }
+      return false;
+    }][0];
     const attachmentSettlement = [(
       context: OperationContext,
       candidate: Candidate,
       waiting: PendingAttachment,
       graph: ExtractedGraph,
       fields: readonly FlatField[] | null
-    ): "SHOWN" | "WAITING" | "BROKEN" => {
+    ): ChipJudgment => {
       const watch = waiting.watch;
+      if (watch.outside !== null) return chipBroken(watch.outside);
+      if (waiting.trustedEpoch !== trustedApplicantEpoch || applicantChoseFile) return chipBroken("APPLICANT");
       if (
         attachmentWatch !== watch ||
         pendingAttachment !== waiting ||
-        watch.outside ||
         candidate.id !== waiting.candidateId ||
         candidate.stickyDetached ||
         candidate.ownerDocument !== document ||
-        candidate.writerTargets === null ||
-        waiting.trustedEpoch !== trustedApplicantEpoch ||
-        applicantChoseFile ||
-        !fields
-      ) return "BROKEN";
+        candidate.writerTargets === null
+      ) return chipBroken("CANDIDATE_LOST");
+      if (!fields) return chipBroken("READING_CHANGED");
       const before = waiting.fieldsBefore;
       const removed = fields.length === before.length - 1;
       const canonical = nativeStringify(graph.report);
       if (removed ? canonical !== waiting.canonicalWithout : fields.length !== before.length || canonical !== waiting.canonicalBefore) {
-        return "BROKEN";
+        return chipBroken("READING_CHANGED");
       }
       for (let index = 0; index < fields.length; index += 1) {
         charge(context);
@@ -3801,24 +4058,25 @@ function installProtectedBrowserWorld(input: Readonly<{
           current.control.ownerDocument !== document ||
           !current.control.isConnected ||
           current.choices.length !== expected.choices.length
-        ) return "BROKEN";
+        ) return chipBroken("READING_CHANGED");
         if (!removed && index === waiting.fieldIndex) {
           // A fresh input in the written one's place: the widget's own, inside its group.
-          if (current.control === watch.input || !isInsideElement(context, current.control, watch.group)) return "BROKEN";
+          if (current.control === watch.input || !isInsideElement(context, current.control, watch.group)) {
+            return chipBroken("READING_CHANGED");
+          }
           continue;
         }
-        if (current.control === watch.input || current.control !== expected.control) return "BROKEN";
+        if (current.control === watch.input || current.control !== expected.control) return chipBroken("READING_CHANGED");
         for (let choiceIndex = 0; choiceIndex < current.choices.length; choiceIndex += 1) {
           charge(context);
           const choice = current.choices[choiceIndex];
-          if (choice !== expected.choices[choiceIndex] || choice.ownerDocument !== document || !choice.isConnected) return "BROKEN";
+          if (choice !== expected.choices[choiceIndex] || choice.ownerDocument !== document || !choice.isConnected) {
+            return chipBroken("READING_CHANGED");
+          }
         }
       }
-      if (
-        !watch.group.isConnected ||
-        !isRenderedElement(context, watch.group) ||
-        ariaTokenFor(context, watch.group, "aria-busy") === "true"
-      ) return "WAITING";
+      if (!watch.group.isConnected || !isRenderedElement(context, watch.group)) return chipWaiting("NAME_NOT_SHOWN");
+      if (ariaTokenFor(context, watch.group, "aria-busy") === "true") return chipWaiting("BUSY");
       const busyWalker = document.createTreeWalker(watch.group, NodeFilter.SHOW_ELEMENT);
       for (let node = busyWalker.nextNode(); node; node = busyWalker.nextNode()) {
         charge(context);
@@ -3829,21 +4087,23 @@ function installProtectedBrowserWorld(input: Readonly<{
           hasRole(context, node, "alert") ||
           ariaTokenFor(context, node, "aria-busy") === "true" ||
           ariaTokenFor(context, node, "aria-invalid") === "true"
-        ) return "WAITING";
+        ) return chipWaiting("BUSY");
       }
       // The group shows the file's name, and no shown text that wasn't there before the write
       // besides it ("Uploading…", an error: security review F2).
       let named = false;
+      let newText = false;
       for (const { text, holder } of groupTextNodes(context, watch.group)) {
         charge(context);
         if (!isRenderedElement(context, holder)) continue;
         if (text === waiting.fileName) {
           named = true;
         } else if (!watch.textBefore.has(text)) {
-          return "WAITING";
+          newText = true;
         }
       }
-      if (!named) return "WAITING";
+      if (!named) return chipWaiting("NAME_NOT_SHOWN");
+      if (newText) return chipWaiting("NEW_TEXT");
 
       // SHOWN: the written field's target goes with its input (a document is sent once); every
       // other target keeps its control and moves to its place in the new reading.
@@ -3851,10 +4111,12 @@ function installProtectedBrowserWorld(input: Readonly<{
       for (const [key, sealed] of candidate.writerTargets) {
         charge(context);
         if (key === waiting.normalizedFieldKey) continue;
-        if (sealed.fieldIndex === waiting.fieldIndex) return "BROKEN";
+        if (sealed.fieldIndex === waiting.fieldIndex) return chipBroken("READING_CHANGED");
         const index = removed && sealed.fieldIndex > waiting.fieldIndex ? sealed.fieldIndex - 1 : sealed.fieldIndex;
         const field = fields[index];
-        if (!field || field.control !== sealed.control || field.choices.length !== sealed.choices.length) return "BROKEN";
+        if (!field || field.control !== sealed.control || field.choices.length !== sealed.choices.length) {
+          return chipBroken("READING_CHANGED");
+        }
         const choices: SealedWriterChoice[] = [];
         const choicesByKey = new Map<string, SealedWriterChoice>();
         for (const choice of sealed.choices) {
@@ -3869,7 +4131,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             },
             option: choice.option
           };
-          if (field.choices[moved.sourceOrdinal.choice] !== moved.option) return "BROKEN";
+          if (field.choices[moved.sourceOrdinal.choice] !== moved.option) return chipBroken("READING_CHANGED");
           choices.push(moved);
           choicesByKey.set(moved.choiceKey, moved);
         }
@@ -3902,7 +4164,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         writerTargets: targets,
         writerEpoch: applicantStateEpoch
       });
-      return "SHOWN";
+      return nativeFreeze({ state: "SHOWN", check: null });
     }][0];
     // A phone widget may show the number Fill typed in its own format ("+1 909 555 0100" as
     // "+1 909-555-0100"). It is the same number when both hold only digits, spaces and phone
@@ -4270,6 +4532,39 @@ function installProtectedBrowserWorld(input: Readonly<{
           refreshAfterCandidateRemoval(context);
           return plain([["status", "FAILED"], ["reason", reason]]);
         }][0];
+        // A file write the chip rule couldn't count: WRITE_FAILED (the file may have gone), with why
+        // (a ChipCheck) and whether the group shows the file's name now (chipShown, for the wording
+        // only). The name check has its own work budget, so it answers even after the world ran out.
+        const chipFailed = [(group: Element, fileName: string, check: ChipCheck): Record<string, unknown> => {
+          let chipShown = false;
+          try {
+            chipShown = groupShowsFileName(operationContext(), group, fileName);
+          } catch {
+            chipShown = false;
+          }
+          failed("WRITE_FAILED");
+          return plain([["status", "FAILED"], ["reason", "WRITE_FAILED"], ["chipCheck", check], ["chipShown", chipShown]]);
+        }][0];
+        // A file write waiting on its widget. Before the deadline it answers PENDING; a broken one
+        // answers at once when the group shows the file's name (only the wording waits for it).
+        // Nothing is answered PENDING after the deadline: a late caller gets the final answer.
+        let attachmentWaiting: PendingAttachment | null = null;
+        const attachmentWait = [(waiting: PendingAttachment): Record<string, unknown> => {
+          const brokenCheck = waiting.broken;
+          if (nativeNow() >= waiting.deadline) return chipFailed(waiting.watch.group, waiting.fileName, brokenCheck ?? waiting.lastWaiting);
+          if (brokenCheck === null) return plain([["status", "PENDING"]]);
+          // Only the wording waits for the name: its look has its own budget, never this call's.
+          let shownNow = false;
+          try {
+            shownNow = groupShowsFileName(operationContext(), waiting.watch.group, waiting.fileName);
+          } catch {
+            shownNow = false;
+          }
+          return shownNow ? chipFailed(waiting.watch.group, waiting.fileName, brokenCheck) : plain([["status", "PENDING"]]);
+        }][0];
+        // A file write waiting for the page to settle continues only on its own caller's next call.
+        const settleAtStart = pendingSettle;
+        pendingSettle = null;
         try {
           drainRecords(context);
           if (
@@ -4303,27 +4598,31 @@ function installProtectedBrowserWorld(input: Readonly<{
             // The file went to the page in an earlier call: any failure from here is WRITE_FAILED,
             // even when its candidate is gone (dropped, or the world ran out of work).
             attachmentOwner = true;
+            attachmentWaiting = attachmentAtStart;
             mutationStarted = true;
-            if (!candidate) return failed("WRITE_FAILED");
-            const attachmentGraph = extractGraph(context);
-            const attachmentShown = attachmentSettlement(
-              context,
-              candidate,
-              attachmentAtStart,
-              attachmentGraph,
-              flattened(context, attachmentGraph)
-            );
-            if (attachmentShown === "SHOWN") {
-              pendingAttachment = null;
-              attachmentWatch = null;
-              refreshObservation(context);
-              return plain([["status", "FILLED"]]);
+            if (!candidate) {
+              return chipFailed(attachmentAtStart.watch.group, attachmentAtStart.fileName, attachmentAtStart.broken ?? "CANDIDATE_LOST");
             }
-            // Nothing is answered PENDING after the wait: a late caller gets the final answer.
-            if (attachmentShown === "WAITING" && nativeNow() < attachmentAtStart.deadline) {
-              return plain([["status", "PENDING"]]);
+            // Once broken, the answer is WRITE_FAILED whatever the page does next (see PendingAttachment).
+            if (attachmentAtStart.broken === null) {
+              const attachmentGraph = extractGraph(context);
+              const attachmentShown = attachmentSettlement(
+                context,
+                candidate,
+                attachmentAtStart,
+                attachmentGraph,
+                flattened(context, attachmentGraph)
+              );
+              if (attachmentShown.state === "SHOWN") {
+                pendingAttachment = null;
+                attachmentWatch = null;
+                refreshObservation(context);
+                return plain([["status", "FILLED"]]);
+              }
+              if (attachmentShown.state === "BROKEN") attachmentAtStart.broken = attachmentShown.check ?? "CANDIDATE_LOST";
+              else if (attachmentShown.check !== null) attachmentAtStart.lastWaiting = attachmentShown.check;
             }
-            return failed("WRITE_FAILED");
+            return attachmentWait(attachmentAtStart);
           }
           // A typeahead in progress continues only for its own candidate and field. Anything else
           // undoes it and fails.
@@ -4956,6 +5255,8 @@ function installProtectedBrowserWorld(input: Readonly<{
               selectShowsChoice(context, shownNow.text, pending.chosen, pending.savedParts, selectParts.valueContainer)
             ) {
               activatedSelectFields.delete(pending.normalizedFieldKey);
+              // Its live region may still speak while a later file uploads (the chip rule's exception).
+              filledSelectInputs.add(selectInput);
               return settleSelect(plain([["status", "FILLED"]]));
             }
             if (nativeNow() < pending.deadline) return selectPending();
@@ -5162,7 +5463,6 @@ function installProtectedBrowserWorld(input: Readonly<{
             // The applicant put a file into this page themselves: this field is theirs to check.
             if (applicantChoseFile) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
 
-            // Decode and hash before touching the page: a wrong size or hash attaches nothing.
             const attachment = request.proposal as Readonly<{
               fileName: string;
               mediaType: string;
@@ -5170,6 +5470,38 @@ function installProtectedBrowserWorld(input: Readonly<{
               sha256: string;
               base64: string;
             }>;
+            // Nothing is sent until the page has settled: no DOM change and no input or change event
+            // for PROTECTED_ATTACHMENT_SETTLE_QUIET_MS, or PROTECTED_ATTACHMENT_SETTLE_MAX_MS since
+            // the first call for this file; then the write goes ahead and the chip rule judges. Every
+            // check above and below runs again on each call, so a page change that matters while it
+            // settles (an input or change event, a field added or replaced) still stops the write. The
+            // applicant's own hand on the page while it settles (a trusted press, click, key or paste,
+            // as every other wait of Fill's) stops it before anything is sent (security review F2).
+            // The file is decoded and hashed only once the wait is over (review F6).
+            const settleNow = nativeNow();
+            const settleContinues = settleAtStart !== null &&
+              settleAtStart.candidateId === candidate.id &&
+              settleAtStart.normalizedFieldKey === target.normalizedFieldKey &&
+              settleAtStart.fieldFingerprint === target.fieldFingerprint &&
+              settleAtStart.sha256 === attachment.sha256;
+            if (settleContinues && settleAtStart.trustedEpoch !== trustedApplicantEpoch) return failed("UNEXPECTED_ACTIVITY");
+            const settleStartedAt = settleContinues ? settleAtStart.startedAt : settleNow;
+            if (
+              settleNow - lastPageActivityAt < limits.attachmentSettleQuietMs &&
+              settleNow - settleStartedAt < limits.attachmentSettleMaxMs
+            ) {
+              pendingSettle = nativeFreeze({
+                candidateId: candidate.id,
+                normalizedFieldKey: target.normalizedFieldKey,
+                fieldFingerprint: target.fieldFingerprint,
+                sha256: attachment.sha256,
+                startedAt: settleStartedAt,
+                trustedEpoch: settleContinues ? settleAtStart.trustedEpoch : trustedApplicantEpoch
+              });
+              return plain([["status", "PENDING"]]);
+            }
+
+            // Decode and hash before touching the page: a wrong size or hash attaches nothing.
             let binary: string;
             try {
               binary = nativeAtob(attachment.base64);
@@ -5188,6 +5520,9 @@ function installProtectedBrowserWorld(input: Readonly<{
             // The field's own group, for the chip rule (attachmentSettlement); none means the write is
             // judged as before.
             const attachmentGroup = attachmentOwnGroup(context, currentFields, target.fieldIndex, attachment.fileName);
+            const surroundings = attachmentGroup === null
+              ? null
+              : attachmentSurroundings(context, candidate, currentFields, target.fieldIndex, attachmentGroup.group);
 
             const owned: OwnedWriterEventWindow = {
               expected: nativeFreeze([
@@ -5201,15 +5536,20 @@ function installProtectedBrowserWorld(input: Readonly<{
             // From here on every page change is checked against that group: what came before the
             // write is drained first.
             drainRecords(context);
-            const fileWatch: AttachmentWatch | null = attachmentGroup === null
+            const fileWatch: AttachmentWatch | null = attachmentGroup === null || surroundings === null
               ? null
               : {
                 candidateId: candidate.id,
                 input: fileInput,
                 group: attachmentGroup.group,
+                form: currentFields[target.fieldIndex].ownerForm,
+                widgetBoxes: surroundings.widgetBoxes,
+                fieldElements: surroundings.fieldElements,
+                shownValues: surroundings.shownValues,
+                liveRegions: surroundings.liveRegions,
                 textBefore: attachmentGroup.textBefore,
                 removedInside: new Set<Node>(),
-                outside: false,
+                outside: null,
                 inputDetached: false
               };
             attachmentWatch = fileWatch;
@@ -5244,7 +5584,10 @@ function installProtectedBrowserWorld(input: Readonly<{
                 ownedWriterEventWindow !== owned ||
                 owned.unexpected ||
                 owned.index !== owned.expected.length
-              ) return failed("WRITE_FAILED");
+              ) {
+                // An input or change event other than Fill's own two, or theirs not arriving as sent.
+                return chipFailed(fileWatch.group, attachment.fileName, "OUTSIDE_EVENT");
+              }
               ownedWriterEventWindow = null;
               const waitingAttachment: PendingAttachment = {
                 candidateId: candidate.id,
@@ -5258,18 +5601,22 @@ function installProtectedBrowserWorld(input: Readonly<{
                 fieldIndex: target.fieldIndex,
                 fieldsBefore: currentFields,
                 canonicalBefore: candidate.reportCanonical,
-                canonicalWithout: readingWithoutField(context, graph.report, target.sourceOrdinal)
+                canonicalWithout: readingWithoutField(context, graph.report, target.sourceOrdinal),
+                broken: null,
+                lastWaiting: "NAME_NOT_SHOWN"
               };
               pendingAttachment = waitingAttachment;
+              attachmentWaiting = waitingAttachment;
               const attachmentNow = attachmentSettlement(context, candidate, waitingAttachment, postGraph, postFields);
-              if (attachmentNow === "SHOWN") {
+              if (attachmentNow.state === "SHOWN") {
                 pendingAttachment = null;
                 attachmentWatch = null;
                 refreshObservation(context);
                 return plain([["status", "FILLED"]]);
               }
-              if (attachmentNow === "WAITING") return plain([["status", "PENDING"]]);
-              return failed("WRITE_FAILED");
+              if (attachmentNow.state === "BROKEN") waitingAttachment.broken = attachmentNow.check ?? "CANDIDATE_LOST";
+              else if (attachmentNow.check !== null) waitingAttachment.lastWaiting = attachmentNow.check;
+              return attachmentWait(waitingAttachment);
             }
             // The input is still the field's: judged as before. If it was taken out of the page and
             // put back, the candidate is detached, as it always was.
@@ -5480,7 +5827,19 @@ function installProtectedBrowserWorld(input: Readonly<{
           ownedWriterEventWindow = null;
           return selectedCount === 1 && proposedSelected ? plain([["status", "FILLED"]]) : fieldUnverified();
         } catch (error) {
-          if (isWorkExhaustion(error)) failClosedWorkExhaustion();
+          const exhausted = isWorkExhaustion(error);
+          if (exhausted) failClosedWorkExhaustion();
+          // A file write waiting on its widget: the file may have gone, so WRITE_FAILED, with why.
+          const waitingOnWidget = attachmentWaiting;
+          if (waitingOnWidget !== null) {
+            // The first reason the chip couldn't count is kept (failClosedWorkExhaustion sets
+            // WORK_BUDGET when there was none).
+            return chipFailed(
+              waitingOnWidget.watch.group,
+              waitingOnWidget.fileName,
+              waitingOnWidget.broken ?? (exhausted ? "WORK_BUDGET" : "CANDIDATE_LOST")
+            );
+          }
           return failed(mutationStarted ? "WRITE_FAILED" : "CANDIDATE_INVALID");
         }
       },
@@ -5498,6 +5857,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (pendingTypeahead !== null && pendingTypeahead.candidateId === value.candidateId) pendingTypeahead = null;
         if (pendingSelect !== null && pendingSelect.candidateId === value.candidateId) pendingSelect = null;
         if (pendingAttachment !== null && pendingAttachment.candidateId === value.candidateId) pendingAttachment = null;
+        if (pendingSettle !== null && pendingSettle.candidateId === value.candidateId) pendingSettle = null;
         if (attachmentWatch !== null && attachmentWatch.candidateId === value.candidateId) attachmentWatch = null;
         refreshAfterCandidateRemoval(context);
         return "DISPOSED";
@@ -5554,6 +5914,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         pendingTypeahead = null;
         pendingSelect = null;
         pendingAttachment = null;
+        pendingSettle = null;
         attachmentWatch = null;
         for (const observer of rootObservers.values()) {
           nativeApply(nativeDisconnect, observer, []);

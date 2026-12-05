@@ -281,3 +281,35 @@ test("a field whose own widget changed Fill's answer is left for the user to che
   assert.doesNotMatch(CHECK_FIELD_NOTE, /typed/, "the same note serves file and choice fields");
   for (const entry of model.rows) if (entry !== name) assert.equal(entry.note, null);
 });
+
+// 2026-12-04, the Figma run: the only stop was the last step, the résumé, and Greenhouse showed its
+// chip with the file's name. That field is the user's to check (Fix 1's wording); the message is not
+// "stopped partway". The codes are in the developer details, not the user's note.
+test("a stop only at a last résumé that shows its name reads as a field to check, with its codes in the developer details", () => {
+  const state = filled({ [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED", [key("e")]: "FAILED" }, "FILL_WRITE_FAILED");
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = {
+    ...state.outcome,
+    fieldNotes: { [key("e")]: "FIELD_UNVERIFIED" },
+    fieldChecks: { [key("e")]: "NEW_TEXT" },
+    lastFileUnconfirmed: true
+  };
+  const model = buildPanelModel(state);
+  assert.doesNotMatch(model.message, /stopped partway/);
+  assert.match(model.message, /left for you/);
+  assert.equal(model.tone, "ok");
+  const resume = model.leftForYou.find((entry) => entry.question === "Resume/CV");
+  assert.equal(resume?.note, CHECK_FIELD_NOTE);
+  assert.deepEqual(model.developerDetails, ["Stopped: FILL_WRITE_FAILED", "Resume/CV: file check NEW_TEXT"]);
+  for (const entry of model.rows) assert.doesNotMatch(String(entry.note), /OUTSIDE_CHANGE/u, "codes stay out of the user's notes");
+});
+
+test("a real stop still says it stopped partway, and shows its code for developers", () => {
+  const state = filled({ [key("a")]: "FAILED" }, "FILL_WRITE_FAILED");
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = { ...state.outcome, fieldChecks: { [key("e")]: "BUSY" } };
+  const model = buildPanelModel(state);
+  assert.match(model.message, /stopped partway because the form changed/);
+  assert.deepEqual(model.developerDetails, ["Stopped: FILL_WRITE_FAILED", "Resume/CV: file check BUSY"]);
+  assert.deepEqual(buildPanelModel(filled({ [key("a")]: "FILLED" })).developerDetails, []);
+});

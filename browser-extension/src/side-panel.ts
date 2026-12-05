@@ -84,6 +84,9 @@ function render(state: ExtensionTabState | null, appOrigin: string | null): void
   const allList = byId("all-list");
   allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map((row) => renderRow(row, appOrigin)));
   byId("all").classList.toggle("hidden", model.rows.length === model.leftForYou.length);
+  // Codes for whoever looks into a Fill: as text, folded away.
+  byId("developer-list").replaceChildren(...model.developerDetails.map((line) => element("li", undefined, line)));
+  byId("developer").classList.toggle("hidden", model.developerDetails.length === 0);
 }
 
 async function refresh(): Promise<void> {

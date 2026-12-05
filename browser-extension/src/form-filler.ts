@@ -31,6 +31,9 @@ const QUIET_DEADLINE_MS = 8000;
 // (at most 5 s) and then for the input to show the chosen one (at most 2 s). Equal to the world's
 // PROTECTED_TYPEAHEAD_MAX_MS (tests/browser-extension-policy.test.ts keeps them in step).
 const TYPEAHEAD_MAX_MS = 8_000;
+// A file write: the page settles before the file is sent (at most 3 s), then the upload widget's
+// chip (at most 7 s). Equal to the world's PROTECTED_ATTACHMENT_MAX_MS (the same policy test).
+const ATTACHMENT_MAX_MS = 11_000;
 const TYPEAHEAD_POLL_MS = 200;
 const HIGHLIGHT = "3px solid #d97706";
 
@@ -130,7 +133,8 @@ const HIGHLIGHT = "3px solid #d97706";
           let result = world.writeCandidateField({ candidateId, request });
           // Wait on the page's own changes (or a short tick) and ask again. The world bounds its
           // own waits; past this limit something is wrong, and the field is reported as failed.
-          const typeaheadDeadline = Date.now() + TYPEAHEAD_MAX_MS;
+          const isFile = (request as { fieldType?: unknown }).fieldType === "FILE_UPLOAD";
+          const typeaheadDeadline = Date.now() + (isFile ? ATTACHMENT_MAX_MS : TYPEAHEAD_MAX_MS);
           while ((result as { status?: unknown } | null)?.status === "PENDING") {
             if (Date.now() >= typeaheadDeadline) {
               // One last answer: the world's own deadlines have passed, so it settles (and undoes

@@ -116,7 +116,7 @@ function createAttemptStep(
 }
 
 function completedFinalizationInput(
-  steps: Array<{ stepKey: string; result: string; errorCode: string | null }> = [
+  steps: Array<{ stepKey: string; result: string; errorCode: string | null; chipCheck?: string }> = [
     { stepKey: `fill:${ATTEMPT_ID}:${FIELD_KEY}`, result: "FILLED", errorCode: null }
   ],
   overrides: Record<string, unknown> = {}
@@ -2658,6 +2658,34 @@ test("FINALIZE keeps the sent-document record for a filled or failed attachment 
     assert.equal(update.args.where.artifactReference, SENT_RESUME, result);
     assert.equal(state.terminalSteps[0].artifactReference, kept ? SENT_RESUME : null, result);
   }
+});
+
+// 2026-12-04, the Figma run: the server recorded only FILL_WRITE_FAILED, so which chip check failed
+// was unknown. The failed step's sent-document record now keeps why; no other column changes.
+test("FINALIZE keeps why a failed attachment's chip didn't count in its sent-document record, and nowhere else", async () => {
+  const steps = [createAttemptStep(RESUME_FIELD_KEY, 0, { artifactReference: SENT_RESUME })];
+  const state = createFakeState({ run: createFillingRun(), terminalSteps: steps });
+  const result = await serviceFor(state).finalizeFillAttempt(completedFinalizationInput(
+    [{ stepKey: steps[0].stepKey, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "OUTSIDE_CHANGE_WIDGET" }],
+    { outcome: "STOPPED_EARLY", errorCode: "FILL_WRITE_FAILED" }
+  ));
+  assert.equal(state.terminalSteps[0].artifactReference, `${SENT_RESUME.slice(0, -1)},"chipCheck":"OUTSIDE_CHANGE_WIDGET"}`);
+  assert.equal(state.terminalSteps[0].errorCategory, "FILL_WRITE_FAILED");
+  assert.equal(state.terminalSteps[0].redactedValueSummary, "FAILED");
+  assert.equal(JSON.stringify(result).includes("OUTSIDE_CHANGE"), false, "no API returns it");
+  // The record still reads as a sent document afterwards.
+  const status = await serviceFor(state).getFillAttemptStatus({ userId: USER_ID, runId: RUN_ID });
+  assert.equal(status.outcome, "STOPPED_EARLY");
+  assert.equal(JSON.stringify(status).includes("OUTSIDE_CHANGE"), false);
+
+  // A step with no sent-document record never gets one.
+  const bare = [createAttemptStep(RESUME_FIELD_KEY, 0)];
+  const bareState = createFakeState({ run: createFillingRun(), terminalSteps: bare });
+  await serviceFor(bareState).finalizeFillAttempt(completedFinalizationInput(
+    [{ stepKey: bare[0].stepKey, result: "FAILED", errorCode: "FILL_WRITE_FAILED", chipCheck: "BUSY" }],
+    { outcome: "STOPPED_EARLY", errorCode: "FILL_WRITE_FAILED" }
+  ));
+  assert.equal(bareState.terminalSteps[0].artifactReference, null);
 });
 
 test("RECOVER keeps a sent-document record: the bytes may have reached the page", async () => {

@@ -272,6 +272,92 @@ test("an acquired résumé is fetched with the attempt's id, verified, and writt
   assert.equal(JSON.stringify(outcome).includes(DOCX.toString("base64").slice(0, 16)), false);
 });
 
+// 2026-12-04, the Figma run: the last step, the résumé, ended WRITE_FAILED although Greenhouse
+// showed its chip. The world now says why and whether the name shows; the panel and the note call
+// that field one to check, not a Fill that stopped partway. The attempt is still recorded as it
+// ended, with the check on the step.
+async function chipHarness(chip: Record<string, unknown>, secondResult: Record<string, unknown> | null = null) {
+  const sha = await sha256Hex(DOCX);
+  const h = await documentHarness(async () => ({
+    artifactType: "RESUME",
+    documentId: RESUME_REFERENCE.documentId,
+    contentHash: RESUME_REFERENCE.contentHash,
+    fileName: "Ada-Example-Resume.docx",
+    mediaType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    byteLength: DOCX.length,
+    sha256: sha,
+    base64: DOCX.toString("base64")
+  }));
+  h.tab.write = async () => ({ verified: true, results: [secondResult ?? { status: "FILLED" }, chip] });
+  return h;
+}
+
+test("a last-step résumé whose chip shows its name but couldn't be counted is a field to check, with its check for developers", async () => {
+  // The name shown beside "Uploading…" at the deadline: nothing outside the upload changed.
+  const h = await chipHarness({ status: "FAILED", reason: "WRITE_FAILED", chipCheck: "NEW_TEXT", chipShown: true });
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.equal(outcome.phase, "FILLED");
+  if (outcome.phase !== "FILLED") return;
+  assert.equal(outcome.stoppedCode, "FILL_WRITE_FAILED", "recorded as it ended");
+  assert.equal(outcome.lastFileUnconfirmed, true);
+  assert.deepEqual(outcome.fieldNotes, { [KEY_RESUME]: "FIELD_UNVERIFIED" });
+  assert.deepEqual(outcome.fieldChecks, { [KEY_RESUME]: "NEW_TEXT" });
+  const finalized = h.finalized() as unknown as { outcome: string; errorCode: string; steps: Array<Record<string, unknown>> };
+  assert.equal(finalized.outcome, "STOPPED_EARLY");
+  assert.equal(finalized.errorCode, "FILL_WRITE_FAILED");
+  assert.deepEqual(finalized.steps[1], {
+    stepKey: `fill:${ATTEMPT}:${KEY_RESUME}`,
+    result: "FAILED",
+    errorCode: "FILL_WRITE_FAILED",
+    chipCheck: "NEW_TEXT"
+  });
+  for (const chipCheck of ["BUSY", "NAME_NOT_SHOWN"]) {
+    const local = await chipHarness({ status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true });
+    const localOutcome = await runExtensionFill({ api: local.api, tab: local.tab, run: RUN });
+    assert.equal(localOutcome.phase === "FILLED" && localOutcome.lastFileUnconfirmed, true, chipCheck);
+  }
+});
+
+// Security review F1 and its re-check R1: a change that may have reached another answer (an event,
+// the form, another widget, the reading, the applicant's hand, a lost form) is still a Fill that
+// stopped partway, even with the chip showing; and so is a <head> or page change, because the world
+// keeps only the first outside change, which says nothing about what came after it. The résumé's
+// own row still says to check it.
+test("a résumé whose chip shows its name after any change outside the upload is still a stop", async () => {
+  for (const chipCheck of [
+    "OUTSIDE_EVENT", "OUTSIDE_CHANGE_FORM", "OUTSIDE_CHANGE_WIDGET", "OUTSIDE_CHANGE_HEAD", "OUTSIDE_CHANGE_PAGE",
+    "READING_CHANGED", "APPLICANT", "CANDIDATE_LOST", "WORK_BUDGET"
+  ]) {
+    const h = await chipHarness({ status: "FAILED", reason: "WRITE_FAILED", chipCheck, chipShown: true });
+    const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+    assert.equal(outcome.phase, "FILLED", chipCheck);
+    if (outcome.phase !== "FILLED") return;
+    assert.equal(outcome.lastFileUnconfirmed, undefined, chipCheck);
+    assert.equal(outcome.stoppedCode, "FILL_WRITE_FAILED", chipCheck);
+    assert.deepEqual(outcome.fieldNotes, { [KEY_RESUME]: "FIELD_UNVERIFIED" }, chipCheck);
+  }
+});
+
+test("a résumé chip that never showed the name, or a stop before the last field, is still a Fill that stopped partway", async () => {
+  const hidden = await chipHarness({ status: "FAILED", reason: "WRITE_FAILED", chipCheck: "BUSY", chipShown: false });
+  const notShown = await runExtensionFill({ api: hidden.api, tab: hidden.tab, run: RUN });
+  assert.equal(notShown.phase, "FILLED");
+  if (notShown.phase !== "FILLED") return;
+  assert.equal(notShown.lastFileUnconfirmed, undefined);
+  assert.deepEqual(notShown.fieldNotes, {});
+  assert.deepEqual(notShown.fieldChecks, { [KEY_RESUME]: "BUSY" });
+
+  // An earlier field's stop: the résumé was never tried.
+  const early = await chipHarness({ status: "FILLED" });
+  early.tab.write = async () => ({ verified: true, results: [{ status: "FAILED", reason: "UNEXPECTED_ACTIVITY" }] });
+  const stopped = await runExtensionFill({ api: early.api, tab: early.tab, run: RUN });
+  assert.equal(stopped.phase, "FILLED");
+  if (stopped.phase !== "FILLED") return;
+  assert.equal(stopped.stoppedCode, "FILL_UNEXPECTED_MUTATION");
+  assert.equal(stopped.lastFileUnconfirmed, undefined);
+  assert.equal(stopped.fieldChecks, undefined);
+});
+
 test("a document that fails verification, or a stale or denied attempt, stops the Fill before anything is written", async () => {
   const sha = await sha256Hex(DOCX);
   const good = {
