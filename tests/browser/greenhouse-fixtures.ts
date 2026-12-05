@@ -98,8 +98,9 @@ export type GreenhouseUpload =
   // page also renders Cloudflare Turnstile there, and a Submit button disabled until it completes.
   // Turnstile completes: Submit's disabled, aria-disabled and class flip.
   | "turnstile-enables-submit"
-  // Turnstile's widget renders: a wrapper with an iframe, a hidden response input and a closed
-  // shadow root, then the wrapper is restyled.
+  // Turnstile's widget renders as Cloudflare's api.js draws it (see RENDER_TURNSTILE): the box gets
+  // a style, a plain wrapper holds a closed-shadow iframe host and the hidden response input, and
+  // the token is set.
   | "turnstile-renders"
   // Both: the widget renders while the file uploads, and Submit flips as the chip shows.
   | "turnstile-completes"
@@ -123,7 +124,30 @@ export type GreenhouseUpload =
   | "loose-submit-disables"
   // The upload's own label is hidden, and the wrapper around the upload's group (no shown text
   // left, no control) gets an attribute.
-  | "silent-box-holds-upload";
+  | "silent-box-holds-upload"
+  // The security review's repros of 8dc2e54 (N1–N5), in or around Turnstile's box:
+  // a light-DOM iframe; text in a custom element; an image's alt text; ::after text a page rule
+  // shows for an attribute; text added hidden that a CSS animation shows later; a <slot> added in
+  // an open shadow tree that shows its host's text; a busy spinner (role, aria-busy); a hidden
+  // input named like an answer.
+  | "turnstile-light-iframe"
+  | "turnstile-custom-element-text"
+  | "turnstile-image-alt"
+  | "turnstile-after-text"
+  | "turnstile-revealed-text"
+  | "turnstile-slot"
+  | "turnstile-busy-spinner"
+  | "turnstile-answer-name"
+  // A typeless button (a submit button) in another field's own part changes its class; an enabled
+  // Submit's class shows ::after text; an enabled Submit is disabled.
+  | "field-part-button-class"
+  | "submit-after-text"
+  | "submit-disables"
+  // A text change that leaves only white space in Turnstile's box (a text change never counts as
+  // silent); a second, enabled submit button after Submit changes its class (only the form's
+  // default button is excused).
+  | "turnstile-text-cleared"
+  | "second-submit-class";
 
 export type GreenhouseTraps = Readonly<{
   submit: number;
@@ -336,21 +360,34 @@ function resumeScript(widget: "keeps" | "empties"): string {
 // 2026-12-05): a Submit button rendered `disabled` while Cloudflare Turnstile hasn't completed, and
 // Turnstile's own box after it. Turnstile completes, and its token expires, on Cloudflare's timing,
 // whatever Fill does: Submit's disabled, aria-disabled and class flip, and Turnstile renders its
-// widget (an iframe, here same-origin about:blank, in a closed shadow root) and a hidden response
-// input. The upload variants below also make each change while the file uploads: `load` once the
-// page has loaded, `uploading` halfway through the upload, `chip` as the chip shows.
+// widget. Its light DOM, as Cloudflare's api.js draws it (read by the coordinator, 2026-12-05), is
+// only: the box (Greenhouse's React <div>) given a style; a plain wrapper <div> with no attributes
+// in it; in the wrapper, a plain <div> with no attributes and no light children that hosts a closed
+// shadow root (the iframe, here same-origin about:blank), and <input type="hidden"
+// name="cf-turnstile-response">, whose value is set by property. There is no light-DOM iframe. The
+// upload variants below also make each change while the file uploads: `load` once the page has
+// loaded, `uploading` halfway through the upload, `chip` as the chip shows.
 const SUBMIT = `document.querySelector(".application--submit [data-submit]")`;
 const TURNSTILE_BOX = `document.querySelector(".application--turnstile")`;
 const ENABLE_SUBMIT = `const submit = ${SUBMIT};
   submit.disabled = false;
   submit.setAttribute("aria-disabled", "false");
   submit.className = "btn btn--pill";`;
-const RENDER_TURNSTILE = `const wrapper = document.createElement("div");
-  wrapper.style.width = "0px";
-  wrapper.innerHTML = '<iframe src="about:blank" title="Widget containing a security challenge"></iframe><input type="hidden" name="cf-turnstile-response" value="">';
-  wrapper.attachShadow({ mode: "closed" }).append(Object.assign(document.createElement("iframe"), { src: "about:blank" }));
-  ${TURNSTILE_BOX}.append(wrapper);
-  setTimeout(() => { wrapper.style.width = "300px"; wrapper.style.height = "65px"; }, 20);`;
+const RENDER_TURNSTILE = `const box = ${TURNSTILE_BOX};
+  box.style.width = "300px";
+  const wrapper = document.createElement("div");
+  const host = document.createElement("div");
+  host.attachShadow({ mode: "closed" }).append(Object.assign(document.createElement("iframe"), { src: "about:blank", title: "Widget containing a security challenge" }));
+  const response = document.createElement("input");
+  response.type = "hidden";
+  response.name = "cf-turnstile-response";
+  wrapper.append(host, response);
+  box.append(wrapper);
+  setTimeout(() => { response.value = "synthetic-token"; box.style.height = "65px"; }, 20);`;
+// A page style rule added once the page has loaded.
+const pageStyle = (css: string): string =>
+  `document.head.append(Object.assign(document.createElement("style"), { textContent: ${JSON.stringify(css)} }));`;
+const UPLOAD_FAILED = "Upload failed. Attach it again.";
 type FormEndChange = Readonly<{ load?: string; uploading?: string; chip?: string }>;
 const FORM_END_CHANGES: Partial<Record<GreenhouseUpload, FormEndChange>> = {
   "turnstile-enables-submit": { uploading: ENABLE_SUBMIT },
@@ -397,6 +434,71 @@ const FORM_END_CHANGES: Partial<Record<GreenhouseUpload, FormEndChange>> = {
   "silent-box-holds-upload": {
     uploading: `document.getElementById("upload-label-resume").style.display = "none";
       document.querySelector('[aria-labelledby="upload-label-resume"]').parentElement.setAttribute("data-uploading", "true");`
+  },
+  "turnstile-light-iframe": {
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("iframe"), { src: "about:blank" }));`
+  },
+  "turnstile-custom-element-text": {
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("x-upload-status"), { textContent: ${JSON.stringify(UPLOAD_FAILED)} }));`
+  },
+  "turnstile-image-alt": {
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("img"), { alt: ${JSON.stringify(UPLOAD_FAILED)} }));`
+  },
+  "turnstile-after-text": {
+    load: pageStyle(`.application--turnstile[data-state="error"]::after{content:"${UPLOAD_FAILED}"}`),
+    uploading: `${TURNSTILE_BOX}.setAttribute("data-state", "error");`
+  },
+  "turnstile-revealed-text": {
+    load: pageStyle("@keyframes reveal{to{opacity:1}} .late{opacity:0;animation:reveal 0s 60ms forwards}"),
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("span"), { className: "late", textContent: ${JSON.stringify(UPLOAD_FAILED)} }));`
+  },
+  "turnstile-slot": {
+    load: `const host = document.createElement("div");
+      host.id = "turnstile-slot-host";
+      host.append(Object.assign(document.createElement("span"), { textContent: ${JSON.stringify(UPLOAD_FAILED)} }));
+      host.attachShadow({ mode: "open" }).append(document.createElement("div"));
+      ${TURNSTILE_BOX}.append(host);`,
+    uploading: `document.getElementById("turnstile-slot-host").shadowRoot.firstElementChild.append(document.createElement("slot"));`
+  },
+  "turnstile-busy-spinner": {
+    uploading: `const spinner = document.createElement("div");
+      spinner.setAttribute("role", "progressbar");
+      spinner.setAttribute("aria-busy", "true");
+      spinner.setAttribute("aria-label", "Uploading");
+      spinner.style.width = "20px";
+      spinner.style.height = "20px";
+      ${TURNSTILE_BOX}.append(spinner);`
+  },
+  "turnstile-answer-name": {
+    load: `document.getElementById("question_1002").setAttribute("name", "job_application[answers][1002]");`,
+    uploading: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("input"), { type: "hidden", name: "job_application[answers][1002]", value: "Another answer" }));`
+  },
+  "field-part-button-class": {
+    load: `const pair = document.createElement("div");
+      pair.innerHTML = '<button class="choice selected" id="choice-yes">Yes</button><button class="choice" id="choice-no">No</button>';
+      document.getElementById("question_1002").parentElement.append(pair);`,
+    // Only the first button (the form's default button now) changes: Yes is no longer selected.
+    uploading: `document.getElementById("choice-yes").className = "choice";`
+  },
+  "submit-after-text": {
+    load: `${ENABLE_SUBMIT}
+      ${pageStyle('button.btn__failed::after{content:" (upload failed)"}')}`,
+    uploading: `${SUBMIT}.classList.add("btn__failed");`
+  },
+  "turnstile-text-cleared": {
+    load: `${TURNSTILE_BOX}.append(Object.assign(document.createElement("span"), { id: "turnstile-note", textContent: "Verifying" }));`,
+    uploading: `document.getElementById("turnstile-note").firstChild.data = " ";`
+  },
+  "second-submit-class": {
+    load: `document.querySelector(".application--submit").append(Object.assign(document.createElement("button"), { id: "second-submit", className: "btn", textContent: "Submit and save" }));`,
+    uploading: `document.getElementById("second-submit").className = "btn btn--pill";`
+  },
+  "submit-disables": {
+    load: ENABLE_SUBMIT,
+    uploading: `const submit = ${SUBMIT};
+      submit.disabled = true;
+      submit.setAttribute("aria-disabled", "true");
+      submit.className = "btn btn--pill btn__disabled";`
   }
 };
 

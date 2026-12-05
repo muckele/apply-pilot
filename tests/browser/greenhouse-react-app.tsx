@@ -83,9 +83,11 @@ export type GreenhouseAppConfig = {
   headScriptDuringUpload: boolean;
   // Cloudflare Turnstile on (2026-12-05, the Figma run's OUTSIDE_CHANGE_FORM), as the form renders
   // it: Turnstile's box after Submit, and Submit `disabled: turnstileEnabled && !turnstileComplete`.
-  // Tests drive it through window.__greenhouseTurnstile: render() draws the widget into the box (a
-  // wrapper with an iframe in a closed shadow root, and a hidden response input), and complete()
-  // restyles the wrapper and calls the page's callback, which sets the form's state.
+  // Tests drive it through window.__greenhouseTurnstile. render() draws the widget's light DOM as
+  // Cloudflare's api.js does: the box gets a style, and a plain wrapper <div> holds a plain <div>
+  // hosting a closed shadow root (the iframe) and <input type="hidden" name="cf-turnstile-response">.
+  // complete() sets the token by property, restyles the box and calls the page's callback, which
+  // sets the form's state.
   turnstile: boolean;
 };
 
@@ -690,22 +692,24 @@ function ApplicationForm() {
       render() {
         const box = turnstileBox.current;
         if (!box || wrapper) return;
+        box.style.width = "300px";
         wrapper = document.createElement("div");
-        wrapper.style.display = "none";
+        const host = document.createElement("div");
         const frame = document.createElement("iframe");
         frame.src = "about:blank";
         frame.title = "Widget containing a security challenge";
-        wrapper.attachShadow({ mode: "closed" }).append(frame);
+        host.attachShadow({ mode: "closed" }).append(frame);
         const response = document.createElement("input");
         response.type = "hidden";
         response.name = "cf-turnstile-response";
-        box.append(wrapper, response);
+        wrapper.append(host, response);
+        box.append(wrapper);
       },
       complete() {
         this.render();
-        if (wrapper) wrapper.style.display = "block";
         const response = turnstileBox.current?.querySelector<HTMLInputElement>('input[name="cf-turnstile-response"]');
         if (response) response.value = "synthetic-token";
+        if (turnstileBox.current) turnstileBox.current.style.height = "65px";
         setTurnstileComplete(true);
       }
     };
