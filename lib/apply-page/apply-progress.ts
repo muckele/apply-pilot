@@ -1,3 +1,5 @@
+import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
+
 // The Apply page's guide is the one-press flow (Quick Apply, D039): press Apply, the extension
 // fills the form, the user checks it and presses the employer's Submit. The companion's ten-step
 // guide stays on its own control page (lib/assisted-apply/control-steps.ts), folded away here.
@@ -30,6 +32,8 @@ export type ApplyProgressInput = {
   /** This server runs application automation. Without it, steps 4 to 10 are "Apply on my own". */
   automationAvailable: boolean;
   run: { state: string; companionState: string | null } | null;
+  /** The prepared run's résumé or cover letter changed after Prepare, so it has to be prepared again. */
+  runOutOfDate: boolean;
   applied: boolean;
 };
 
@@ -56,6 +60,7 @@ const FILLING_NOW = "Apply Pilot is filling the employer's form in the other tab
 const FILLED_NOW = "Filled. Check the form in the other tab, finish anything left, then press the employer's Submit yourself.";
 
 const STOPPED_NOW = "This application was stopped. Prepare it again to start over.";
+const OUT_OF_DATE_NOW = "Your résumé or cover letter changed after Prepare. Press Prepare again.";
 const ON_YOUR_OWN_NOW = "Apply on your own with your documents: open Apply on my own.";
 
 // Runs that are prepared or further along. CANCELLED is handled before this (it sends the user back to step 4).
@@ -73,11 +78,16 @@ function applyStepNow(run: NonNullable<ApplyProgressInput["run"]>): string {
   return NOW_TEXT[5];
 }
 
+// A prepared run waiting for Apply whose documents changed since: back to step 4 to prepare again.
+function preparedButOutOfDate(input: ApplyProgressInput): boolean {
+  return input.runOutOfDate && isPreparedAndUnfilled(input.run?.state);
+}
+
 function currentStep(input: ApplyProgressInput): ApplyStepNumber {
   if (!input.hasMasterResume || !input.hasCurrentMatch) return 1;
   if (!input.reviewSaved) return 2;
   if (!(input.resumeAttached && (input.coverAttached || !input.coverRequired))) return 3;
-  if (!input.run || !PREPARED_STATES.has(input.run.state)) return 4;
+  if (!input.run || !PREPARED_STATES.has(input.run.state) || preparedButOutOfDate(input)) return 4;
   return 5;
 }
 
@@ -114,6 +124,8 @@ export function deriveApplyProgress(input: ApplyProgressInput): ApplyProgress {
         ? ON_YOUR_OWN_NOW
         : current === 4 && input.run?.state === "CANCELLED"
           ? STOPPED_NOW
+          : current === 4 && preparedButOutOfDate(input)
+            ? OUT_OF_DATE_NOW
           : current === 5 && input.run
             ? applyStepNow(input.run)
             : NOW_TEXT[current],

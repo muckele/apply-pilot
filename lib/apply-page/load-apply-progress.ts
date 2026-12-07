@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+
+import type { Prisma } from "@prisma/client";
+
 import type { ApplicationDetailsView } from "@/lib/application-details";
 import { loadApplicationDetails } from "@/lib/application-details-store";
 import type { ApplicationRunDto, AutomationPolicyDto } from "@/lib/application-runs/contracts";
@@ -6,6 +10,7 @@ import { isApplicationAutomationEnabled } from "@/lib/application-runs/policy";
 import { getCurrentApplicationRun, readAutomationPolicy } from "@/lib/application-runs/service";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
+import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
 import { buildReadyList, type ReadyLine } from "@/lib/apply-page/ready-list";
 import type { JobDetail } from "@/lib/jobs/job-detail";
 import { prisma } from "@/lib/prisma";
@@ -22,6 +27,8 @@ export type ApplyProgressFacts = {
   coverRequired: boolean;
   automationAvailable: boolean;
   run: { state: string } | null;
+  /** The prepared run's documents changed after Prepare (preparedRunOutOfDate). */
+  runOutOfDate: boolean;
 };
 
 export type AttachedDocuments = { resume: AttachedDocument; cover: AttachedDocument };
@@ -42,6 +49,7 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
     coverRequired: facts.coverRequired,
     automationAvailable: facts.automationAvailable,
     run: facts.run ? { state: facts.run.state, companionState: null } : null,
+    runOutOfDate: facts.runOutOfDate,
     applied: facts.application ? !NOT_APPLIED_STATUSES.has(facts.application.status) : false
   };
 }
@@ -53,6 +61,8 @@ export type PrepareStepState = {
   readyList: ReadyLine[];
   fillMode: AutomationPolicyDto["mode"];
   run: { id: string; state: string; blockingReason: string | null; errorCategory: string | null } | null;
+  /** The run is prepared, but its résumé or cover letter changed since: step 4 offers Prepare again. */
+  runOutOfDate: boolean;
 };
 
 export type PrepareStepFacts = {
@@ -61,6 +71,7 @@ export type PrepareStepFacts = {
   documents: AttachedDocuments;
   policy: Pick<AutomationPolicyDto, "mode" | "coverLetterRequired" | "blockedHosts">;
   run: Pick<ApplicationRunDto, "id" | "state" | "applyHost" | "blockingReason" | "errorCategory"> | null;
+  runOutOfDate: boolean;
   details: Pick<ApplicationDetailsView, "fields" | "confirmedCount" | "missingRequired">;
 };
 
@@ -78,6 +89,7 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
     run: facts.run
       ? { id: facts.run.id, state: facts.run.state, blockingReason: facts.run.blockingReason, errorCategory: facts.run.errorCategory }
       : null,
+    runOutOfDate: facts.runOutOfDate,
     readyList: buildReadyList({
       fitScore: facts.estimate?.score ?? null,
       hasCurrentMatch: facts.estimate?.basis === "REVIEWED_EVIDENCE",
@@ -89,6 +101,42 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
       details: { confirmed: facts.details.confirmedCount, total: facts.details.fields.length, missing: facts.details.missingRequired }
     })
   };
+}
+
+// What Prepare captured on the run, to compare with what is attached now.
+const CAPTURED_DOCUMENTS_SELECT = {
+  resumeVersionId: true,
+  resumeContentHash: true,
+  coverLetterVersionId: true,
+  coverLetterContentHash: true,
+  resumeVersion: { select: { fullText: true } },
+  coverLetterVersion: { select: { content: true } }
+} as const satisfies Prisma.ApplicationRunSelect;
+
+// The same SHA-256 of the text that Prepare records and Fill checks.
+function hashText(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+// Whether the user's prepared (and not yet filled) run still matches the documents attached now.
+async function loadRunOutOfDate(
+  userId: string,
+  run: { id: string; state: string } | null,
+  application: { resumeVersionId: string | null; coverLetterVersionId: string | null } | null,
+  documents: AttachedDocuments
+): Promise<boolean> {
+  if (!run || !application || !isPreparedAndUnfilled(run.state)) return false;
+  const captured = await prisma.applicationRun.findFirst({ where: { id: run.id, userId }, select: CAPTURED_DOCUMENTS_SELECT });
+  if (!captured) return false;
+  return preparedRunOutOfDate({
+    state: run.state,
+    resumeVersionId: captured.resumeVersionId,
+    resumeContentHash: captured.resumeContentHash,
+    coverLetterVersionId: captured.coverLetterVersionId,
+    coverLetterContentHash: captured.coverLetterContentHash,
+    currentResumeHash: captured.resumeVersion ? hashText(captured.resumeVersion.fullText) : null,
+    currentCoverLetterHash: captured.coverLetterVersion ? hashText(captured.coverLetterVersion.content) : null
+  }, application, documents);
 }
 
 // The application, policy and current run behind a job's progress, and the progress itself.
@@ -108,6 +156,7 @@ async function loadProgressFacts(userId: string, detail: JobDetail) {
     resume: attachedDocumentState(application?.resumeVersionId, detail.resumeVersions),
     cover: attachedDocumentState(application?.coverLetterVersionId, detail.coverLetters)
   };
+  const runOutOfDate = await loadRunOutOfDate(userId, run, application, documents);
   const progressFacts: ApplyProgressFacts = {
     hasMasterResume: detail.sourceText.trim().length > 0,
     estimateBasis: detail.estimate?.basis ?? null,
@@ -115,9 +164,10 @@ async function loadProgressFacts(userId: string, detail: JobDetail) {
     documents,
     coverRequired: policy.coverLetterRequired,
     automationAvailable: isApplicationAutomationEnabled(),
-    run
+    run,
+    runOutOfDate
   };
-  return { documents, policy, run, progress: applyProgressFromFacts(progressFacts), progressInput: applyProgressInputFromFacts(progressFacts) };
+  return { documents, policy, run, runOutOfDate, progress: applyProgressFromFacts(progressFacts), progressInput: applyProgressInputFromFacts(progressFacts) };
 }
 
 /** The one server-side place that works out which Apply step a job is on (job page and Apply page). */
@@ -134,7 +184,7 @@ export async function loadApplyPageState(
   userId: string,
   detail: JobDetail
 ): Promise<{ progress: ApplyProgress; progressInput: ApplyProgressInput; coverLetterRequired: boolean; prepare: PrepareStepState }> {
-  const [{ documents, policy, run, progress, progressInput }, details] = await Promise.all([
+  const [{ documents, policy, run, runOutOfDate, progress, progressInput }, details] = await Promise.all([
     loadProgressFacts(userId, detail),
     loadApplicationDetails(userId)
   ]);
@@ -144,6 +194,7 @@ export async function loadApplyPageState(
     documents,
     policy,
     run,
+    runOutOfDate,
     details
   });
   return { progress, progressInput, coverLetterRequired: policy.coverLetterRequired, prepare };

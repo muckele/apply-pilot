@@ -1,5 +1,6 @@
 import "@/tests/fixtures/dom-globals";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import React, { act } from "react";
 
@@ -36,12 +37,13 @@ const PREPARE_FACTS: PrepareStepFacts = {
   documents: { resume: "ready", cover: "ready" },
   policy: { ...automationPolicyDefaultValues(), mode: "PREPARE_ONLY" },
   run: null,
+  runOutOfDate: false,
   details: { fields: Array.from({ length: 10 }, () => ({}) as never), confirmedCount: 6, missingRequired: [] }
 };
 
 const PROGRESS_INPUT: ApplyProgressInput = {
   hasMasterResume: true, hasCurrentMatch: true, reviewSaved: false, resumeAttached: false, coverAttached: false,
-  coverRequired: true, automationAvailable: false, run: null, applied: false
+  coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false, applied: false
 };
 
 const review = () => buildEvidenceCorrectionReview({
@@ -224,7 +226,7 @@ test("step 4's state mirrors Prepare's gates: the reviewed match, documents, pol
 test("progress facts map the way the plan says", () => {
   const base = {
     hasMasterResume: true, estimateBasis: "MASTER_RESUME" as const, application: null,
-    documents: { resume: "none", cover: "none" } as const, coverRequired: true, automationAvailable: false, run: null
+    documents: { resume: "none", cover: "none" } as const, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false
   };
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: null }).current, 1);
   assert.equal(applyProgressFromFacts(base).current, 2);
@@ -239,6 +241,71 @@ test("progress facts map the way the plan says", () => {
   }
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: { ...attached, status: "APPLIED" } }).current, 6);
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: { ...attached, status: "REJECTED" } }).steps.every((step) => step.state === "done"), true);
+});
+
+test("a prepared run is out of date when the documents it captured aren't the ones attached now, unchanged", async () => {
+  type Delegates = {
+    applicationAutomationPolicy: { findUnique: unknown };
+    applicationAnswer: { findMany: unknown };
+    resume: { findMany: unknown };
+    application: { findFirst: unknown };
+    applicationRun: { findFirst: unknown };
+  };
+  const delegates = prisma as unknown as Delegates;
+  const originals = [
+    delegates.applicationAutomationPolicy.findUnique, delegates.applicationAnswer.findMany, delegates.resume.findMany,
+    delegates.application.findFirst, delegates.applicationRun.findFirst
+  ] as const;
+  const applicationId = "clz8w7m9a0004qwer1234tyui";
+  const runId = "clz8w7m9a0009qwer1234tyui";
+  const userId = "user-synthetic-alex-rivera";
+  const text = "Synthetic tailored résumé.";
+  const hash = createHash("sha256").update(text, "utf8").digest("hex");
+  const detail = {
+    application: { id: applicationId, statusLabel: "Saved", resumeVersionId: "resume-v2", coverLetterVersionId: null },
+    resumeVersions: [{ id: "resume-v1", evidenceCurrent: true }, { id: "resume-v2", evidenceCurrent: true }], coverLetters: [],
+    sourceText: "Service operations leader.", currentConfidenceScore: 90,
+    applyHost: "jobs.example.com", estimate: { score: 90, basis: "REVIEWED_EVIDENCE" }
+  } as unknown as JobDetail;
+  const now = new Date("2026-12-06T10:00:00.000Z");
+  const runRow = {
+    id: runId, applicationId, jobPostingId: "job-1", state: "READY", stateVersion: 3, applyHost: "jobs.example.com",
+    applyUrlSnapshot: "https://jobs.example.com/apply", detectedAdapter: null, prepareLeaseExpiresAt: null, reviewReasons: [],
+    reviewAcknowledgedAt: null, blockingReason: null, errorCategory: null, preparedAt: now, completedAt: null, cancelledAt: null,
+    createdAt: now, updatedAt: now
+  };
+  let captured = { resumeVersionId: "resume-v1", resumeContentHash: hash, coverLetterVersionId: null, coverLetterContentHash: null, resumeVersion: { fullText: text }, coverLetterVersion: null };
+  const capturedWheres: unknown[] = [];
+  try {
+    delegates.applicationAutomationPolicy.findUnique = async () => ({ ...automationPolicyDefaultValues(), coverLetterRequired: false });
+    delegates.applicationAnswer.findMany = async () => [];
+    delegates.resume.findMany = async () => [];
+    delegates.application.findFirst = async () => ({ status: "SAVED", resumeVersionId: "resume-v2", coverLetterVersionId: null });
+    delegates.applicationRun.findFirst = async (args: { where: unknown; select: Record<string, unknown> }) => {
+      if (!("resumeContentHash" in args.select)) return runRow;
+      capturedWheres.push(args.where);
+      return captured;
+    };
+    const stale = await loadApplyPageState(userId, detail);
+    assert.equal(stale.prepare.runOutOfDate, true, "Prepare captured v1; v2 is attached now");
+    assert.equal(stale.progressInput.runOutOfDate, true);
+    assert.equal(stale.progress.current, 4);
+    assert.deepEqual(capturedWheres, [{ id: runId, userId }], "the captured documents are read for this owner's run only");
+
+    captured = { ...captured, resumeVersionId: "resume-v2" };
+    const current = await loadApplyPageState(userId, detail);
+    assert.equal(current.prepare.runOutOfDate, false);
+    assert.equal(current.progress.current, 5);
+    assert.equal((await loadApplyProgress(userId, detail)).current, 5, "the job and application pages agree");
+
+    captured = { ...captured, resumeVersion: { fullText: `${text} Edited.` } };
+    assert.equal((await loadApplyPageState(userId, detail)).prepare.runOutOfDate, true, "edited in place after Prepare");
+  } finally {
+    [
+      delegates.applicationAutomationPolicy.findUnique, delegates.applicationAnswer.findMany, delegates.resume.findMany,
+      delegates.application.findFirst, delegates.applicationRun.findFirst
+    ] = originals;
+  }
 });
 
 test("an attached document counts only when it is ready to use, by the readiness Prepare uses", async () => {
@@ -694,6 +761,20 @@ test("step 5 keeps the start command and sign-in code for a run anywhere from RE
       assert.equal(harness.container.querySelector("#step-5 [data-browser-step]"), null, state);
     });
   }
+});
+
+test("step 5 holds Apply back while the prepared run's documents are out of date", async () => {
+  const href = `/apply-go/${RUN_ID}?t=123.${"a".repeat(43)}`;
+  const stale = prepareStateFromFacts({ ...PREPARE_FACTS, runOutOfDate: true, run: { id: RUN_ID, applyHost: "jobs.example.com", state: "READY", blockingReason: null, errorCategory: null } } as never);
+  assert.equal(stale.runOutOfDate, true);
+  assert.equal(runAt("READY").runOutOfDate, false);
+  await withPage({ automationAvailable: true, detail: { application: ATTACHED }, prepare: stale, applyHref: href }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    assert.equal(step5.querySelector("[data-apply-link]"), null);
+    assert.equal(step5.querySelector("[data-browser-step]"), null);
+    assert.match(step5.textContent ?? "", /Your résumé or cover letter changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
+    assert.equal(harness.container.querySelector("#step-4 [data-prepare-step] .job-button-primary")?.textContent, "Prepare again");
+  });
 });
 
 test("step 5's Apply opens the run's ticketed link in a new tab, and opens the copy-and-paste answers", async () => {

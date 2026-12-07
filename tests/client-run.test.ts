@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ensureApplicationRun } from "@/lib/application-runs/client-run";
+import { cancelApplicationRun, ensureApplicationRun, RunRequestError } from "@/lib/application-runs/client-run";
 import { PREPARE_BLOCKER_COPY, PREPARE_FAILURE_COPY } from "@/lib/application-runs/blocker-copy";
 
 const APPLICATION_ID = "clz8w7m9a0000qwer1234tyui";
@@ -87,4 +87,23 @@ test("every blocker and failure category has plain copy, and cost confirmation s
   assert.equal(PREPARE_BLOCKER_COPY.cover_letter_required.fix?.target, "step-3");
   for (const text of Object.values(PREPARE_FAILURE_COPY)) assert.doesNotMatch(text, /stack|exception|undefined/i);
   assert.match(PREPARE_FAILURE_COPY.planner_provider_failure, /building the application plan/);
+});
+
+test("cancelApplicationRun posts an empty body once and confirms the run is cancelled", async () => {
+  const calls: Array<{ url: string; method: string; body: unknown }> = [];
+  const respond = (state: string, status = 200) => (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), method: init?.method ?? "GET", body: JSON.parse(String(init?.body)) });
+    return new Response(JSON.stringify({ run: { id: RUN_ID, applicationId: APPLICATION_ID, state } }), { status, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  await cancelApplicationRun(RUN_ID, respond("CANCELLED"));
+  assert.deepEqual(calls, [{ url: `/api/application-runs/${RUN_ID}/cancel`, method: "POST", body: {} }]);
+  await assert.rejects(cancelApplicationRun(RUN_ID, respond("READY")), (error: unknown) => error instanceof RunRequestError && error.kind === "uncertain");
+});
+
+test("cancelApplicationRun reports a refusal with the server's code, and a lost response as uncertain", async () => {
+  const refused = (async () => new Response(JSON.stringify({ error: "No.", code: "RUN_INVALID_STATE" }), { status: 409 })) as typeof fetch;
+  await assert.rejects(cancelApplicationRun(RUN_ID, refused), (error: unknown) =>
+    error instanceof RunRequestError && error.kind === "refused" && error.code === "RUN_INVALID_STATE");
+  const lost = (async () => { throw new Error("connection dropped"); }) as typeof fetch;
+  await assert.rejects(cancelApplicationRun(RUN_ID, lost), (error: unknown) => error instanceof RunRequestError && error.kind === "uncertain");
 });
