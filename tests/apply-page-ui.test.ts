@@ -6,6 +6,7 @@ import React, { act } from "react";
 
 import { ApplyPage, matchResultLine, type ApplyPageProps } from "@/components/apply-page/apply-page";
 import { loadApplyKitView, type ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
+import { APPLY_PAGE_GONE, APPLY_PAGE_GONE_WHY } from "@/lib/apply-page/apply-page-check";
 import { deriveApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import { attachedDocumentState } from "@/lib/apply-page/attached-documents";
 import { applyProgressFromFacts, loadApplyPageState, loadApplyProgress, prepareStateFromFacts, type PrepareStepFacts } from "@/lib/apply-page/load-apply-progress";
@@ -775,6 +776,112 @@ test("step 5 holds Apply back while the prepared run's documents are out of date
     assert.match(step5.textContent ?? "", /Your résumé or cover letter changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
     assert.equal(harness.container.querySelector("#step-4 [data-prepare-step] .job-button-primary")?.textContent, "Prepare again");
   });
+});
+
+test("when the employer's page is gone, step 5 says so instead of Apply, and step 4 can't prepare", async () => {
+  const href = `/apply-go/${RUN_ID}?t=123.${"a".repeat(43)}`;
+  const gone = prepareStateFromFacts({ ...PREPARE_FACTS, applyPageGone: true, run: { id: RUN_ID, applyHost: "jobs.example.com", state: "READY", blockingReason: null, errorCategory: null } } as never);
+  assert.equal(gone.applyPageGone, true);
+  assert.equal(runAt("READY").applyPageGone, false);
+  await withPage({ automationAvailable: true, detail: { application: ATTACHED }, prepare: gone, applyHref: href }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    assert.equal(step5.querySelector("[data-apply-link]"), null);
+    assert.equal(step5.querySelector("[data-browser-step]"), null);
+    assert.equal(step5.querySelector(".job-note")?.textContent, `${APPLY_PAGE_GONE} ${APPLY_PAGE_GONE_WHY}`);
+  });
+  const goneBeforePrepare = prepareStateFromFacts({ ...PREPARE_FACTS, applyPageGone: true });
+  await withPage({ automationAvailable: true, detail: { application: ATTACHED }, prepare: goneBeforePrepare }, async (harness) => {
+    assert.equal(harness.container.querySelector("#step-5 .job-note")?.textContent, `${APPLY_PAGE_GONE} ${APPLY_PAGE_GONE_WHY}`);
+    const button = harness.container.querySelector<HTMLButtonElement>("#step-4 [data-prepare-step] .job-button-primary")!;
+    assert.equal(button.textContent, "Allow and prepare");
+    assert.equal(button.disabled, true);
+    assert.equal(harness.container.querySelector('#step-4 [data-ready-line="apply_page_gone"]')?.textContent, `Not yet: ${APPLY_PAGE_GONE}`);
+  });
+});
+
+test("the Apply page checks the page Apply would open: the run's form once prepared, else the job's link", async () => {
+  type Delegates = {
+    applicationAutomationPolicy: { findUnique: unknown };
+    applicationAnswer: { findMany: unknown };
+    resume: { findMany: unknown };
+    application: { findFirst: unknown };
+    applicationRun: { findFirst: unknown };
+  };
+  const delegates = prisma as unknown as Delegates;
+  const originals = [
+    delegates.applicationAutomationPolicy.findUnique, delegates.applicationAnswer.findMany, delegates.resume.findMany,
+    delegates.application.findFirst, delegates.applicationRun.findFirst
+  ] as const;
+  const applicationId = "clz8w7m9a0004qwer1234tyui";
+  const userId = "user-synthetic-alex-rivera";
+  const detail = {
+    application: { id: applicationId, statusLabel: "Saved", resumeVersionId: "resume-v1", coverLetterVersionId: null },
+    resumeVersions: [{ id: "resume-v1", evidenceCurrent: true }], coverLetters: [],
+    sourceText: "Service operations leader.", currentConfidenceScore: 90,
+    applyHost: "jobs.ashbyhq.com", estimate: { score: 90, basis: "REVIEWED_EVIDENCE" }
+  } as unknown as JobDetail;
+  const now = new Date("2026-12-07T10:00:00.000Z");
+  const runForm = "https://jobs.ashbyhq.com/synthetic-co/00000000-0000-4000-8000-000000000002/application";
+  const jobLink = "https://jobs.ashbyhq.com/synthetic-co/00000000-0000-4000-8000-000000000003/application";
+  const runRow = {
+    id: RUN_ID, applicationId, jobPostingId: "job-1", state: "READY", stateVersion: 3, applyHost: "jobs.ashbyhq.com",
+    applyUrlSnapshot: runForm, detectedAdapter: null, prepareLeaseExpiresAt: null, reviewReasons: [],
+    reviewAcknowledgedAt: null, blockingReason: null, errorCategory: null, preparedAt: now, completedAt: null, cancelledAt: null,
+    createdAt: now, updatedAt: now
+  };
+  let run: typeof runRow | null = runRow;
+  const checked: Array<string | null> = [];
+  const gone = async (url: string | null) => {
+    checked.push(url);
+    return "gone" as const;
+  };
+  try {
+    delegates.applicationAutomationPolicy.findUnique = async () => ({ ...automationPolicyDefaultValues(), coverLetterRequired: false });
+    delegates.applicationAnswer.findMany = async () => [];
+    delegates.resume.findMany = async () => [];
+    delegates.application.findFirst = async () => ({ status: "SAVED", resumeVersionId: "resume-v1", coverLetterVersionId: null });
+    delegates.applicationRun.findFirst = async (args: { select: Record<string, unknown> }) => {
+      if (!run) return null;
+      return "resumeContentHash" in args.select
+        ? { resumeVersionId: "resume-v1", resumeContentHash: null, coverLetterVersionId: null, coverLetterContentHash: null, resumeVersion: null, coverLetterVersion: null }
+        : run;
+    };
+
+    const prepared = await loadApplyPageState(userId, detail, jobLink, gone);
+    assert.deepEqual(checked, [runForm], "a prepared run's own form, the page Apply opens");
+    assert.equal(prepared.prepare.applyPageGone, true);
+    assert.equal(prepared.progressInput.applyPageGone, true);
+    assert.equal(prepared.progress.current, 5);
+    assert.equal(prepared.progress.now, APPLY_PAGE_GONE);
+    assert.equal(prepared.prepare.readyList.find((line) => line.key === "apply_page_gone")?.blocking, true);
+
+    run = null;
+    checked.length = 0;
+    const unprepared = await loadApplyPageState(userId, detail, jobLink, gone);
+    assert.deepEqual(checked, [jobLink], "no run yet: the job's own link");
+    assert.equal(unprepared.progress.current, 4);
+    assert.equal(unprepared.progress.now, APPLY_PAGE_GONE);
+
+    const live = await loadApplyPageState(userId, detail, jobLink, async () => "live");
+    assert.equal(live.prepare.applyPageGone, false);
+    assert.equal(live.progressInput.applyPageGone, false);
+    assert.equal(live.prepare.readyList.some((line) => line.key === "apply_page_gone"), false);
+    const unknown = await loadApplyPageState(userId, detail, jobLink, async () => "unknown");
+    assert.equal(unknown.prepare.applyPageGone, false, "only a clear 404 or 410 holds Apply back");
+
+    // Once applied, a closed posting is expected: nothing is checked or said.
+    delegates.application.findFirst = async () => ({ status: "APPLIED", resumeVersionId: "resume-v1", coverLetterVersionId: null });
+    checked.length = 0;
+    const applied = await loadApplyPageState(userId, detail, jobLink, gone);
+    assert.deepEqual(checked, []);
+    assert.equal(applied.prepare.applyPageGone, false);
+    assert.equal(applied.progress.now, "You applied. Nothing left to do.");
+  } finally {
+    [
+      delegates.applicationAutomationPolicy.findUnique, delegates.applicationAnswer.findMany, delegates.resume.findMany,
+      delegates.application.findFirst, delegates.applicationRun.findFirst
+    ] = originals;
+  }
 });
 
 test("step 5's Apply opens the run's ticketed link in a new tab, and opens the copy-and-paste answers", async () => {

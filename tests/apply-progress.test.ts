@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { APPLY_PAGE_GONE } from "@/lib/apply-page/apply-page-check";
 import { applyStepHeading, deriveApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 
 const base: ApplyProgressInput = {
@@ -133,4 +134,17 @@ test("without application automation, step 4 on points to Apply on my own instea
   const applied = derive({ automationAvailable: false, applied: true });
   assert.equal(applied.now, "You applied. Nothing left to do.");
   assert.equal(applied.applyOnYourOwn, false);
+});
+
+test("a gone employer page says so from step 4 on, in place of Prepare or Apply", () => {
+  assert.equal(derive({ applyPageGone: true }).now, APPLY_PAGE_GONE);
+  for (const state of ["READY", "REVIEW_REQUIRED"]) {
+    const p = derive({ run: { state, companionState: null }, applyPageGone: true });
+    assert.equal(p.current, 5, state);
+    assert.equal(p.now, APPLY_PAGE_GONE, state);
+  }
+  assert.equal(derive({ automationAvailable: false, applyPageGone: true }).now, APPLY_PAGE_GONE, "Apply on my own would open the same page");
+  assert.equal(derive({ resumeAttached: false, applyPageGone: true }).now, "Write my résumé and cover letter, review them", "earlier steps keep their own text");
+  assert.equal(derive({ applied: true, applyPageGone: true }).now, "You applied. Nothing left to do.");
+  assert.equal(derive({ applyPageGone: false }).now, "Fix anything on the ready list, then Allow and prepare");
 });

@@ -8,6 +8,7 @@ import type { ApplicationRunDto, AutomationPolicyDto } from "@/lib/application-r
 import { isHostBlocked } from "@/lib/application-runs/host-policy";
 import { isApplicationAutomationEnabled } from "@/lib/application-runs/policy";
 import { getCurrentApplicationRun, readAutomationPolicy } from "@/lib/application-runs/service";
+import { checkApplyPage, type ApplyPageStatus } from "@/lib/apply-page/apply-page-check";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
 import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
@@ -63,6 +64,8 @@ export type PrepareStepState = {
   run: { id: string; state: string; blockingReason: string | null; errorCategory: string | null } | null;
   /** The run is prepared, but its résumé or cover letter changed since: step 4 offers Prepare again. */
   runOutOfDate: boolean;
+  /** The employer's form page answered 404 or 410: step 4 can't prepare and step 5 has no Apply. */
+  applyPageGone: boolean;
 };
 
 export type PrepareStepFacts = {
@@ -72,6 +75,7 @@ export type PrepareStepFacts = {
   policy: Pick<AutomationPolicyDto, "mode" | "coverLetterRequired" | "blockedHosts">;
   run: Pick<ApplicationRunDto, "id" | "state" | "applyHost" | "blockingReason" | "errorCategory"> | null;
   runOutOfDate: boolean;
+  applyPageGone?: boolean;
   details: Pick<ApplicationDetailsView, "fields" | "confirmedCount" | "missingRequired">;
 };
 
@@ -90,6 +94,7 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
       ? { id: facts.run.id, state: facts.run.state, blockingReason: facts.run.blockingReason, errorCategory: facts.run.errorCategory }
       : null,
     runOutOfDate: facts.runOutOfDate,
+    applyPageGone: facts.applyPageGone ?? false,
     readyList: buildReadyList({
       fitScore: facts.estimate?.score ?? null,
       hasCurrentMatch: facts.estimate?.basis === "REVIEWED_EVIDENCE",
@@ -98,6 +103,7 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
       coverRequired: facts.policy.coverLetterRequired,
       fillMode: facts.policy.mode,
       hostBlocked: applyHost !== "" && isHostBlocked(applyHost, facts.policy),
+      applyPageGone: facts.applyPageGone ?? false,
       details: { confirmed: facts.details.confirmedCount, total: facts.details.fields.length, missing: facts.details.missingRequired }
     })
   };
@@ -175,19 +181,39 @@ export async function loadApplyProgress(userId: string, detail: JobDetail): Prom
   return (await loadProgressFacts(userId, detail)).progress;
 }
 
+// The facts, and whether the page Apply would open is gone: the prepared run's own form, else the
+// job's link. Not checked once the user has applied (step 6 means done): a closed posting is expected.
+async function loadFactsAndApplyPage(
+  userId: string,
+  detail: JobDetail,
+  jobApplyUrl: string | null,
+  checkPage: (url: string | null) => Promise<ApplyPageStatus>
+) {
+  const facts = await loadProgressFacts(userId, detail);
+  if (facts.progress.current === 6) return { ...facts, applyPageGone: false };
+  const applyPageGone = (await checkPage(facts.run?.applyUrlSnapshot ?? jobApplyUrl)) === "gone";
+  return { ...facts, applyPageGone };
+}
+
 /**
  * The Apply page's server state: its progress, whether the account's policy requires a cover
  * letter (Prepare blocks without one), which is step 3's default for "Include a cover letter", and
- * step 4's ready list and run.
+ * step 4's ready list and run. Only this page checks that the employer's form page still answers
+ * (jobApplyUrl is the job's own link, used until a run is prepared).
  */
 export async function loadApplyPageState(
   userId: string,
-  detail: JobDetail
+  detail: JobDetail,
+  jobApplyUrl: string | null = null,
+  checkPage: (url: string | null) => Promise<ApplyPageStatus> = checkApplyPage
 ): Promise<{ progress: ApplyProgress; progressInput: ApplyProgressInput; coverLetterRequired: boolean; prepare: PrepareStepState }> {
-  const [{ documents, policy, run, runOutOfDate, progress, progressInput }, details] = await Promise.all([
-    loadProgressFacts(userId, detail),
+  const [facts, details] = await Promise.all([
+    loadFactsAndApplyPage(userId, detail, jobApplyUrl, checkPage),
     loadApplicationDetails(userId)
   ]);
+  const { documents, policy, run, runOutOfDate, applyPageGone } = facts;
+  const progressInput: ApplyProgressInput = { ...facts.progressInput, applyPageGone };
+  const progress = deriveApplyProgress(progressInput);
   const prepare = prepareStateFromFacts({
     jobApplyHost: detail.applyHost,
     estimate: detail.estimate,
@@ -195,6 +221,7 @@ export async function loadApplyPageState(
     policy,
     run,
     runOutOfDate,
+    applyPageGone,
     details
   });
   return { progress, progressInput, coverLetterRequired: policy.coverLetterRequired, prepare };

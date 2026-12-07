@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { PREPARATION_GATE_BLOCKERS, type PreparationBlockingReason } from "@/lib/application-runs/preparation";
 import { PREPARE_BLOCKER_COPY } from "@/lib/application-runs/blocker-copy";
+import { APPLY_PAGE_GONE } from "@/lib/apply-page/apply-page-check";
 import { buildReadyList, type ReadyListInput } from "@/lib/apply-page/ready-list";
 
 const ALL_REASONS: PreparationBlockingReason[] = [
@@ -133,4 +134,16 @@ test("the document blockers speak plainly and point to step 3", () => {
   }
   assert.equal(PREPARE_BLOCKER_COPY.resume_required.text, "This application needs a résumé that's ready to use. Write or choose one in step 3.");
   assert.equal(PREPARE_BLOCKER_COPY.cover_letter_required.text, "This application needs a cover letter that's ready to use. Write or choose one in step 3.");
+});
+
+test("a gone employer page blocks Prepare with the reason; otherwise the list doesn't mention it", () => {
+  const lines = buildReadyList({ ...base, applyPageGone: true });
+  assert.deepEqual(lines.map((l) => l.key), [
+    "fit_below_threshold", "resume_required", "cover_letter_required", "host_blocked", "apply_page_gone", "application_details"
+  ]);
+  assert.deepEqual(lines.find((l) => l.key === "apply_page_gone"), {
+    key: "apply_page_gone", ok: false, text: APPLY_PAGE_GONE, fix: null, blocking: true
+  });
+  assert.equal(buildReadyList({ ...base, applyPageGone: false }).some((l) => l.key === "apply_page_gone"), false);
+  assert.equal(buildReadyList(base).some((l) => l.key === "apply_page_gone"), false);
 });
