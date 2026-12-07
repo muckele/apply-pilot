@@ -61,6 +61,7 @@ const REPORTED_AI_BLOCKS: ReadonlySet<string> = new Set([
 const NO_LINK = "This job has no secure (https) application link, so Apply Pilot can't prepare it. You can still apply on your own.";
 const OUT_OF_DATE = "Your résumé or cover letter changed after this application was prepared. Prepare again so Apply uses the ones attached now.";
 const NOT_CANCELLED = "The earlier preparation wasn't cancelled, so nothing was prepared. The page is refreshing; then try again.";
+const CANCEL_UNCONFIRMED = "Cancelling the earlier preparation wasn't confirmed, so nothing new was prepared. The page is refreshing; then try again.";
 
 export function prepareQuestion(host: string) {
   return `Prepare sends ${SENT_TO_GEMINI} to Google Gemini to plan this application (usually under 1¢), and lets Apply Pilot work on ${host}.`;
@@ -291,7 +292,8 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
       if (!response?.ok && unchanged && !refusal?.reported) setMessage(didntRunText(refusal?.error ?? null));
     } catch (error) {
       if (stage === "cancel") {
-        setMessage(NOT_CANCELLED);
+        // A lost response may still have cancelled it; the refreshed page shows which.
+        setMessage(error instanceof RunRequestError && error.kind === "refused" ? NOT_CANCELLED : CANCEL_UNCONFIRMED);
         changedServer = true;
       } else if (stage === "run") setMessage(runFailureText(error));
       else if (stage === "allow") setMessage(allowFailureText(error, host));

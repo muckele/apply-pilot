@@ -605,6 +605,20 @@ test("a refused cancel stops before a new run is created and refreshes the page"
   });
 });
 
+test("a lost cancel response says the cancel wasn't confirmed, creates nothing and refreshes the page", async () => {
+  const recorded = recorder({
+    [`POST /api/application-runs/${OLD_RUN}/cancel`]: () => { throw new Error("connection dropped"); }
+  });
+  await withStep(props({ run: staleRun(), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
+    await harness.click(againButton(harness));
+    await harness.click(harness.button("Confirm"));
+    await settle();
+    assert.deepEqual(recorded.requests(), [`POST /api/application-runs/${OLD_RUN}/cancel`]);
+    assert.equal(messageText(harness), "Cancelling the earlier preparation wasn't confirmed, so nothing new was prepared. The page is refreshing; then try again.");
+    assert.ok(harness.refreshes >= 1);
+  });
+});
+
 test("once the old run is cancelled, a failed create leaves Allow and prepare, never the cancelled run", async () => {
   const recorded = recorder({ ...CANCEL_ROUTE, "POST /api/application-runs": () => json({ error: "busy" }, 503) });
   await withStep(props({ run: staleRun(), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
