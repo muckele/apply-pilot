@@ -75,6 +75,7 @@ function props(overrides: Partial<PrepareStepProps> = {}): PrepareStepProps {
     readyList: buildReadyList(READY_INPUT),
     fillMode: "PREPARE_ONLY",
     run: null,
+    runOutOfDate: false,
     ...overrides
   };
 }
@@ -530,4 +531,103 @@ test("a run on the page clears a kept create key, and a run that goes away isn't
   } finally {
     await harness.close();
   }
+});
+
+// Prepare again: a prepared run whose résumé or cover letter changed afterwards (Fill would refuse
+// it, or fill the old documents), replaced by a new run in one press.
+
+const OLD_RUN = "clz8w7m9a0009qwer1234tyui";
+const OUT_OF_DATE = "Your résumé or cover letter changed after this application was prepared. Prepare again so Apply uses the ones attached now.";
+const AGAIN_QUESTION = `This replaces the earlier preparation. ${QUESTION}`;
+const staleRun = (state = "READY") => ({ id: OLD_RUN, state, blockingReason: null, errorCategory: null });
+const CANCEL_ROUTE: Record<string, Route> = {
+  [`POST /api/application-runs/${OLD_RUN}/cancel`]: () => json({ run: { id: OLD_RUN, applicationId: APPLICATION_ID, state: "CANCELLED", applyHost: HOST } })
+};
+const againButton = (harness: ReturnType<typeof createDomHarness>) => harness.button("Prepare again");
+
+test("a prepared run whose documents changed says so, shows the ready list and offers Prepare again", async () => {
+  const recorded = recorder(CANCEL_ROUTE);
+  for (const state of ["READY", "REVIEW_REQUIRED"]) {
+    await withStep(props({ run: staleRun(state), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
+      assert.equal(outcomeText(harness), OUT_OF_DATE, state);
+      assert.equal(againButton(harness).disabled, false, state);
+      assert.equal(harness.maybeButton("Allow and prepare"), undefined, state);
+      assert.ok(harness.container.querySelector("[data-ready-line]"), `${state}: the ready list`);
+    });
+  }
+  assert.equal(recorded.calls.length, 0);
+});
+
+test("Prepare again asks once, then cancels the old run and creates, allows and prepares a new one, in that order", async () => {
+  const recorded = recorder(CANCEL_ROUTE);
+  await withStep(props({ run: staleRun(), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
+    await harness.click(againButton(harness));
+    assert.equal(question(harness), AGAIN_QUESTION);
+    assert.equal(recorded.calls.length, 0, "nothing is sent while the question is open");
+    await harness.click(harness.button("Confirm"));
+    await settle();
+    assert.deepEqual(recorded.requests(), [
+      `POST /api/application-runs/${OLD_RUN}/cancel`,
+      "POST /api/application-runs",
+      "PATCH /api/application-automation-policy",
+      `POST /api/application-runs/${RUN_ID}/prepare`
+    ]);
+    assert.deepEqual(recorded.calls[0].body, {});
+    assert.deepEqual(recorded.calls[2].body, { enablePretrialForRunId: RUN_ID }, "the new run's host, never the old one's");
+    assert.match(outcomeText(harness) ?? "", /^Prepared/u);
+    assert.equal(harness.maybeButton("Prepare again"), undefined);
+    assert.ok(harness.refreshes >= 1);
+  });
+});
+
+test("Prepare again's Cancel sends nothing", async () => {
+  const recorded = recorder(CANCEL_ROUTE);
+  await withStep(props({ run: staleRun(), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
+    await harness.click(againButton(harness));
+    await harness.click(harness.button("Cancel"));
+    await settle();
+    assert.equal(recorded.calls.length, 0);
+    assert.equal(againButton(harness).disabled, false);
+  });
+});
+
+test("a refused cancel stops before a new run is created and refreshes the page", async () => {
+  const recorded = recorder({
+    [`POST /api/application-runs/${OLD_RUN}/cancel`]: () => json({ error: "No.", code: "RUN_INVALID_STATE" }, 409)
+  });
+  await withStep(props({ run: staleRun(), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
+    await harness.click(againButton(harness));
+    await harness.click(harness.button("Confirm"));
+    await settle();
+    assert.deepEqual(recorded.requests(), [`POST /api/application-runs/${OLD_RUN}/cancel`]);
+    assert.equal(messageText(harness), "The earlier preparation wasn't cancelled, so nothing was prepared. The page is refreshing; then try again.");
+    assert.ok(harness.refreshes >= 1);
+  });
+});
+
+test("once the old run is cancelled, a failed create leaves Allow and prepare, never the cancelled run", async () => {
+  const recorded = recorder({ ...CANCEL_ROUTE, "POST /api/application-runs": () => json({ error: "busy" }, 503) });
+  await withStep(props({ run: staleRun(), runOutOfDate: true }), recorded.fetchImpl, async (harness) => {
+    await harness.click(againButton(harness));
+    await harness.click(harness.button("Confirm"));
+    await settle();
+    assert.deepEqual(recorded.requests(), [`POST /api/application-runs/${OLD_RUN}/cancel`, "POST /api/application-runs"]);
+    assert.equal(messageText(harness), "The browser run wasn't created. Try again.");
+    assert.equal(harness.maybeButton("Prepare again"), undefined);
+    assert.equal(mainButton(harness).disabled, false, "the next press creates a new run");
+    await harness.click(mainButton(harness));
+    await harness.click(harness.button("Confirm"));
+    await settle();
+    assert.equal(recorded.calls.filter((call) => call.url.endsWith("/cancel")).length, 1, "the cancelled run is never cancelled again");
+  });
+});
+
+test("Prepare again waits for the ready list, like Allow and prepare", async () => {
+  const recorded = recorder(CANCEL_ROUTE);
+  const notReady = buildReadyList({ ...READY_INPUT, resume: "out_of_date" });
+  await withStep(props({ run: staleRun(), runOutOfDate: true, readyList: notReady }), recorded.fetchImpl, async (harness) => {
+    assert.equal(againButton(harness).disabled, true);
+    assert.equal(outcomeText(harness), OUT_OF_DATE);
+  });
+  assert.equal(recorded.calls.length, 0);
 });

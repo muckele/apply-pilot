@@ -10,7 +10,7 @@ const USER = "user-synthetic-alex-rivera";
 const JOB = "job-synthetic-1";
 const PROGRESS = deriveApplyProgress({
   hasMasterResume: true, hasCurrentMatch: true, reviewSaved: false, resumeAttached: false, coverAttached: false,
-  coverRequired: true, automationAvailable: true, run: null, applied: false
+  coverRequired: true, automationAvailable: true, run: null, runOutOfDate: false, applied: false
 });
 const DETAIL = { view: { id: JOB } } as unknown as JobDetail;
 

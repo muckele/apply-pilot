@@ -10,7 +10,7 @@ const JOB_ID = "clz8w7m9a0001qwer1234tyui";
 const input: ApplyProgressInput = {
   hasMasterResume: true, hasCurrentMatch: true, reviewSaved: true,
   resumeAttached: true, coverAttached: true, coverRequired: true,
-  automationAvailable: true, run: { state: "READY", companionState: null }, applied: false
+  automationAvailable: true, run: { state: "READY", companionState: null }, runOutOfDate: false, applied: false
 };
 
 function render(overrides: Partial<ApplyProgressInput> = {}) {

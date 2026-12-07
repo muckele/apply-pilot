@@ -3,9 +3,10 @@ import { z } from "zod";
 import { fetchWithAiCostConfirmation, type ConfirmFn } from "@/lib/ai/browser-request";
 
 // Browser helpers for the run requests behind Prepare: create the run (idempotently), allow its
-// employer's host, prepare it, read it back, and read or set Assisted Fill. Used by the Apply page's
-// step 4, the control page's Fill switch (step 8) and Settings' off switch. Each sends exactly one
-// request (Prepare may send a second, confirmed one when the server asks about cost and the user says yes).
+// employer's host, prepare it, cancel an out-of-date one, read it back, and read or set Assisted
+// Fill. Used by the Apply page's step 4, the control page's Fill switch (step 8) and Settings' off
+// switch. Each sends exactly one request (Prepare may send a second, confirmed one when the server
+// asks about cost and the user says yes).
 
 const RUN_STATES = [
   "DRAFT", "PREPARING", "READY", "FILLING", "REVIEW_REQUIRED",
@@ -168,6 +169,27 @@ export function prepareRun(runId: string, confirm: ConfirmFn, fetchImpl: typeof 
     { method: "POST", headers: JSON_HEADERS, body: JSON.stringify({}), cache: "no-store" },
     { fetchImpl, confirm }
   );
+}
+
+/**
+ * Cancel a run (POST `{}`), for Prepare again: the run's prepared documents are out of date. Throws
+ * unless the response confirms this run is cancelled.
+ */
+export async function cancelApplicationRun(runId: string, fetchImpl: typeof fetch = fetch): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetchImpl(`/api/application-runs/${encodeURIComponent(runId)}/cancel`, {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({}),
+      cache: "no-store"
+    });
+  } catch {
+    throw new RunRequestError("uncertain", "The cancel response was lost.");
+  }
+  if (!response.ok) throw new RunRequestError("refused", "The run was not cancelled.", await errorCode(response));
+  const run = runSnapshotFromBody(await response.json().catch(() => null), runId);
+  if (run.state !== "CANCELLED") throw new RunRequestError("uncertain", "The cancel response did not confirm the run is cancelled.");
 }
 
 /** Read a run's durable state; throws when it can't be confirmed to be this run. */

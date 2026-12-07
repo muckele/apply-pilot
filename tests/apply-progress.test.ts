@@ -5,7 +5,7 @@ import { applyStepHeading, deriveApplyProgress, type ApplyProgressInput } from "
 const base: ApplyProgressInput = {
   hasMasterResume: true, hasCurrentMatch: true, reviewSaved: true,
   resumeAttached: true, coverAttached: true, coverRequired: true,
-  automationAvailable: true, run: null, applied: false,
+  automationAvailable: true, run: null, runOutOfDate: false, applied: false,
 };
 const derive = (o: Partial<ApplyProgressInput>) => deriveApplyProgress({ ...base, ...o });
 
@@ -64,6 +64,18 @@ test("a run prepared with things to check is step 5 too", () => {
   // Prepare commits REVIEW_REQUIRED whenever the plan has evidence gaps; Apply fills it all the same.
   assert.equal(derive({ run: { state: "REVIEW_REQUIRED", companionState: null } }).current, 5);
   for (const state of ["DRAFT", "BLOCKED", "FAILED"]) assert.equal(derive({ run: { state, companionState: null } }).current, 4, state);
+});
+
+test("a prepared run whose documents changed goes back to step 4 and says to prepare again", () => {
+  for (const state of ["READY", "REVIEW_REQUIRED"]) {
+    const p = derive({ run: { state, companionState: null }, runOutOfDate: true });
+    assert.equal(p.current, 4, state);
+    assert.equal(p.now, "Your résumé or cover letter changed after Prepare. Press Prepare again.", state);
+  }
+  // Once the form is being filled (or filled), the run is past the point where Prepare again applies.
+  for (const state of ["FILLING", "READY_FOR_USER_SUBMISSION"]) {
+    assert.equal(derive({ run: { state, companionState: null }, runOutOfDate: true }).current, 5, state);
+  }
 });
 
 const withRun = (state: string, companionState: string | null = null) => derive({ run: { state, companionState } });

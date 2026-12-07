@@ -63,7 +63,7 @@ function props(overrides: Partial<JobWorkspaceProps> = {}): JobWorkspaceProps {
     },
     checklist: checklist(true),
     salaryTarget: null,
-    progress: deriveApplyProgress({ hasMasterResume: true, hasCurrentMatch: false, reviewSaved: false, resumeAttached: false, coverAttached: false, coverRequired: true, automationAvailable: false, run: null, applied: false }),
+    progress: deriveApplyProgress({ hasMasterResume: true, hasCurrentMatch: false, reviewSaved: false, resumeAttached: false, coverAttached: false, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false, applied: false }),
     application: null,
     applyReturn: { pending: null, declined: null },
     masterResumeText: "Service operations leader.",
@@ -202,7 +202,7 @@ test("job page links Apply → to /jobs/:id/apply and has no Create my résumé 
 });
 
 test("past step 1 the job page's card reads Continue: step N", async () => {
-  const progress = deriveApplyProgress({ hasMasterResume: true, hasCurrentMatch: true, reviewSaved: true, resumeAttached: false, coverAttached: false, coverRequired: true, automationAvailable: false, run: null, applied: false });
+  const progress = deriveApplyProgress({ hasMasterResume: true, hasCurrentMatch: true, reviewSaved: true, resumeAttached: false, coverAttached: false, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false, applied: false });
   await withPage({ progress }, async (harness) => {
     const apply = [...harness.container.querySelectorAll("a")].find((link) => link.textContent?.includes("Continue: step 3"));
     assert.equal(apply?.getAttribute("href"), "/jobs/job-1/apply");
@@ -211,7 +211,7 @@ test("past step 1 the job page's card reads Continue: step N", async () => {
 });
 
 test("an applied job's card reads View application, not Continue: step 10", async () => {
-  const progress = deriveApplyProgress({ hasMasterResume: true, hasCurrentMatch: true, reviewSaved: true, resumeAttached: true, coverAttached: true, coverRequired: true, automationAvailable: false, run: null, applied: true });
+  const progress = deriveApplyProgress({ hasMasterResume: true, hasCurrentMatch: true, reviewSaved: true, resumeAttached: true, coverAttached: true, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false, applied: true });
   await withPage({ progress, application: { id: "application-1", statusLabel: "Applied" } }, async (harness) => {
     assert.doesNotMatch(harness.text(), /Continue: step/u);
     const view = [...harness.container.querySelectorAll("a")].find((link) => link.textContent?.trim() === "View application");

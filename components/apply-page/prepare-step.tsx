@@ -10,6 +10,7 @@ import type { ConfirmFn } from "@/lib/ai/browser-request";
 import { PREPARE_BLOCKER_COPY, PREPARE_FAILURE_COPY, type ReadyFix } from "@/lib/application-runs/blocker-copy";
 import {
   allowHostForRun,
+  cancelApplicationRun,
   clearRunCreateKey,
   ensureApplicationRun,
   prepareRun,
@@ -21,6 +22,7 @@ import {
 } from "@/lib/application-runs/client-run";
 import type { PreparationBlockingReason, PreparationErrorCategory } from "@/lib/application-runs/preparation";
 import { SENT_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
+import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 import type { ReadyLine } from "@/lib/apply-page/ready-list";
 
 // Step 4 of the Apply page: the ready list, then one "Allow and prepare" that asks once in the page,
@@ -28,6 +30,8 @@ import type { ReadyLine } from "@/lib/apply-page/ready-list";
 // Every request is single flight. The create request keeps its key until a run is confirmed, and a
 // run this step created is reused on retry, so a retry never makes a second run. The server's gates
 // stay the authority: its answer (READY, BLOCKED or FAILED) is what the step shows.
+// A prepared run whose résumé or cover letter changed afterwards (runOutOfDate) gets "Prepare
+// again": the same one question, then the old run is cancelled and a new one made and prepared.
 
 export type PrepareStepRun = { id: string; state: string; blockingReason?: string | null; errorCategory?: string | null };
 
@@ -39,6 +43,8 @@ export type PrepareStepProps = {
   readyList: ReadyLine[];
   fillMode: "PREPARE_ONLY" | "FILL_AND_REVIEW";
   run: PrepareStepRun | null;
+  /** The run on the page is prepared, but its résumé or cover letter changed since. */
+  runOutOfDate: boolean;
 };
 
 const STARTABLE = new Set(["DRAFT", "BLOCKED", "FAILED"]);
@@ -53,6 +59,8 @@ const REPORTED_AI_BLOCKS: ReadonlySet<string> = new Set([
   "AI_BUDGET_EXCEEDED", "AI_REQUEST_COST_LIMIT", "AI_COST_CONFIRMATION_REQUIRED", "AI_DUPLICATE_IN_PROGRESS"
 ]);
 const NO_LINK = "This job has no secure (https) application link, so Apply Pilot can't prepare it. You can still apply on your own.";
+const OUT_OF_DATE = "Your résumé or cover letter changed after this application was prepared. Prepare again so Apply uses the ones attached now.";
+const NOT_CANCELLED = "The earlier preparation wasn't cancelled, so nothing was prepared. The page is refreshing; then try again.";
 
 export function prepareQuestion(host: string) {
   return `Prepare sends ${SENT_TO_GEMINI} to Google Gemini to plan this application (usually under 1¢), and lets Apply Pilot work on ${host}.`;
@@ -153,7 +161,7 @@ async function preparedRun(response: Response | null, runId: string): Promise<Ru
   }
 }
 
-export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run }: PrepareStepProps) {
+export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run, runOutOfDate }: PrepareStepProps) {
   const router = useRouter();
   const { confirm, confirmFn, dialog } = useInPageConfirm();
   const inFlight = useRef(false);
@@ -169,6 +177,8 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
   const [learned, setLearned] = useState<{ basis: string; run: RunSnapshot } | null>(null);
   const [fillOffBasis, setFillOffBasis] = useState<string | null>(null);
   const [dismissedBasis, setDismissedBasis] = useState<string | null>(null);
+  // The out-of-date run Prepare again cancelled: it's gone, so the step no longer shows it.
+  const [cancelledRunId, setCancelledRunId] = useState<string | null>(null);
   // A different run on the page (or none): what this step learned about the old one no longer applies.
   const propRunId = run?.id ?? null;
   const [seenRunId, setSeenRunId] = useState(propRunId);
@@ -183,7 +193,8 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
     if (propRunId && applicationId) clearRunCreateKey(applicationId);
   }, [propRunId, applicationId]);
 
-  const current: PrepareStepRun | null = learned && learned.basis === runKey ? learned.run : run;
+  const known: PrepareStepRun | null = learned && learned.basis === runKey ? learned.run : run;
+  const current = known && known.id === cancelledRunId ? null : known;
   const currentKey = JSON.stringify(current);
   const fillTurnedOff = fillOffBasis === listKey;
   const lines = fillTurnedOff ? readyList.filter((line) => line.key !== "fill_on") : readyList;
@@ -191,12 +202,14 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
   const busy = phase !== null;
   const blocked = lines.some((line) => line.blocking && !line.ok);
   const state = current?.state ?? null;
+  // The page's own prepared run, out of date: it is replaced, so the list and button come back.
+  const again = runOutOfDate && current !== null && current.id === run?.id && isPreparedAndUnfilled(state);
   // Until the run is prepared. After that the list is moot (and Fill being on is expected at step 8).
-  const showButton = state === null || STARTABLE.has(state) || state === "PREPARING";
+  const showButton = again || state === null || STARTABLE.has(state) || state === "PREPARING";
   // The ready list already blocks without an application (nothing can be attached to it), so this
   // step never saves the job itself.
-  const canStart = !busy && !blocked && !fillOn && applyHost !== "" && applicationId !== null && (state === null || STARTABLE.has(state));
-  const status = dismissedBasis === currentKey ? null : runStatus(current);
+  const canStart = !busy && !blocked && !fillOn && applyHost !== "" && applicationId !== null && (again || state === null || STARTABLE.has(state));
+  const status = again ? { text: OUT_OF_DATE, fix: null } : dismissedBasis === currentKey ? null : runStatus(current);
 
   async function allowAndPrepare() {
     if (inFlight.current || !canStart || applicationId === null) return;
@@ -208,14 +221,26 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
     const host = applyHost;
     const basis = runKey;
     let changedServer = false;
-    let stage: "run" | "allow" | "prepare" = "run";
+    let stage: "cancel" | "run" | "allow" | "prepare" = "run";
+    // Prepare again replaces the out-of-date run; otherwise the run on the page (if any) is prepared.
+    const replacing = again && current !== null ? current.id : null;
     try {
-      if (!(await confirm({ title: "Allow and prepare?", body: prepareQuestion(host) }))) return;
+      const asked = replacing
+        ? { title: "Prepare again?", body: `This replaces the earlier preparation. ${prepareQuestion(host)}` }
+        : { title: "Allow and prepare?", body: prepareQuestion(host) };
+      if (!(await confirm(asked))) return;
       setPhase("working");
 
-      let runId = current?.id ?? createdRunId.current;
+      if (replacing) {
+        stage = "cancel";
+        await cancelApplicationRun(replacing);
+        changedServer = true;
+        setCancelledRunId(replacing);
+        stage = "run";
+      }
+      let runId = replacing ? null : current?.id ?? createdRunId.current;
       // How the run stood before Prepare, to tell "Prepare didn't run" from a reported outcome.
-      let before: RunSnapshot | null = current
+      let before: RunSnapshot | null = current && !replacing
         ? { id: current.id, state: current.state, blockingReason: current.blockingReason ?? null, errorCategory: current.errorCategory ?? null }
         : null;
       if (!runId) {
@@ -265,7 +290,10 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
         outcome.blockingReason === before.blockingReason && outcome.errorCategory === before.errorCategory);
       if (!response?.ok && unchanged && !refusal?.reported) setMessage(didntRunText(refusal?.error ?? null));
     } catch (error) {
-      if (stage === "run") setMessage(runFailureText(error));
+      if (stage === "cancel") {
+        setMessage(NOT_CANCELLED);
+        changedServer = true;
+      } else if (stage === "run") setMessage(runFailureText(error));
       else if (stage === "allow") setMessage(allowFailureText(error, host));
       else setMessage(UNCONFIRMED);
       // These change what the server holds (or say it holds something else): let the page catch up.
@@ -346,7 +374,7 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
             aria-busy={busy || undefined}
             onClick={() => { void allowAndPrepare(); }}
           >
-            Allow and prepare
+            {again ? "Prepare again" : "Allow and prepare"}
           </button>
         </div>
       ) : null}
