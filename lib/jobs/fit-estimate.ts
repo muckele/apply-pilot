@@ -20,7 +20,15 @@ import { validFitScore } from "@/lib/jobs/fit-presentation";
 //                             no facts, and the analysis input still equals the unreviewed input one
 //                             generation earlier. The estimate stays honest, but it cannot back a new
 //                             review save (the server would reject it as stale), so it is not reviewable.
-export type FitEstimateBasis = "REVIEWED_EVIDENCE" | "MASTER_RESUME" | "MASTER_RESUME_NO_NEW_FACTS";
+// REVIEWED_EVIDENCE_LINES_UNLINKED  bound to the current snapshot, and its input equals today's except
+//                             that the saved lines now name the requirement each answers (2026-12-08).
+//                             The score predates that, so it is shown, but it isn't current and asks
+//                             for an update.
+export type FitEstimateBasis =
+  | "REVIEWED_EVIDENCE"
+  | "MASTER_RESUME"
+  | "MASTER_RESUME_NO_NEW_FACTS"
+  | "REVIEWED_EVIDENCE_LINES_UNLINKED";
 
 type EstimateJob = Parameters<typeof buildCurrentJobMatchContext>[0]["job"];
 type EstimateResume = Parameters<typeof buildCurrentJobMatchContext>[0]["resume"];
@@ -67,6 +75,15 @@ export function resolveFitEstimate<T extends FitEstimateAnalysis>(input: {
     aiAnalyses: [analysis]
   }, context.matchInput)) {
     return { analysis, score, basis: "REVIEWED_EVIDENCE", isCurrent: true, reviewable: true };
+  }
+
+  if (
+    context.effectiveEvidenceSnapshotId !== null &&
+    analysis.evidenceSnapshotId === context.effectiveEvidenceSnapshotId &&
+    context.matchInput.reviewedEvidence !== context.reviewedEvidence &&
+    analysis.inputHash === currentJobMatchInputHash({ ...context.matchInput, reviewedEvidence: context.reviewedEvidence })
+  ) {
+    return { analysis, score, basis: "REVIEWED_EVIDENCE_LINES_UNLINKED", isCurrent: false, reviewable: false };
   }
 
   if (

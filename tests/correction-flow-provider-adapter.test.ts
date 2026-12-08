@@ -563,3 +563,51 @@ test("a cancelled Gemini transport settles before the adapter rejects", async ()
     (error as { code?: unknown }).code === "GEMINI_PROVIDER_FAILED");
   assert.equal(transportSettled, true);
 });
+
+// 2026-12-08: a saved line records the listed requirement it answers ("requirement:<k>"), and the
+// re-score input names that requirement (answersRequirement). The qualification's own line
+// arrives that way now; only the exact link to the job's own requirement is allowed through.
+function linkedMatchInput(answersRequirement: unknown): MatchInput {
+  const input = matchInput(true);
+  input.reviewedEvidence = {
+    ...input.reviewedEvidence!,
+    facts: [{ ...input.reviewedEvidence!.facts[0]!, gapId: "requirement:0", answersRequirement }]
+  } as never;
+  return input;
+}
+
+async function scoreUpdatedMatch(input: MatchInput) {
+  const value = manifest();
+  const capturedBodies: unknown[] = [];
+  const adapter = createCorrectionFlowProviderAdapter({
+    manifest: value,
+    consent: consentFor(value),
+    fixture: SYNTHETIC_CORRECTION_FLOW_FIXTURE,
+    credentials,
+    fetches: stubFetches(capturedBodies)
+  });
+  const signal = new AbortController().signal;
+  await adapter.scoreMatch("initial_match", matchInput(false), signal);
+  return { result: adapter.scoreMatch("updated_match", input, signal), capturedBodies };
+}
+
+test("the adapter accepts the reviewed line linked to the job's own requirement", async () => {
+  const requirement = SYNTHETIC_CORRECTION_FLOW_FIXTURE.job.requirements[0];
+  const { result, capturedBodies } = await scoreUpdatedMatch(linkedMatchInput({ ref: "job.requirements[0]", text: requirement }));
+  await result;
+  assert.equal(capturedBodies.length, 2);
+});
+
+test("the adapter rejects a requirement link that isn't the job's own requirement, or carries more", async () => {
+  const requirement = SYNTHETIC_CORRECTION_FLOW_FIXTURE.job.requirements[0];
+  for (const link of [
+    { ref: "job.requirements[0]", text: "A different requirement." },
+    { ref: "job.requirements[1]", text: requirement },
+    { ref: "job.requirements[0]", text: requirement, privateNote: "must not cross the provider boundary" },
+    "job.requirements[0]"
+  ]) {
+    const { result, capturedBodies } = await scoreUpdatedMatch(linkedMatchInput(link));
+    await assert.rejects(result, (error: unknown) => (error as { code?: unknown }).code === "MANIFEST_CORRECTION_MISMATCH", JSON.stringify(link));
+    assert.equal(capturedBodies.length, 1);
+  }
+});

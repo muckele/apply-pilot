@@ -217,6 +217,9 @@ export type JobMatchReviewedEvidence = Readonly<{
     fact: string;
     provenance: "SUBMITTED_RESUME" | "OWNER_ATTESTED";
     sourceRef: string | null;
+    // Only in the scoring input (lib/jobs/current-job-match.ts): the listed requirement this line
+    // answers, when its gapId names one.
+    answersRequirement?: Readonly<{ ref: string; text: string }>;
   }>>;
   unresolvedGapIds: readonly string[];
 }>;

@@ -5,10 +5,15 @@ import { Prisma } from "@prisma/client";
 import { JOB_MATCH_MODEL, JOB_MATCH_PROMPT_VERSION } from "@/lib/ai/job-match-version";
 import { PublicApiError } from "@/lib/api-errors";
 import {
+  answeredRequirementId,
   buildEvidenceCorrectionReview,
+  earlierReviewOutputFor,
   normalizeEvidenceCorrectionDecisions,
+  readReviewGaps,
+  savedLineOrigin,
   validateRetainedAcceptedFact,
-  type EvidenceCorrectionDecision
+  type EvidenceCorrectionDecision,
+  type EvidenceReviewGap
 } from "@/lib/jobs/evidence-correction-review";
 import {
   acceptedEvidenceFactsFromSnapshot,
@@ -79,12 +84,17 @@ function normalizeAcceptedFactActions(
   return actions;
 }
 
+// Every saved line records the listed requirement it answers (savedLineOrigin). A kept or changed
+// line saved before that rule gets its requirement now when it can be known for certain
+// (earlierGaps: the gaps of the analysis it was first answered against).
 function effectiveAcceptedFacts(
   review: ReturnType<typeof buildEvidenceCorrectionReview>,
   acceptedFacts: readonly AcceptedEvidenceFact[],
   actions: readonly AcceptedFactActionInput[],
-  decisions: ReturnType<typeof normalizeEvidenceCorrectionDecisions>
+  decisions: ReturnType<typeof normalizeEvidenceCorrectionDecisions>,
+  earlierGaps: readonly EvidenceReviewGap[]
 ): AcceptedEvidenceFact[] {
+  const origin = (fact: AcceptedEvidenceFact) => answeredRequirementId(fact.originGapId, earlierGaps) ?? fact.originGapId;
   // Kept owner facts saved before the cleanup check existed must be clean too, so a multi-step
   // document plan stops here, before any paid step, rather than at the résumé.
   assertKeptOwnerFactsClean(actions.flatMap((action, index) => {
@@ -94,12 +104,12 @@ function effectiveAcceptedFacts(
   const retained = actions.flatMap((action, index): AcceptedEvidenceFact[] => {
     const prior = acceptedFacts[index];
     if (!prior || action.factId !== prior.factId || action.action === "REMOVE") return [];
-    if (action.action === "RETAIN") return [validateRetainedAcceptedFact(review, prior)];
+    if (action.action === "RETAIN") return [{ ...validateRetainedAcceptedFact(review, prior), originGapId: origin(prior) }];
     assertOwnerFactClean(action.attestedFact);
     assertNewOwnerFactShape(action.attestedFact);
     const replacement = {
       factId: "",
-      originGapId: prior.originGapId,
+      originGapId: origin(prior),
       fact: action.attestedFact.trim(),
       provenance: { kind: "OWNER_ATTESTED" as const, ownerAttested: true as const },
       reuseScope: "JOB_ONLY" as const,
@@ -111,7 +121,7 @@ function effectiveAcceptedFacts(
     if (decision.status !== "RESOLVED" || decision.fact === null || decision.provenance.kind === "NONE") return [];
     const candidate = {
       factId: "",
-      originGapId: decision.gapId,
+      originGapId: savedLineOrigin(review, decision.gapId),
       fact: decision.fact,
       provenance: decision.provenance,
       reuseScope: "JOB_ONLY" as const,
@@ -224,7 +234,8 @@ export async function saveEvidenceSnapshot(
               resumeId: true,
               sourceResumeUpdatedAt: true,
               snapshotHash: true,
-              reviewPayload: true
+              reviewPayload: true,
+              reviewedAnalysis: { select: { output: true } }
             }
           }
         }
@@ -312,6 +323,7 @@ export async function saveEvidenceSnapshot(
       const acceptedFacts = evidenceContext.effectiveEvidenceSnapshotId && job.currentEvidenceSnapshot
         ? acceptedEvidenceFactsFromSnapshot(job.currentEvidenceSnapshot)
         : [];
+      const earlierReviewOutput = earlierReviewOutputFor(job);
       const review = buildEvidenceCorrectionReview({
         jobId,
         resumeId: resume.id,
@@ -323,7 +335,8 @@ export async function saveEvidenceSnapshot(
         selectedCoverLetterDocumentId: application?.coverLetterVersionId ?? null,
         acceptedFacts,
         // Must match the job page's review, so answers to unchecked requirements validate.
-        job: { requirements: job.requirements, description: job.description }
+        job: { requirements: job.requirements, description: job.description },
+        earlierReviewOutput
       });
       let decisions;
       try {
@@ -342,7 +355,7 @@ export async function saveEvidenceSnapshot(
       const acceptedFactActions = normalizeAcceptedFactActions(input, acceptedFacts);
       let effectiveFacts: AcceptedEvidenceFact[];
       try {
-        effectiveFacts = effectiveAcceptedFacts(review, acceptedFacts, acceptedFactActions, decisions);
+        effectiveFacts = effectiveAcceptedFacts(review, acceptedFacts, acceptedFactActions, decisions, readReviewGaps(earlierReviewOutput));
       } catch (error) {
         if (error instanceof PublicApiError) throw error;
         throw evidenceError(

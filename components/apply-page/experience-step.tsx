@@ -20,6 +20,7 @@ import {
 import {
   OWNER_FACT_MAX_CHARACTERS,
   ownerFactProblems,
+  ownerFactSaysLacking,
   ownerFactShapeProblems,
   type OwnerFactProblem
 } from "@/lib/jobs/owner-fact-cleanup";
@@ -55,6 +56,7 @@ export type ExperienceStepProps = {
 };
 
 const PLACEHOLDER = "If you have this, say what you did.";
+const SAYS_LACKING = "This line says you don't have it, so it won't help your score. To skip this requirement, leave the box blank.";
 const TRUTH = "Everything I wrote above is true.";
 const STALE = "This job's review changed in another tab. Reload to continue; your lines are kept on this computer.";
 const STALE_NOT_KEPT = "This job's review changed in another tab. Copy your lines, then reload to continue; this browser can't keep them.";
@@ -136,12 +138,14 @@ function errorText(json: ErrorPayload, fallback: string) {
   return parts.join(" ");
 }
 
-// The counter and any problems under a box; the box points at both with aria-describedby.
-function LineHints({ id, line, problems }: { id: string; line: string; problems: string[] }) {
+// The counter, any problems, and a note when the line says you lack the requirement (it doesn't
+// block) under a box; the box points at all of them with aria-describedby.
+function LineHints({ id, line, problems, lacking = false }: { id: string; line: string; problems: string[]; lacking?: boolean }) {
   return (
     <div id={id}>
       <p className="job-hint" data-counter>{line.trim().length}/{OWNER_FACT_MAX_CHARACTERS}</p>
       {problems.map((problem) => <p key={problem} className="job-hint job-problem" data-problem>{problem}</p>)}
+      {lacking ? <p className="job-hint" data-says-lacking>{SAYS_LACKING}</p> : null}
     </div>
   );
 }
@@ -200,6 +204,9 @@ export function ExperienceStep({
   const [savedLines, setSavedLines] = useState<Record<string, SavedLineDraft>>({});
   const [attested, setAttested] = useState(false);
   const [phase, setPhase] = useState<Phase | null>(null);
+  // The label pressed, kept while it runs: a save clears the drafts before the re-score, and the
+  // label worked out from them would read "Nothing to add" during the re-score.
+  const [runningLabel, setRunningLabel] = useState<string | null>(null);
   const [message, setMessage] = useState<Message | null>(null);
   const busy = useRef(false);
   // Kept across retries of the same answers, so a repeated save replays instead of duplicating.
@@ -306,6 +313,7 @@ export function ExperienceStep({
   async function update() {
     if (busy.current || blockedReason || done || !(reviewable || rescoreOnly)) return;
     busy.current = true;
+    setRunningLabel(label);
     setPhase("asking");
     setMessage(null);
     const stale = storageAvailable ? STALE : STALE_NOT_KEPT;
@@ -373,6 +381,7 @@ export function ExperienceStep({
     } finally {
       busy.current = false;
       setPhase(null);
+      setRunningLabel(null);
     }
   }
 
@@ -402,7 +411,7 @@ export function ExperienceStep({
             <div className="job-create-row">
               <button type="button" className="job-button job-button-primary job-button-large" onClick={update} disabled={Boolean(blockedReason) || running}>
                 {running ? <Loader2 className="animate-spin" size={18} aria-hidden="true" /> : <Sparkles size={18} aria-hidden="true" />}
-                {label}
+                {runningLabel ?? label}
               </button>
             </div>
             {blockedReason ? <p className="job-hint" data-blocked-reason>{blockedReason}</p> : null}
@@ -450,7 +459,7 @@ export function ExperienceStep({
                     onChange={(event) => updateDraft(item.key, { line: event.target.value })}
                   />
                 </div>
-                <LineHints id={`${idPrefix}-requirement-${index}`} line={draft.line} problems={problems} />
+                <LineHints id={`${idPrefix}-requirement-${index}`} line={draft.line} problems={problems} lacking={ownerFactSaysLacking(draft.line)} />
                 {lines.length ? (
                   <button type="button" className="job-link-button" onClick={() => setMode(item.key, "resume")}>It&apos;s on my résumé</button>
                 ) : null}
@@ -513,7 +522,7 @@ export function ExperienceStep({
         <div className="job-create-row">
           <button type="button" className="job-button job-button-primary job-button-large" onClick={update} disabled={Boolean(blockedReason) || running}>
             {running ? <Loader2 className="animate-spin" size={18} aria-hidden="true" /> : <Sparkles size={18} aria-hidden="true" />}
-            {label}
+            {runningLabel ?? label}
           </button>
         </div>
       )}

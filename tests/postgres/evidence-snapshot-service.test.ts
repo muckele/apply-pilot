@@ -149,8 +149,9 @@ test("v2 review persists explicit source retain and owner-attested replacement",
       }]
     });
     const replacedSnapshot = await client.evidenceSnapshot.findUniqueOrThrow({ where: { id: replaced.snapshot.id } });
+    // A changed line keeps the requirement the original answered (job.requirements[0]).
     assert.deepEqual(reviewedEvidenceFromSnapshot(replacedSnapshot).facts, [{
-      gapId: "gap:0",
+      gapId: "requirement:0",
       fact: replacementFact,
       provenance: "OWNER_ATTESTED",
       sourceRef: null
@@ -606,14 +607,9 @@ test("exact historical replay is read-only and a changed body under the same req
         model: JOB_MATCH_MODEL,
         promptVersion: JOB_MATCH_PROMPT_VERSION
       },
-      decisions: [{
-        gapId: "gap:0",
-        kind: "OWNER_ATTESTATION",
-        attestedFact: "Synthetic owner-attested business operations evidence.",
-        ownerAttested: true,
-        reuseScope: "JOB_ONLY",
-        masterProfileOptIn: false
-      }]
+      // The re-score flags the requirement the first save already answered; it isn't asked again,
+      // so this second review only keeps that line.
+      decisions: []
     };
     const second = await saveEvidenceSnapshot(fixture.user.id, fixture.job.id, secondRequest);
 
@@ -710,11 +706,13 @@ test("reassessment consumes reviewed provenance and binds the published analysis
     assert.equal(result.cached, false);
     const capturedInput = capturedInputs[0]!;
     assert.equal(capturedInput.reviewedEvidence?.snapshotId, saved.snapshot.id);
+    // The line records the listed requirement it answers, and the scorer is told which one.
     assert.deepEqual(capturedInput.reviewedEvidence?.facts, [{
-      gapId: "gap:0",
+      gapId: "requirement:0",
       fact: "Bachelor of Arts in Business Administration",
       provenance: "SUBMITTED_RESUME",
-      sourceRef: "resume.rawText"
+      sourceRef: "resume.rawText",
+      answersRequirement: { ref: "job.requirements[0]", text: requirement }
     }]);
     const published = await client.aIAnalysis.findFirstOrThrow({
       where: { id: { not: fixture.analysis.id }, jobPostingId: fixture.job.id },
@@ -996,6 +994,75 @@ test("a save may answer a listed requirement the analysis never checked, and the
     await run(fixture.user.id, fixture.job.id, { force: true });
     assert.equal(captured[0]?.reviewedEvidence?.snapshotId, saved.snapshot.id);
     assert.deepEqual(captured[0]?.reviewedEvidence?.facts.map((item) => item.fact), [fact]);
+  } finally {
+    await client.user.delete({ where: { id: fixture.user.id } });
+    await client.$disconnect();
+  }
+});
+
+// Production 2026-12-08: lines saved with an analysis-relative "gap:<n>" lost their requirement
+// at the next re-score. On the job's only saved review, that number is read through the analysis
+// the line answered, and a kept line is stored by the listed requirement from then on.
+test("a line saved with an older gap number is stored by its requirement when kept on the job's only review", async () => {
+  const databaseUrl = await guardedDatabaseUrl();
+  const client = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const fixture = await createFixture(client, "legacy-gap-origin");
+  const fact = "Synthetic owner completed a business operations diploma.";
+  try {
+    const factId = "fact:legacy-gap-origin";
+    const legacy = await client.evidenceSnapshot.create({ data: {
+      userId: fixture.user.id,
+      jobPostingId: fixture.job.id,
+      resumeId: fixture.resume.id,
+      reviewedAnalysisId: fixture.analysis.id,
+      requestId: `legacy-gap-${randomUUID()}`,
+      requestHash: "a".repeat(64),
+      sourceResumeUpdatedAt: fixture.resume.updatedAt,
+      snapshotHash: "b".repeat(64),
+      sourceProjectionHash: "c".repeat(64),
+      gapProjectionHash: "d".repeat(64),
+      reviewPayload: {
+        schema: "apply-pilot/evidence-snapshot-payload/v2",
+        facts: [{
+          factId,
+          originGapId: "gap:0",
+          fact,
+          provenance: { kind: "OWNER_ATTESTED", ownerAttested: true },
+          reuseScope: "JOB_ONLY",
+          masterProfileOptIn: false
+        }],
+        unresolvedGapIds: []
+      }
+    } });
+    await client.jobPosting.update({ where: { id: fixture.job.id }, data: {
+      currentEvidenceSnapshotId: legacy.id,
+      evidenceSnapshotGeneration: { increment: 1 }
+    } });
+    const captured: MatchInput[] = [];
+    const runner = createJobMatchRunner({ prismaClient: client, score: async (input) => {
+      captured.push(input);
+      return reassessmentResult(input);
+    } });
+    await runner(fixture.user.id, fixture.job.id, { force: true });
+    // The scorer can't place the older number on its own, so it gets the line unlinked.
+    assert.deepEqual(captured[0]?.reviewedEvidence?.facts, [{ gapId: "gap:0", fact, provenance: "OWNER_ATTESTED", sourceRef: null }]);
+    const reassessment = await client.aIAnalysis.findFirstOrThrow({ where: {
+      userId: fixture.user.id, jobPostingId: fixture.job.id, evidenceSnapshotId: legacy.id,
+      type: "JOB_MATCH" }, orderBy: { createdAt: "desc" } });
+    const kept = await saveEvidenceSnapshot(fixture.user.id, fixture.job.id, {
+      schema: "apply-pilot/evidence-snapshot-save/v2",
+      requestId: `legacy-gap-keep-${randomUUID()}`,
+      resumeId: fixture.resume.id,
+      resumeUpdatedAt: fixture.resume.updatedAt.toISOString(),
+      reviewedAnalysis: { id: reassessment.id, inputHash: reassessment.inputHash!, model: JOB_MATCH_MODEL,
+        promptVersion: JOB_MATCH_PROMPT_VERSION },
+      decisions: [],
+      acceptedFactActions: [{ factId, action: "RETAIN" }]
+    });
+    const keptSnapshot = await client.evidenceSnapshot.findUniqueOrThrow({ where: { id: kept.snapshot.id } });
+    assert.deepEqual(acceptedEvidenceFactsFromSnapshot(keptSnapshot).map((item) => [item.factId, item.originGapId]), [[factId, "requirement:0"]]);
+    await runner(fixture.user.id, fixture.job.id, { force: true });
+    assert.deepEqual(captured.at(-1)?.reviewedEvidence?.facts[0]?.answersRequirement, { ref: "job.requirements[0]", text: requirement });
   } finally {
     await client.user.delete({ where: { id: fixture.user.id } });
     await client.$disconnect();

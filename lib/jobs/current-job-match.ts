@@ -49,6 +49,28 @@ export const CURRENT_JOB_MATCH_ANALYSES = Object.freeze({
 
 export const JOB_MATCH_LIST_CANDIDATE_LIMIT = 500;
 
+// Production 2026-12-08: the scorer got each line with only an id it couldn't read and cited none
+// of them. A line whose id names a listed requirement ("requirement:<k>", "preferred:<k>") now
+// carries that requirement's ref and text. Lines with nothing to link are left exactly as they
+// were, so their scoring input (and its hash) is unchanged.
+function linkAnsweredRequirements(
+  evidence: JobMatchReviewedEvidence | null,
+  job: Pick<MatchInput["job"], "requirements" | "preferredQualifications">
+): JobMatchReviewedEvidence | null {
+  if (!evidence) return null;
+  let linked = false;
+  const facts = evidence.facts.map((fact) => {
+    const match = fact.gapId.match(/^(requirement|preferred):(\d+)$/u);
+    if (!match) return fact;
+    const list = match[1] === "requirement" ? "requirements" : "preferredQualifications";
+    const text = job[list]?.[Number(match[2])];
+    if (typeof text !== "string" || !text.trim()) return fact;
+    linked = true;
+    return { ...fact, answersRequirement: { ref: `job.${list}[${match[2]}]`, text } };
+  });
+  return linked ? { ...evidence, facts } : evidence;
+}
+
 export function buildCurrentJobMatchInput(input: {
   job: MatchInput["job"];
   resume: MatchInput["resume"];
@@ -93,7 +115,7 @@ export function buildCurrentJobMatchInput(input: {
       skillsToEmphasize: profile.skillsToEmphasize,
       skillsNotToExaggerate: profile.skillsNotToExaggerate
     } : null,
-    reviewedEvidence: input.reviewedEvidence ?? null
+    reviewedEvidence: linkAnsweredRequirements(input.reviewedEvidence ?? null, job)
   };
 }
 

@@ -203,7 +203,26 @@ function reviewedCorrectionFact(fixture: CorrectionFlowQualificationFixture) {
     : null;
 }
 
-function hasExactReviewedCorrection(input: { reviewedEvidence?: unknown }, expectedFact: string) {
+// 2026-12-08: a saved line records the listed requirement it answers ("requirement:<k>" /
+// "preferred:<k>"), and the re-score input may name it (answersRequirement). Only the exact
+// { ref, text } of that requirement in this job is allowed; anything else stays refused.
+function hasExactRequirementLink(record: Record<string, unknown>, job: unknown) {
+  const id = typeof record.gapId === "string" ? record.gapId.match(/^(requirement|preferred):([0-9]+)$/u) : null;
+  if (!Object.prototype.hasOwnProperty.call(record, "answersRequirement")) {
+    return id !== null || (typeof record.gapId === "string" && /^gap:[0-9]+$/u.test(record.gapId));
+  }
+  const link = record.answersRequirement;
+  if (!id || !link || typeof link !== "object" || Array.isArray(link) || !job || typeof job !== "object") return false;
+  const list = id[1] === "requirement" ? "requirements" : "preferredQualifications";
+  const values = (job as Record<string, unknown>)[list];
+  const text = Array.isArray(values) ? values[Number(id[2])] : undefined;
+  const value = link as Record<string, unknown>;
+  return sameKeys(value, ["ref", "text"]) &&
+    value.ref === `job.${list}[${id[2]}]` &&
+    typeof text === "string" && value.text === text;
+}
+
+function hasExactReviewedCorrection(input: { job?: unknown; reviewedEvidence?: unknown }, expectedFact: string) {
   const reviewed = input.reviewedEvidence;
   if (!reviewed || typeof reviewed !== "object" || Array.isArray(reviewed)) return false;
   const evidence = reviewed as Record<string, unknown>;
@@ -222,8 +241,11 @@ function hasExactReviewedCorrection(input: { reviewedEvidence?: unknown }, expec
   const fact = facts[0];
   if (!fact || typeof fact !== "object" || Array.isArray(fact)) return false;
   const record = fact as Record<string, unknown>;
-  return sameKeys(record, ["gapId", "fact", "provenance", "sourceRef"]) &&
-    typeof record.gapId === "string" && /^gap:[0-9]+$/u.test(record.gapId) &&
+  const keys = Object.prototype.hasOwnProperty.call(record, "answersRequirement")
+    ? ["gapId", "fact", "provenance", "sourceRef", "answersRequirement"]
+    : ["gapId", "fact", "provenance", "sourceRef"];
+  return sameKeys(record, keys) &&
+    hasExactRequirementLink(record, input.job) &&
     record.fact === expectedFact &&
     record.provenance === "OWNER_ATTESTED" &&
     record.sourceRef === null;
