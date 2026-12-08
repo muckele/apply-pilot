@@ -26,7 +26,8 @@ import {
 } from "@/lib/jobs/evidence-snapshot-contracts";
 import {
   buildCurrentJobMatchInput,
-  currentJobMatchInputHash
+  currentJobMatchInputHash,
+  scoredOnUnlinkedLines
 } from "@/lib/jobs/current-job-match";
 import { assertKeptOwnerFactsClean, assertNewOwnerFactShape, assertOwnerFactClean } from "@/lib/jobs/owner-fact-cleanup";
 import { prisma } from "@/lib/prisma";
@@ -315,7 +316,12 @@ export async function saveEvidenceSnapshot(
         reviewedEvidence: evidenceContext.reviewedEvidence,
         evidenceSnapshotGeneration: job.evidenceSnapshotGeneration
       });
-      if (currentJobMatchInputHash(currentInput) !== analysis.inputHash) {
+      // A score from before the saved lines were linked is accepted too: same lines, only the links
+      // differ (current-job-match.ts). This save is what stores older lines by requirement.
+      if (
+        currentJobMatchInputHash(currentInput) !== analysis.inputHash &&
+        !scoredOnUnlinkedLines(analysis, { ...evidenceContext, matchInput: currentInput })
+      ) {
         throw evidenceError("The fit assessment no longer matches the current source evidence.", 409,
           "EVIDENCE_ANALYSIS_STALE");
       }

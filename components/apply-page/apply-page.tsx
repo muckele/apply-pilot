@@ -77,7 +77,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
     ? "Add your master résumé first, so Apply Pilot has facts to work from."
     : pendingFactChanges
       ? "Update my score in step 2 first, so your documents include your new lines."
-      : !matchBoundToReview || !detail.hasValidCurrentSnapshot
+      : !matchBoundToReview || !detail.hasValidCurrentSnapshot || detail.evidenceReview.savedLinesToLink > 0
         ? "Update my score in step 2 first, so your documents use your reviewed lines."
         : null;
 

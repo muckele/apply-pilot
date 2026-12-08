@@ -4,7 +4,8 @@ import {
   buildCurrentJobMatchContext,
   buildCurrentJobMatchInput,
   currentJobMatchInputHash,
-  hasCurrentJobMatchAnalysis
+  hasCurrentJobMatchAnalysis,
+  scoredOnUnlinkedLines
 } from "@/lib/jobs/current-job-match";
 import { validFitScore } from "@/lib/jobs/fit-presentation";
 
@@ -23,7 +24,8 @@ import { validFitScore } from "@/lib/jobs/fit-presentation";
 // REVIEWED_EVIDENCE_LINES_UNLINKED  bound to the current snapshot, and its input equals today's except
 //                             that the saved lines now name the requirement each answers (2026-12-08).
 //                             The score predates that, so it is shown, but it isn't current and asks
-//                             for an update.
+//                             for an update. A review may still be saved against it
+//                             (scoredOnUnlinkedLines), so it is reviewable.
 export type FitEstimateBasis =
   | "REVIEWED_EVIDENCE"
   | "MASTER_RESUME"
@@ -77,13 +79,8 @@ export function resolveFitEstimate<T extends FitEstimateAnalysis>(input: {
     return { analysis, score, basis: "REVIEWED_EVIDENCE", isCurrent: true, reviewable: true };
   }
 
-  if (
-    context.effectiveEvidenceSnapshotId !== null &&
-    analysis.evidenceSnapshotId === context.effectiveEvidenceSnapshotId &&
-    context.matchInput.reviewedEvidence !== context.reviewedEvidence &&
-    analysis.inputHash === currentJobMatchInputHash({ ...context.matchInput, reviewedEvidence: context.reviewedEvidence })
-  ) {
-    return { analysis, score, basis: "REVIEWED_EVIDENCE_LINES_UNLINKED", isCurrent: false, reviewable: false };
+  if (scoredOnUnlinkedLines(analysis, context)) {
+    return { analysis, score, basis: "REVIEWED_EVIDENCE_LINES_UNLINKED", isCurrent: false, reviewable: true };
   }
 
   if (

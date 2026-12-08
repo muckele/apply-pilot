@@ -234,11 +234,15 @@ export function ExperienceStep({
   const pending = entries.some((entry) => entry.gapDraft.choice !== "skip") ||
     factEntries.some((entry) => entry.draft.action !== "RETAIN");
   const needsTick = entries.some((entry) => entry.gapDraft.choice === "add") || factEntries.some((entry) => entry.replacing);
-  const done = matchBoundToReview && !pending;
+  // Lines saved before 2026-12-08 that still carry an older gap number: one more save stores them
+  // by the requirement they answer, so the re-score is told what each one answers.
+  const linesToLink = review.savedLinesToLink > 0;
+  const savesLines = pending || linesToLink;
+  const done = matchBoundToReview && !savesLines;
   // With no analysis to review, a saved review only needs the re-score (for example after
   // "Nothing to add" saved it and the re-score failed or was cancelled).
   const rescoreOnly = !reviewable && hasValidCurrentSnapshot;
-  const savesReview = reviewable && (pending || !hasValidCurrentSnapshot);
+  const savesReview = reviewable && (savesLines || !hasValidCurrentSnapshot);
   const running = phase !== null;
 
   const firstProblem = entries.find((entry) => entry.problems.length)?.item.gap.requirement ??
@@ -251,7 +255,10 @@ export function ExperienceStep({
         ? `Tick "${TRUTH}" first.`
         : null;
   const updateLabel = quote ? `Update my score · about ${formatCentsCeiling(quote.jobMatchMicros)}` : "Update my score";
-  const label = pending || rescoreOnly ? updateLabel : "Nothing to add · update my score";
+  // "Nothing to add" only while the shown score is on this review; a saved review whose score
+  // predates it (or its lines' links) is an update, not "nothing".
+  const scoreBehindReview = hasValidCurrentSnapshot && !matchBoundToReview;
+  const label = savesLines || rescoreOnly || scoreBehindReview ? updateLabel : "Nothing to add · update my score";
 
   useEffect(() => {
     onPendingChanges?.(pending);
@@ -323,7 +330,7 @@ export function ExperienceStep({
       const approved = await confirm({
         title: "Update my score?",
         body: [
-          pending ? "Apply Pilot saves your lines for this job first." : null,
+          savesLines ? "Apply Pilot saves your lines for this job first." : null,
           `Sends ${SENT_TO_GEMINI} to Google Gemini to update your score.`,
           quote
             ? `This could cost up to ${formatUsdMicros(quote.jobMatchMicros)}; the final charge is usually lower.`
@@ -372,11 +379,11 @@ export function ExperienceStep({
         const json = (await response.json().catch(() => null)) as ErrorPayload;
         throw new Error(errorText(json, "Apply Pilot couldn't update your score."));
       }
-      setMessage({ tone: "success", text: saved && pending ? "Your lines were saved and your score was updated." : "Your score was updated." });
+      setMessage({ tone: "success", text: saved && savesLines ? "Your lines were saved and your score was updated." : "Your score was updated." });
       router.refresh();
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Something went wrong.";
-      setMessage({ tone: "error", text: saved && pending ? `Your lines were saved, but your score wasn't updated. ${reason}` : reason });
+      setMessage({ tone: "error", text: saved && savesLines ? `Your lines were saved, but your score wasn't updated. ${reason}` : reason });
       if (saved) router.refresh();
     } finally {
       busy.current = false;
@@ -526,6 +533,9 @@ export function ExperienceStep({
           </button>
         </div>
       )}
+      {linesToLink && !pending && !running ? (
+        <p className="job-hint" data-lines-to-link>Update your score once more so it counts the lines you saved before.</p>
+      ) : null}
       {blockedReason && !done ? <p className="job-hint" data-blocked-reason>{blockedReason}</p> : null}
       {dialog}
       {phase === "saving" || phase === "scoring" ? (

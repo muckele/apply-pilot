@@ -3,7 +3,12 @@ import test from "node:test";
 
 import { buildJobMatchSystemPrompt, validateAndNormalizeJobMatchOutput } from "@/lib/ai/job-match";
 import { JOB_MATCH_PROMPT_VERSION } from "@/lib/ai/job-match-version";
-import { buildCurrentJobMatchInput, currentJobMatchInputHash } from "@/lib/jobs/current-job-match";
+import {
+  buildCurrentJobMatchContext,
+  buildCurrentJobMatchInput,
+  currentJobMatchInputHash,
+  scoredOnUnlinkedLines
+} from "@/lib/jobs/current-job-match";
 import {
   answeredRequirementId,
   buildEvidenceCorrectionReview,
@@ -290,7 +295,34 @@ test("a score from before lines were linked stays visible but asks for an update
       createdAt: new Date()
     }
   });
-  assert.deepEqual(estimate && [estimate.score, estimate.basis, estimate.isCurrent, estimate.reviewable], [68, "REVIEWED_EVIDENCE_LINES_UNLINKED", false, false]);
+  assert.deepEqual(estimate && [estimate.score, estimate.basis, estimate.isCurrent, estimate.reviewable], [68, "REVIEWED_EVIDENCE_LINES_UNLINKED", false, true]);
+});
+
+// Production 2026-12-08, after #141: lines saved before it still carry "gap:<n>". Only a save
+// stores them by requirement, and a plain re-score doesn't save, so step 2 saves them once more.
+test("older lines that can be placed are counted, so step 2 saves them once more by requirement", () => {
+  const lines = [
+    ownerLine("gap:0", "Ran Ubuntu servers for a support lab."),
+    ownerLine("gap:2", "Answered developer tickets."),
+    ownerLine("gap:9", "A line no earlier gap explains."),
+    ownerLine("requirement:3", "Available full-time.")
+  ];
+  assert.equal(review({ acceptedFacts: lines, earlierReviewOutput: earlierOutput }).savedLinesToLink, 2);
+  assert.equal(review({ acceptedFacts: lines }).savedLinesToLink, 0, "unknown when the job has more than one saved review");
+  assert.equal(review().savedLinesToLink, 0);
+});
+
+test("a score from before lines were linked can still be reviewed: same lines, only the links differ", () => {
+  const facts = [ownerLine("requirement:3", "Available full-time."), ownerLine("gap:0", "Ran Ubuntu servers for a support lab.")];
+  const snapshotted = snapshotJob(facts);
+  const context = buildCurrentJobMatchContext({ job: snapshotted, resume: resumeRow, profile: null });
+  const unlinkedHash = currentJobMatchInputHash({ ...context.matchInput, reviewedEvidence: context.reviewedEvidence });
+  assert.equal(scoredOnUnlinkedLines({ inputHash: unlinkedHash, evidenceSnapshotId: "snapshot-1" }, context), true);
+  assert.equal(scoredOnUnlinkedLines({ inputHash: unlinkedHash, evidenceSnapshotId: "snapshot-0" }, context), false, "another review's score");
+  assert.equal(scoredOnUnlinkedLines({ inputHash: "f".repeat(64), evidenceSnapshotId: "snapshot-1" }, context), false, "other lines");
+  assert.equal(scoredOnUnlinkedLines({ inputHash: currentJobMatchInputHash(context.matchInput), evidenceSnapshotId: "snapshot-1" }, context), false, "already linked");
+  const nothingToLink = buildCurrentJobMatchContext({ job: snapshotJob([ownerLine("gap:0", "Ran Ubuntu servers.")]), resume: resumeRow, profile: null });
+  assert.equal(scoredOnUnlinkedLines({ inputHash: currentJobMatchInputHash(nothingToLink.matchInput), evidenceSnapshotId: "snapshot-1" }, nothingToLink), false);
 });
 
 test("a line that opens by saying you don't have the requirement is recognised, typed any way", async () => {

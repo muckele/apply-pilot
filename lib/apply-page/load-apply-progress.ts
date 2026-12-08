@@ -23,6 +23,8 @@ const NOT_APPLIED_STATUSES = new Set(["SAVED", "INTERESTED", "ARCHIVED"]);
 export type ApplyProgressFacts = {
   hasMasterResume: boolean;
   estimateBasis: FitEstimateBasis | null;
+  /** Saved lines that one more step-2 save would store by requirement (EvidenceCorrectionReview.savedLinesToLink). */
+  linesToLink?: boolean;
   application: { status: string; resumeVersionId: string | null; coverLetterVersionId: string | null } | null;
   /** The attached documents against Prepare's readiness rule: only "ready" counts as attached. */
   documents: AttachedDocuments;
@@ -45,7 +47,7 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
   return {
     hasMasterResume: facts.hasMasterResume,
     hasCurrentMatch: facts.estimateBasis !== null,
-    reviewSaved: facts.estimateBasis === "REVIEWED_EVIDENCE",
+    reviewSaved: facts.estimateBasis === "REVIEWED_EVIDENCE" && !facts.linesToLink,
     resumeAttached: facts.documents.resume === "ready",
     coverAttached: facts.documents.cover === "ready",
     coverRequired: facts.coverRequired,
@@ -167,6 +169,7 @@ async function loadProgressFacts(userId: string, detail: JobDetail) {
   const progressFacts: ApplyProgressFacts = {
     hasMasterResume: detail.sourceText.trim().length > 0,
     estimateBasis: detail.estimate?.basis ?? null,
+    linesToLink: (detail.evidenceReview?.savedLinesToLink ?? 0) > 0,
     application,
     documents,
     coverRequired: policy.coverLetterRequired,

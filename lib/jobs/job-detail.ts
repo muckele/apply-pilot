@@ -17,7 +17,8 @@ import {
   JOB_MATCH_PROFILE_SELECT,
   buildCurrentJobMatchContext,
   currentJobMatchInputHash,
-  hasCurrentJobMatchAnalysis
+  hasCurrentJobMatchAnalysis,
+  scoredOnUnlinkedLines
 } from "@/lib/jobs/current-job-match";
 import { resolveFitEstimate } from "@/lib/jobs/fit-estimate";
 import { buildEstimateView, buildJobDetailView } from "@/lib/jobs/job-page-view";
@@ -114,7 +115,10 @@ export async function loadJobDetail(userId: string, id: string) {
     matchAnalysis.inputHash === currentJobMatchInputHash(matchInput)
     ? matchAnalysis
     : null;
-  const reviewAnalysis = currentAnalysis ?? baselineReviewAnalysis;
+  // Also a score on the saved review from before its lines were linked: saving the review against
+  // it is how older lines get stored by requirement (the save accepts the same rule).
+  const unlinkedReviewAnalysis = matchAnalysis && scoredOnUnlinkedLines(matchAnalysis, context) ? matchAnalysis : null;
+  const reviewAnalysis = currentAnalysis ?? baselineReviewAnalysis ?? unlinkedReviewAnalysis;
   // Display only (lib/jobs/fit-estimate.ts): which saved analysis the page may show, and why.
   const estimate = resolveFitEstimate({
     job,

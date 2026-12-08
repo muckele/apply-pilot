@@ -232,6 +232,7 @@ test("progress facts map the way the plan says", () => {
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: null }).current, 1);
   assert.equal(applyProgressFromFacts(base).current, 2);
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE" }).current, 3);
+  assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", linesToLink: true }).current, 2, "older lines to save by requirement first");
   const attached = { status: "INTERESTED", resumeVersionId: "r", coverLetterVersionId: null };
   const resumeReady = { resume: "ready", cover: "none" } as const;
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: attached, documents: resumeReady }).current, 3);

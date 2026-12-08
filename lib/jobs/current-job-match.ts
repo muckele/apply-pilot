@@ -123,6 +123,25 @@ export function currentJobMatchInputHash(input: MatchInput) {
   return hashAiInput("jobMatchPrompt", JOB_MATCH_PROMPT_VERSION, input);
 }
 
+// A score on the saved review in force, from before its lines carried the requirement they answer
+// (2026-12-08): its input is today's except for those links. It is not current, but its gaps are
+// still this review's gaps, so the review may be saved against it (to store older lines by
+// requirement) and the page shows it as an estimate. One rule for the fit estimate, the job page
+// and the save.
+export function scoredOnUnlinkedLines(
+  analysis: { inputHash: string | null; evidenceSnapshotId: string | null },
+  context: {
+    effectiveEvidenceSnapshotId: string | null;
+    reviewedEvidence: JobMatchReviewedEvidence | null;
+    matchInput: MatchInput;
+  }
+): boolean {
+  return context.effectiveEvidenceSnapshotId !== null &&
+    analysis.evidenceSnapshotId === context.effectiveEvidenceSnapshotId &&
+    context.matchInput.reviewedEvidence !== context.reviewedEvidence &&
+    analysis.inputHash === currentJobMatchInputHash({ ...context.matchInput, reviewedEvidence: context.reviewedEvidence });
+}
+
 export function buildCurrentJobMatchContext(input: {
   job: MatchInput["job"] & {
     currentEvidenceSnapshotId: string | null;
