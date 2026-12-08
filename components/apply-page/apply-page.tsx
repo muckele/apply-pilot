@@ -18,6 +18,7 @@ import type { ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
 import { useRunProgress } from "@/components/apply-page/use-run-progress";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import type { PrepareStepState } from "@/lib/apply-page/load-apply-progress";
+import { APPLY_PAGE_GONE, APPLY_PAGE_GONE_WHY } from "@/lib/apply-page/apply-page-check";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 import type { buildDocumentCreationQuote } from "@/lib/jobs/document-creation-quote";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
@@ -177,7 +178,9 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
 
       <section id="step-5" className="job-card job-section" aria-labelledby="browser-heading">
         <h2 id="browser-heading" tabIndex={-1} className="job-section-title">Apply</h2>
-        {prepare.runOutOfDate && isPreparedAndUnfilled(runState) ? (
+        {prepare.applyPageGone ? (
+          <p className="job-note">{APPLY_PAGE_GONE} {APPLY_PAGE_GONE_WHY}</p>
+        ) : prepare.runOutOfDate && isPreparedAndUnfilled(runState) ? (
           <p className="job-note">Your résumé or cover letter changed after Prepare. Press Prepare again in step 4, then Apply here.</p>
         ) : prepare.run && runState !== null && BROWSER_RUN_STATES.has(runState) ? (
           <>

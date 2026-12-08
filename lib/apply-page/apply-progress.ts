@@ -1,3 +1,4 @@
+import { APPLY_PAGE_GONE } from "@/lib/apply-page/apply-page-check";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 
 // The Apply page's guide is the one-press flow (Quick Apply, D039): press Apply, the extension
@@ -34,6 +35,8 @@ export type ApplyProgressInput = {
   run: { state: string; companionState: string | null } | null;
   /** The prepared run's résumé or cover letter changed after Prepare, so it has to be prepared again. */
   runOutOfDate: boolean;
+  /** The employer's form page answered 404 or 410, so Apply can't open it (only the Apply page checks). */
+  applyPageGone?: boolean;
   applied: boolean;
 };
 
@@ -120,6 +123,8 @@ export function deriveApplyProgress(input: ApplyProgressInput): ApplyProgress {
     })),
     now: !input.hasMasterResume
       ? "Add your master résumé first, so Apply Pilot can check your match."
+      : input.applyPageGone && current >= 4
+        ? APPLY_PAGE_GONE
       : applyOnYourOwn
         ? ON_YOUR_OWN_NOW
         : current === 4 && input.run?.state === "CANCELLED"

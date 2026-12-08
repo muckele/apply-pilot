@@ -1,4 +1,5 @@
 import { PREPARE_BLOCKER_COPY, type ReadyFix } from "@/lib/application-runs/blocker-copy";
+import { APPLY_PAGE_GONE } from "@/lib/apply-page/apply-page-check";
 import type { AttachedDocument } from "@/lib/apply-page/attached-documents";
 import { FILL_MINIMUM_FIT_SCORE, type PreparationBlockingReason } from "@/lib/application-runs/preparation";
 import { NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
@@ -6,7 +7,7 @@ import { NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
 export type { ReadyFix };
 
 export type ReadyLine = {
-  key: PreparationBlockingReason | "fill_on" | "application_details";
+  key: PreparationBlockingReason | "fill_on" | "apply_page_gone" | "application_details";
   ok: boolean;
   text: string;
   fix: ReadyFix | null;
@@ -23,6 +24,8 @@ export type ReadyListInput = {
   coverRequired: boolean;
   fillMode: "PREPARE_ONLY" | "FILL_AND_REVIEW";
   hostBlocked: boolean;
+  /** The employer's form page answered 404 or 410 (only the Apply page checks). */
+  applyPageGone?: boolean;
   details: { confirmed: number; total: number; missing: string[] };
 };
 
@@ -74,6 +77,7 @@ export function buildReadyList(input: ReadyListInput): ReadyLine[] {
   ];
   if (input.coverRequired) lines.push(documentLine("cover_letter_required", input.cover, "cover letter", "A cover letter is attached."));
   lines.push(copyLine("host_blocked", !input.hostBlocked, "This site is not on your block list."));
+  if (input.applyPageGone) lines.push({ key: "apply_page_gone", ok: false, text: APPLY_PAGE_GONE, fix: null, blocking: true });
   if (input.fillMode === "FILL_AND_REVIEW") {
     lines.push({
       key: "fill_on",

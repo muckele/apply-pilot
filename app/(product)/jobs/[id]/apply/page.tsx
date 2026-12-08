@@ -39,7 +39,7 @@ export default async function ApplyJobPage({ params, searchParams }: Props) {
     notFound();
   }
 
-  const { progress, progressInput, coverLetterRequired, prepare } = await loadApplyPageState(userId, detail);
+  const { progress, progressInput, coverLetterRequired, prepare } = await loadApplyPageState(userId, detail, kit.applyLink?.href ?? null);
 
   return (
     <>
