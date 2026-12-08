@@ -20,7 +20,8 @@ function Hidden({ filters, omit }: { filters: FeedFilters; omit: ReadonlyArray<k
     ["salary", filters.salary ? "listed" : ""], ["seniority", filters.seniority],
     ["datePosted", filters.postedWithin ? String(filters.postedWithin) : ""],
     ["sort", filters.sort === "relevant" ? "" : filters.sort], ["source", filters.source], ["status", filters.status],
-    ["company", filters.company], ["roleType", filters.roleType], ["minFitScore", filters.minFitScore ? String(filters.minFitScore) : ""]
+    ["company", filters.company], ["roleType", filters.roleType], ["minFitScore", filters.minFitScore ? String(filters.minFitScore) : ""],
+    ["fillable", filters.fillable ? "1" : ""]
   ];
   const omitted = new Set<string>(omit.map((key) => (key === "postedWithin" ? "datePosted" : key)));
   return <>{values.filter(([name, value]) => value && !omitted.has(name)).map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}</>;
@@ -56,6 +57,7 @@ export function FeedFilterBar({ filters, resultSummary }: { filters: FeedFilters
         <button type="submit" className="job-button job-button-primary">Search</button>
       </form>
       <div className="feed-chips" role="group" aria-label="Filters and sort">
+        <Link href={feedHref(filters, { fillable: !filters.fillable })} scroll={false} className="feed-chip" data-active={filters.fillable} aria-pressed={filters.fillable}>Only jobs Quick Apply can fill</Link>
         <Link href={feedHref(filters, { workStyle: remote ? "" : "Remote" })} scroll={false} className="feed-chip" data-active={remote} aria-pressed={remote}>Remote</Link>
         <Link href={feedHref(filters, { salary: !filters.salary })} scroll={false} className="feed-chip" data-active={filters.salary} aria-pressed={filters.salary}>Salary listed</Link>
         <Menu label={filters.seniority ? `Seniority: ${filters.seniority}` : "Seniority"} active={Boolean(filters.seniority)}>

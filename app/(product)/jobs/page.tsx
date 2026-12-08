@@ -16,7 +16,7 @@ import {
   readCurrentJobMatchSources
 } from "@/lib/jobs/current-job-match";
 import { CURRENT_EVIDENCE_SNAPSHOT_SELECT } from "@/lib/jobs/evidence-snapshot-contracts";
-import { feedHref, feedOrderBy, feedWhere, parseFeedFilters, sortFeedItems, type FeedFilters } from "@/lib/jobs/feed-query";
+import { canQuickApply, feedHref, feedOrderBy, feedWhere, parseFeedFilters, sortFeedItems, type FeedFilters } from "@/lib/jobs/feed-query";
 import { resolveFitEstimate } from "@/lib/jobs/fit-estimate";
 import { buildEstimateView, buildJobDetailView } from "@/lib/jobs/job-page-view";
 import { buildRequirementChecklist } from "@/lib/jobs/requirement-checklist";
@@ -165,7 +165,8 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
                       salary: view.salary, postedAge: view.postedAge, source: view.source, score,
                       href: feedHref(filters, { job: job.id }, { keepJob: true }),
                       selected: selected?.job.id === job.id,
-                      trackerStatus: job.applications[0] ? formatApplicationStatus(job.applications[0].status) : null
+                      trackerStatus: job.applications[0] ? formatApplicationStatus(job.applications[0].status) : null,
+                      quickApply: canQuickApply(job)
                     }} />
                   </li>
                 );

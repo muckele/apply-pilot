@@ -1,8 +1,10 @@
 import type { Prisma } from "@prisma/client";
 
+import { isSupportedApplicationUrl, SUPPORTED_APPLICATION_HOSTS } from "@/lib/browser-extension/targets";
+
 // URL state for the /jobs feed: search, filter chips, sort and the selected job. Existing
 // parameter names (q, source, status, workStyle, datePosted, company, roleType, minFitScore)
-// keep working; location, salary, seniority, sort and job are new.
+// keep working; location, salary, seniority, sort, fillable and job are new.
 
 export type FeedSort = "relevant" | "newest" | "salary";
 
@@ -19,6 +21,8 @@ export type FeedFilters = {
   company: string;
   roleType: string;
   minFitScore: number;
+  /** Only jobs Quick Apply can fill (fillable=1). */
+  fillable: boolean;
   job: string;
 };
 
@@ -62,6 +66,7 @@ export function parseFeedFilters(params: SearchParams = {}): FeedFilters {
     company: first(params, "company").slice(0, 120),
     roleType: first(params, "roleType").slice(0, 120),
     minFitScore: Number.isInteger(minFit) && minFit > 0 && minFit <= 100 ? minFit : 0,
+    fillable: first(params, "fillable") === "1",
     job: first(params, "job").slice(0, 191)
   };
 }
@@ -81,12 +86,32 @@ export function feedHref(filters: FeedFilters, overrides: Partial<FeedFilters> =
   if (next.company) params.set("company", next.company);
   if (next.roleType) params.set("roleType", next.roleType);
   if (next.minFitScore) params.set("minFitScore", String(next.minFitScore));
+  if (next.fillable) params.set("fillable", "1");
   if (options.keepJob && next.job) params.set("job", next.job);
   const query = params.toString();
   return query ? `/jobs?${query}` : "/jobs";
 }
 
 const insensitive = (value: string) => ({ contains: value, mode: "insensitive" as const });
+
+type QuickApplyJob = { applyUrl: string | null; sourceUrl: string };
+
+/**
+ * Whether the extension can fill this job's form: the link a run opens (applyUrl, else sourceUrl,
+ * as run creation picks it) is a safe HTTPS page on a supported job board.
+ */
+export function canQuickApply(job: QuickApplyJob): boolean {
+  return isSupportedApplicationUrl(job.applyUrl ?? job.sourceUrl);
+}
+
+// canQuickApply as a query: the same link starts with https://<supported host>/. Every job it keeps
+// is one canQuickApply accepts; an odd spelling of a supported link (a port, a trailing dot) is left out.
+const QUICK_APPLY_PREFIXES = SUPPORTED_APPLICATION_HOSTS.map((host) => `https://${host}/`);
+const startsWithAny = (field: keyof QuickApplyJob): Prisma.JobPostingWhereInput[] =>
+  QUICK_APPLY_PREFIXES.map((prefix) => ({ [field]: { startsWith: prefix, mode: "insensitive" as const } }));
+const QUICK_APPLY_WHERE: Prisma.JobPostingWhereInput = {
+  OR: [...startsWithAny("applyUrl"), { applyUrl: null, OR: startsWithAny("sourceUrl") }]
+};
 
 export function feedWhere(userId: string, filters: FeedFilters, now: Date = new Date()): Prisma.JobPostingWhereInput {
   const where: Prisma.JobPostingWhereInput = { userId };
@@ -115,6 +140,7 @@ export function feedWhere(userId: string, filters: FeedFilters, now: Date = new 
   if (filters.status) where.status = filters.status as Prisma.JobPostingWhereInput["status"];
   if (filters.company) where.company = insensitive(filters.company);
   if (filters.roleType) where.title = insensitive(filters.roleType);
+  if (filters.fillable) and.push(QUICK_APPLY_WHERE);
   if (and.length) where.AND = and;
   return where;
 }
