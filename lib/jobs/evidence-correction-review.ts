@@ -54,6 +54,10 @@ export type EvidenceCorrectionReview = Readonly<{
   // job.requirements>". Unlike gaps they need no decision: a save may add an answer for any of
   // them after the gap decisions, and an unanswered one is simply left out.
   uncheckedRequirements: EvidenceReviewGap[];
+  // Saved lines still recorded with an older "gap:<n>" whose requirement is now known (the job's
+  // only saved review). Saving the review once more stores them by requirement, so the scorer is
+  // told what each answers; until then step 2 offers that save.
+  savedLinesToLink: number;
 }>;
 
 type ReuseFields = {
@@ -230,12 +234,18 @@ export function earlierReviewOutputFor(job: {
   return job.evidenceSnapshotGeneration === 1 ? job.currentEvidenceSnapshot?.reviewedAnalysis?.output : undefined;
 }
 
-function answeredRequirementIds(acceptedFacts: readonly AcceptedEvidenceFact[], earlierReviewOutput: unknown) {
-  const earlierGaps = readGaps(earlierReviewOutput);
+function answeredRequirementIds(acceptedFacts: readonly AcceptedEvidenceFact[], earlierGaps: readonly EvidenceReviewGap[]) {
   return new Set(acceptedFacts.flatMap((fact) => {
     const id = answeredRequirementId(fact.originGapId, earlierGaps);
     return id ? [id] : [];
   }));
+}
+
+function countLinesToLink(acceptedFacts: readonly AcceptedEvidenceFact[], earlierGaps: readonly EvidenceReviewGap[]) {
+  return acceptedFacts.filter((fact) => {
+    const id = answeredRequirementId(fact.originGapId, earlierGaps);
+    return id !== null && id !== fact.originGapId;
+  }).length;
 }
 
 // Same linking as the Match tab's checklist, so both show the same requirements as not checked.
@@ -282,7 +292,8 @@ export function buildEvidenceCorrectionReview(input: {
   earlierReviewOutput?: unknown;
 }): EvidenceCorrectionReview {
   const resume = isRecord(input.resume) ? input.resume : {};
-  const answered = answeredRequirementIds(input.acceptedFacts ?? [], input.earlierReviewOutput);
+  const earlierGaps = readGaps(input.earlierReviewOutput);
+  const answered = answeredRequirementIds(input.acceptedFacts ?? [], earlierGaps);
   const facts: ExtractedEvidenceFact[] = [];
   addFact(facts, "resume.rawText", "raw_source", "Original resume text", resume.rawText, true);
   addFact(facts, "resume.summary", "summary", "Summary", resume.summary);
@@ -312,7 +323,8 @@ export function buildEvidenceCorrectionReview(input: {
       const id = requirementIdForJobRef(gap.jobRef);
       return !id || !answered.has(id);
     }),
-    uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job, answered)
+    uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job, answered),
+    savedLinesToLink: countLinesToLink(input.acceptedFacts ?? [], earlierGaps)
   });
 }
 

@@ -306,8 +306,10 @@ test("with nothing to add the button re-scores, saving the review only when none
   {
     const { harness, calls } = setup();
     try {
+      // A saved review whose shown score isn't on it (a score from before its lines were linked):
+      // pressing updates the score, so it says so rather than "Nothing to add".
       await harness.render(React.createElement(ExperienceStep, props({ hasValidCurrentSnapshot: true })));
-      await harness.click(harness.button("Nothing to add · update my score"));
+      await harness.click(harness.button("Update my score · about 8¢"));
       await harness.click(harness.button("Confirm"));
       await harness.waitForText(/Your score was updated\./u);
       assert.deepEqual(significant(calls), [["match", null], ["match", "true"]], "the saved review is already in force");
@@ -756,6 +758,43 @@ test("a line saying you don't have the requirement suggests leaving the box blan
     assert.equal(blockedReason(harness), null);
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     assert.equal(harness.text().includes(SAYS_LACKING), false);
+  } finally {
+    await harness.close();
+  }
+});
+
+const LINES_TO_LINK = "Update your score once more so it counts the lines you saved before.";
+
+// Production 2026-12-08, after #141: lines saved before it still carried "gap:<n>", and only a
+// save stores them by the requirement they answer. Step 2 now saves them once more first.
+test("older lines waiting for their requirement: Update my score saves them once more, then re-scores", async () => {
+  const { harness, calls } = setup();
+  try {
+    await harness.render(React.createElement(ExperienceStep, props({
+      review: { ...review(), savedLinesToLink: 1 },
+      hasValidCurrentSnapshot: true,
+      matchBoundToReview: true
+    })));
+    assert.equal(harness.container.querySelector("[data-experience-done]") === null, true, "not Done while lines wait");
+    assert.equal(harness.text().includes(LINES_TO_LINK), true);
+    await harness.click(harness.button("Update my score · about 8¢"));
+    assert.equal(harness.text().includes("Apply Pilot saves your lines for this job first."), true);
+    await harness.click(harness.button("Confirm"));
+    await harness.waitForText(/Your lines were saved and your score was updated\./u);
+    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", null], ["match", "true"]]);
+    const save = calls[0]?.body as { acceptedFactActions?: Array<{ factId: string; action: string }> };
+    assert.deepEqual(save.acceptedFactActions?.map((item) => [item.factId, item.action]), [["fact:owner-1", "RETAIN"]]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("with no older lines to place, a score tied to the saved review stays Done", async () => {
+  const { harness } = setup();
+  try {
+    await harness.render(React.createElement(ExperienceStep, props({ hasValidCurrentSnapshot: true, matchBoundToReview: true })));
+    assert.equal(harness.container.querySelector("[data-experience-done]")?.textContent, "Done");
+    assert.equal(harness.text().includes(LINES_TO_LINK), false);
   } finally {
     await harness.close();
   }

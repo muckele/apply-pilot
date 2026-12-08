@@ -9,6 +9,7 @@ import type { MatchInput } from "@/lib/ai/job-match";
 import { PublicApiError } from "@/lib/api-errors";
 import {
   acceptedEvidenceFactsFromSnapshot,
+  CURRENT_EVIDENCE_SNAPSHOT_SELECT,
   type AcceptedFactActionInput,
   type EvidenceSnapshotSaveInput,
   reviewedEvidenceFromSnapshot
@@ -16,6 +17,7 @@ import {
 import { saveEvidenceSnapshot } from "@/lib/jobs/evidence-snapshots";
 import { createJobMatchRunner } from "@/lib/jobs";
 import {
+  buildCurrentJobMatchContext,
   buildCurrentJobMatchInput,
   currentJobMatchInputHash
 } from "@/lib/jobs/current-job-match";
@@ -1063,6 +1065,119 @@ test("a line saved with an older gap number is stored by its requirement when ke
     assert.deepEqual(acceptedEvidenceFactsFromSnapshot(keptSnapshot).map((item) => [item.factId, item.originGapId]), [[factId, "requirement:0"]]);
     await runner(fixture.user.id, fixture.job.id, { force: true });
     assert.deepEqual(captured.at(-1)?.reviewedEvidence?.facts[0]?.answersRequirement, { ref: "job.requirements[0]", text: requirement });
+  } finally {
+    await client.user.delete({ where: { id: fixture.user.id } });
+    await client.$disconnect();
+  }
+});
+
+// Production 2026-12-08, after #141: a job whose only review mixed both kinds of line. Its
+// "requirement:<k>" line now links, so the score scored before linking is no longer current, and
+// a plain re-score would leave the "gap:<n>" line unlinked. The save accepts that score (same
+// lines, only the links differ) and stores every kept line by its requirement.
+test("a score from before linking can be saved against, and kept older lines are stored by requirement", async () => {
+  const databaseUrl = await guardedDatabaseUrl();
+  const client = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const fixture = await createFixture(client, "mixed-legacy-origins");
+  const gapFact = "Synthetic owner completed a business operations diploma.";
+  const requirementFact = "Synthetic owner ran a business office for three years.";
+  try {
+    const ownerFact = (factId: string, originGapId: string, fact: string) => ({
+      factId, originGapId, fact,
+      provenance: { kind: "OWNER_ATTESTED", ownerAttested: true },
+      reuseScope: "JOB_ONLY", masterProfileOptIn: false
+    });
+    const legacy = await client.evidenceSnapshot.create({ data: {
+      userId: fixture.user.id,
+      jobPostingId: fixture.job.id,
+      resumeId: fixture.resume.id,
+      reviewedAnalysisId: fixture.analysis.id,
+      requestId: `mixed-legacy-${randomUUID()}`,
+      requestHash: "a".repeat(64),
+      sourceResumeUpdatedAt: fixture.resume.updatedAt,
+      snapshotHash: "b".repeat(64),
+      sourceProjectionHash: "c".repeat(64),
+      gapProjectionHash: "d".repeat(64),
+      reviewPayload: {
+        schema: "apply-pilot/evidence-snapshot-payload/v2",
+        facts: [ownerFact("fact:mixed-gap", "gap:0", gapFact), ownerFact("fact:mixed-requirement", "requirement:0", requirementFact)],
+        unresolvedGapIds: []
+      }
+    } });
+    const job = await client.jobPosting.update({
+      where: { id: fixture.job.id },
+      data: { currentEvidenceSnapshotId: legacy.id, evidenceSnapshotGeneration: { increment: 1 } },
+      include: { currentEvidenceSnapshot: { select: CURRENT_EVIDENCE_SNAPSHOT_SELECT } }
+    });
+    const context = buildCurrentJobMatchContext({ job, resume: fixture.resume, profile: null });
+    // The score the owner got before #141: the same lines, sent without links.
+    const unlinkedHash = currentJobMatchInputHash({ ...context.matchInput, reviewedEvidence: context.reviewedEvidence });
+    assert.notEqual(unlinkedHash, currentJobMatchInputHash(context.matchInput));
+    const before = await client.aIAnalysis.create({ data: {
+      userId: fixture.user.id,
+      jobPostingId: fixture.job.id,
+      evidenceSnapshotId: legacy.id,
+      type: "JOB_MATCH",
+      model: JOB_MATCH_MODEL,
+      promptName: "jobMatchPrompt",
+      promptVersion: JOB_MATCH_PROMPT_VERSION,
+      inputHash: unlinkedHash,
+      input: { fixture: true },
+      output: analysisOutput()
+    } });
+    const kept = await saveEvidenceSnapshot(fixture.user.id, fixture.job.id, {
+      schema: "apply-pilot/evidence-snapshot-save/v2",
+      requestId: `mixed-legacy-keep-${randomUUID()}`,
+      resumeId: fixture.resume.id,
+      resumeUpdatedAt: fixture.resume.updatedAt.toISOString(),
+      reviewedAnalysis: { id: before.id, inputHash: unlinkedHash, model: JOB_MATCH_MODEL, promptVersion: JOB_MATCH_PROMPT_VERSION },
+      decisions: [],
+      acceptedFactActions: [{ factId: "fact:mixed-gap", action: "RETAIN" }, { factId: "fact:mixed-requirement", action: "RETAIN" }]
+    });
+    const keptSnapshot = await client.evidenceSnapshot.findUniqueOrThrow({ where: { id: kept.snapshot.id } });
+    assert.deepEqual(acceptedEvidenceFactsFromSnapshot(keptSnapshot).map((item) => [item.factId, item.originGapId]),
+      [["fact:mixed-gap", "requirement:0"], ["fact:mixed-requirement", "requirement:0"]]);
+    const captured: MatchInput[] = [];
+    const runner = createJobMatchRunner({ prismaClient: client, score: async (input) => {
+      captured.push(input);
+      return reassessmentResult(input);
+    } });
+    await runner(fixture.user.id, fixture.job.id, { force: true });
+    assert.deepEqual(captured[0]?.reviewedEvidence?.facts.map((item) => item.answersRequirement?.ref),
+      ["job.requirements[0]", "job.requirements[0]"]);
+  } finally {
+    await client.user.delete({ where: { id: fixture.user.id } });
+    await client.$disconnect();
+  }
+});
+
+test("a score on other lines is still refused as out of date", async () => {
+  const databaseUrl = await guardedDatabaseUrl();
+  const client = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const fixture = await createFixture(client, "unlinked-other-lines");
+  try {
+    const first = await saveEvidenceSnapshot(fixture.user.id, fixture.job.id, {
+      ...sourceRequest(fixture, `unlinked-other-first-${randomUUID()}`),
+      decisions: [{ gapId: "gap:0", kind: "OWNER_ATTESTATION", attestedFact: "Synthetic owner ran a business office.",
+        ownerAttested: true, reuseScope: "JOB_ONLY", masterProfileOptIn: false }]
+    });
+    const stale = await client.aIAnalysis.create({ data: {
+      userId: fixture.user.id,
+      jobPostingId: fixture.job.id,
+      evidenceSnapshotId: first.snapshot.id,
+      type: "JOB_MATCH",
+      model: JOB_MATCH_MODEL,
+      promptName: "jobMatchPrompt",
+      promptVersion: JOB_MATCH_PROMPT_VERSION,
+      inputHash: "e".repeat(64),
+      input: { fixture: true },
+      output: analysisOutput()
+    } });
+    await assert.rejects(saveEvidenceSnapshot(fixture.user.id, fixture.job.id, {
+      ...sourceRequest(fixture, `unlinked-other-second-${randomUUID()}`),
+      reviewedAnalysis: { id: stale.id, inputHash: "e".repeat(64), model: JOB_MATCH_MODEL, promptVersion: JOB_MATCH_PROMPT_VERSION },
+      decisions: []
+    }), (error: unknown) => errorCode(error) === "EVIDENCE_ANALYSIS_STALE");
   } finally {
     await client.user.delete({ where: { id: fixture.user.id } });
     await client.$disconnect();
