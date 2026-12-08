@@ -7,7 +7,7 @@ import { loadApplyReturnState } from "@/lib/applications/apply-return-service";
 import { formatApplicationStatus } from "@/lib/applications/pipeline";
 import { buildDocumentReviewView } from "@/lib/documents/document-review";
 import type { ResumeFormat } from "@/lib/documents/resume-format";
-import { buildEvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-review";
+import { buildEvidenceCorrectionReview, earlierReviewOutputFor } from "@/lib/jobs/evidence-correction-review";
 import {
   acceptedEvidenceFactsFromSnapshot,
   CURRENT_EVIDENCE_SNAPSHOT_SELECT
@@ -37,7 +37,7 @@ export async function loadJobDetail(userId: string, id: string) {
       where: { id, userId },
       include: {
         currentEvidenceSnapshot: {
-          select: { ...CURRENT_EVIDENCE_SNAPSHOT_SELECT, reviewedAnalysisId: true }
+          select: { ...CURRENT_EVIDENCE_SNAPSHOT_SELECT, reviewedAnalysisId: true, reviewedAnalysis: { select: { output: true } } }
         }
       }
     }),
@@ -200,7 +200,8 @@ export async function loadJobDetail(userId: string, id: string) {
             ? acceptedEvidenceFactsFromSnapshot(job.currentEvidenceSnapshot)
             : [],
           // The same job fields the save rebuilds this review from (lib/jobs/evidence-snapshots.ts).
-          job: { requirements: job.requirements, description: job.description }
+          job: { requirements: job.requirements, description: job.description },
+          earlierReviewOutput: earlierReviewOutputFor(job)
         })
       : null
   };

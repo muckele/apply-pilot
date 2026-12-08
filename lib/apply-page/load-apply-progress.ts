@@ -13,6 +13,7 @@ import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
 import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
 import { buildReadyList, type ReadyLine } from "@/lib/apply-page/ready-list";
+import type { FitEstimateBasis } from "@/lib/jobs/fit-estimate";
 import type { JobDetail } from "@/lib/jobs/job-detail";
 import { prisma } from "@/lib/prisma";
 
@@ -21,7 +22,7 @@ const NOT_APPLIED_STATUSES = new Set(["SAVED", "INTERESTED", "ARCHIVED"]);
 
 export type ApplyProgressFacts = {
   hasMasterResume: boolean;
-  estimateBasis: "REVIEWED_EVIDENCE" | "MASTER_RESUME" | "MASTER_RESUME_NO_NEW_FACTS" | null;
+  estimateBasis: FitEstimateBasis | null;
   application: { status: string; resumeVersionId: string | null; coverLetterVersionId: string | null } | null;
   /** The attached documents against Prepare's readiness rule: only "ready" counts as attached. */
   documents: AttachedDocuments;

@@ -21,6 +21,8 @@ export type ChecklistItem = {
   status: ChecklistStatus;
   claim: string | null;
   resumeLines: string[];
+  // Lines the owner added for this job that the match cited (owner-attested, not résumé text).
+  yourLines: string[];
   tenure: TenureGapPresentation | null;
 };
 
@@ -33,7 +35,7 @@ export type RequirementChecklist = {
   top(limit: number): { items: ChecklistItem[]; more: Omit<ChecklistCounts, "total"> };
 };
 
-type Citation = { ref: string; excerpt: string };
+type Citation = { ref: string; excerpt: string; ownerAttested: boolean };
 type Match = { claim: string; applicantEvidence: Citation[]; jobEvidence: Citation[] };
 type Gap = { requirement: string; jobRequirement: Citation | null; tenure: TenureGapPresentation | null };
 
@@ -43,7 +45,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function citation(value: unknown): Citation | null {
   return isRecord(value) && typeof value.ref === "string" && typeof value.excerpt === "string"
-    ? { ref: value.ref, excerpt: value.excerpt }
+    ? { ref: value.ref, excerpt: value.excerpt, ownerAttested: value.provenance === "OWNER_ATTESTED" }
     : null;
 }
 
@@ -64,6 +66,14 @@ function readOutput(output: unknown): { matches: Match[]; gaps: Gap[] } {
       : [])
     : [];
   return { matches, gaps };
+}
+
+function citedLines(matches: readonly Match[]) {
+  const evidence = matches.flatMap((match) => match.applicantEvidence);
+  return {
+    resumeLines: [...new Set(evidence.filter((item) => !item.ownerAttested).map((item) => item.excerpt))],
+    yourLines: [...new Set(evidence.filter((item) => item.ownerAttested).map((item) => item.excerpt))]
+  };
 }
 
 const STATUS_ORDER: Record<ChecklistStatus, number> = { shown: 0, not_shown: 0, not_assessed: 1 };
@@ -157,7 +167,7 @@ export function buildRequirementChecklist(
         item.ref === ref || quotedIndex.get(item) === index));
       if (gapped.length) {
         const tenure = gapped.find((gap) => gap.tenure)?.tenure ?? null;
-        return { requirement, jobRef: ref, status: "not_shown" as const, claim: null, resumeLines: [], tenure };
+        return { requirement, jobRef: ref, status: "not_shown" as const, claim: null, resumeLines: [], yourLines: [], tenure };
       }
       if (matched.length) {
         return {
@@ -165,11 +175,11 @@ export function buildRequirementChecklist(
           jobRef: ref,
           status: "shown" as const,
           claim: matched[0]!.claim,
-          resumeLines: [...new Set(matched.flatMap((match) => match.applicantEvidence.map((item) => item.excerpt)))],
+          ...citedLines(matched),
           tenure: null
         };
       }
-      return { requirement, jobRef: ref, status: "not_assessed" as const, claim: null, resumeLines: [], tenure: null };
+      return { requirement, jobRef: ref, status: "not_assessed" as const, claim: null, resumeLines: [], yourLines: [], tenure: null };
     }));
   }
   return finish("analysis", [
@@ -178,7 +188,7 @@ export function buildRequirementChecklist(
       jobRef: match.jobEvidence[0]?.ref ?? null,
       status: "shown" as const,
       claim: match.claim,
-      resumeLines: [...new Set(match.applicantEvidence.map((item) => item.excerpt))],
+      ...citedLines([match]),
       tenure: null
     })),
     ...gaps.map((gap) => ({
@@ -187,6 +197,7 @@ export function buildRequirementChecklist(
       status: "not_shown" as const,
       claim: null,
       resumeLines: [],
+      yourLines: [],
       tenure: gap.tenure
     }))
   ]);

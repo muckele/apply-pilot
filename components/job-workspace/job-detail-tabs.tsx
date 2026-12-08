@@ -143,9 +143,10 @@ export function JobDetailTabs({
                           </p>
                         </div>
                       ) : null}
-                      {item.status === "shown" && item.resumeLines.length ? (
+                      {item.status === "shown" && (item.resumeLines.length || item.yourLines.length) ? (
                         <ul className="job-quotes">
                           {item.resumeLines.map((line) => <li key={line}><blockquote>From your résumé: “{line}”</blockquote></li>)}
+                          {item.yourLines.map((line) => <li key={line}><blockquote>From your lines for this job: “{line}”</blockquote></li>)}
                         </ul>
                       ) : null}
                     </div>

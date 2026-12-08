@@ -101,6 +101,15 @@ export function ownerFactProblems(fact: string): OwnerFactProblem[] {
 // decision 2026-11-11). The one-sentence rule this replaces stood in for JOB_MATCH's whole-fact
 // quote check, which now completes a partial quote locally (lib/ai/job-match.ts). Kept (RETAIN)
 // lines saved earlier are not re-checked. Client-safe: no server imports.
+// A line that opens by saying the owner doesn't have the requirement ("No CS degree", "I haven't
+// used Linux"). It is true and allowed; step 2 only points out that it won't help the score and
+// that a blank box skips the requirement. Production 2026-12-08: two such lines were saved.
+const SAYS_LACKING = /^\s*(?:(?:i\s+)?(?:do\s+not|don['’]t|have\s+not|haven['’]t|did\s+not|didn['’]t|never)|no|none|not(?!\s+only))\b/iu;
+
+export function ownerFactSaysLacking(fact: string) {
+  return SAYS_LACKING.test(fact);
+}
+
 export const OWNER_FACT_MAX_CHARACTERS = 200;
 export type OwnerFactShapeProblem = Readonly<{ kind: "too_long"; detail: string }>;
 

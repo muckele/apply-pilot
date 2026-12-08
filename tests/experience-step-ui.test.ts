@@ -712,3 +712,51 @@ test("plain language: no internal jargon", async () => {
     await harness.close();
   }
 });
+
+// Production 2026-12-08: the save cleared the drafts before the ~30-second re-score, so the
+// spinning button read "Nothing to add · update my score" and looked like nothing had happened.
+test("while the score updates after a save, the button still says Update my score", async () => {
+  const calls: Call[] = [];
+  const stub = apiStub(calls);
+  let finishMatch: (response: Response) => void = () => {};
+  const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/match") && new Headers(init?.headers).get("x-ai-cost-confirmed")) {
+      return new Promise<Response>((resolve) => { finishMatch = resolve; });
+    }
+    return stub(input, init);
+  }) as typeof fetch;
+  const { harness } = setup({ fetch: fetchStub, calls });
+  const scoreButtons = () => [...harness.container.querySelectorAll("button")]
+    .map((node) => node.textContent ?? "")
+    .filter((text) => /update my score/iu.test(text));
+  try {
+    await harness.render(React.createElement(ExperienceStep, props()));
+    await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
+    await harness.check(tick(harness));
+    await harness.click(harness.button("Update my score · about 8¢"));
+    await harness.click(harness.button("Confirm"));
+    await harness.waitForText(/Updating your score…/u);
+    assert.deepEqual(scoreButtons(), ["Update my score · about 8¢"]);
+    finishMatch(json(200, { cached: false }));
+    await harness.waitForText(/Your lines were saved and your score was updated\./u);
+  } finally {
+    await harness.close();
+  }
+});
+
+const SAYS_LACKING = "This line says you don't have it, so it won't help your score. To skip this requirement, leave the box blank.";
+
+test("a line saying you don't have the requirement suggests leaving the box blank, without blocking", async () => {
+  const { harness } = setup();
+  try {
+    await harness.render(React.createElement(ExperienceStep, props()));
+    await harness.type(textarea(harness, "Current Quenby certification"), "No Quenby certification yet, but I studied for it.");
+    assert.equal(harness.text().includes(SAYS_LACKING), true);
+    await harness.check(tick(harness));
+    assert.equal(blockedReason(harness), null);
+    await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
+    assert.equal(harness.text().includes(SAYS_LACKING), false);
+  } finally {
+    await harness.close();
+  }
+});

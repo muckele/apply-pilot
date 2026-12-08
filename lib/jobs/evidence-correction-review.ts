@@ -188,6 +188,56 @@ function readGaps(value: unknown): EvidenceReviewGap[] {
   });
 }
 
+// An analysis's gaps as the review lists them, each with its analysis-relative id "gap:<n>".
+export function readReviewGaps(analysisOutput: unknown): EvidenceReviewGap[] {
+  return readGaps(analysisOutput);
+}
+
+// A listed requirement's id that a re-score can't renumber: its place in the job's lists
+// ("requirement:<k>" for job.requirements[k], "preferred:<k>" for job.preferredQualifications[k]).
+export function requirementIdForJobRef(jobRef: string | null): string | null {
+  const match = jobRef?.match(/^job\.(requirements|preferredQualifications)\[(\d+)\]$/u);
+  if (!match) return null;
+  return `${match[1] === "requirements" ? "requirement" : "preferred"}:${match[2]}`;
+}
+
+// What a new line records as the requirement it answers (its originGapId): the listed
+// requirement's stable id, so the next re-score (which numbers its gaps afresh) still knows it.
+// Lines saved before 2026-12-08 recorded the gap's "gap:<n>" instead.
+export function savedLineOrigin(review: EvidenceCorrectionReview, gapId: string): string {
+  const gap = [...review.gaps, ...review.uncheckedRequirements].find((candidate) => candidate.id === gapId);
+  return requirementIdForJobRef(gap?.jobRef ?? null) ?? gapId;
+}
+
+// The listed requirement a saved line answers, or null when that can't be known. An older
+// "gap:<n>" only means something in the analysis the line was first answered against, so it is
+// read through that analysis's gaps (earlierGaps) and never through a later one.
+export function answeredRequirementId(originGapId: string | null, earlierGaps: readonly EvidenceReviewGap[]): string | null {
+  if (!originGapId) return null;
+  if (/^(?:requirement|preferred):\d+$/u.test(originGapId)) return originGapId;
+  if (!/^gap:\d+$/u.test(originGapId)) return null;
+  return requirementIdForJobRef(earlierGaps.find((gap) => gap.id === originGapId)?.jobRef ?? null);
+}
+
+// The analysis every saved line was first answered against, when that is certain: the job has
+// exactly one saved review, so no line was kept from an earlier one. The job page and the save
+// both read it this way (load reviewedAnalysis.output with the snapshot), so they ask the same
+// questions.
+export function earlierReviewOutputFor(job: {
+  evidenceSnapshotGeneration: number;
+  currentEvidenceSnapshot?: { reviewedAnalysis?: { output: unknown } | null } | null;
+}): unknown {
+  return job.evidenceSnapshotGeneration === 1 ? job.currentEvidenceSnapshot?.reviewedAnalysis?.output : undefined;
+}
+
+function answeredRequirementIds(acceptedFacts: readonly AcceptedEvidenceFact[], earlierReviewOutput: unknown) {
+  const earlierGaps = readGaps(earlierReviewOutput);
+  return new Set(acceptedFacts.flatMap((fact) => {
+    const id = answeredRequirementId(fact.originGapId, earlierGaps);
+    return id ? [id] : [];
+  }));
+}
+
 // Same linking as the Match tab's checklist, so both show the same requirements as not checked.
 // Left out: lines that cannot be requirements (a heading or pay line an older import stored), and
 // requirements the owner already answered with a line, so a rescore that again leaves one
@@ -196,10 +246,9 @@ function readUncheckedRequirements(
   analysisId: string | null,
   output: unknown,
   job: { requirements: readonly string[]; description?: string | null } | undefined,
-  acceptedFacts: readonly AcceptedEvidenceFact[]
+  answered: ReadonlySet<string>
 ): EvidenceReviewGap[] {
   if (!analysisId || !job || !isCurrentAnalysisOutput(output)) return [];
-  const answered = new Set(acceptedFacts.map((fact) => fact.originGapId));
   return buildRequirementChecklist(job.requirements, output, { description: job.description ?? null }).items
     .flatMap((item, index) => item.status === "not_assessed" && item.requirement.trim() && isRequirementLine(item.requirement) &&
       !answered.has(`requirement:${index}`)
@@ -227,8 +276,13 @@ export function buildEvidenceCorrectionReview(input: {
   acceptedFacts?: AcceptedEvidenceFact[];
   // The job's listed requirements and description. Without them nothing is listed as unchecked.
   job?: { requirements: readonly string[]; description?: string | null };
+  // The analysis the saved lines were first answered against, given only when the job has exactly
+  // one saved review (so every saved line came from it). It places lines saved with an older
+  // "gap:<n>" origin; without it those lines' requirements are still asked.
+  earlierReviewOutput?: unknown;
 }): EvidenceCorrectionReview {
   const resume = isRecord(input.resume) ? input.resume : {};
+  const answered = answeredRequirementIds(input.acceptedFacts ?? [], input.earlierReviewOutput);
   const facts: ExtractedEvidenceFact[] = [];
   addFact(facts, "resume.rawText", "raw_source", "Original resume text", resume.rawText, true);
   addFact(facts, "resume.summary", "summary", "Summary", resume.summary);
@@ -252,8 +306,13 @@ export function buildEvidenceCorrectionReview(input: {
     selectedCoverLetterDocumentId: input.selectedCoverLetterDocumentId ?? null,
     facts,
     acceptedFacts: input.acceptedFacts ?? [],
-    gaps: readGaps(input.analysisOutput),
-    uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job, input.acceptedFacts ?? [])
+    // A requirement already answered with a line is not asked again: the line is listed under
+    // "Lines you've added before", where it can be changed.
+    gaps: readGaps(input.analysisOutput).filter((gap) => {
+      const id = requirementIdForJobRef(gap.jobRef);
+      return !id || !answered.has(id);
+    }),
+    uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job, answered)
   });
 }
 
