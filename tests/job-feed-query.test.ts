@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { feedHref, feedWhere, parseFeedFilters, sortFeedItems } from "@/lib/jobs/feed-query";
+import type { Prisma } from "@prisma/client";
+
+import { canQuickApply, feedHref, feedWhere, parseFeedFilters, sortFeedItems } from "@/lib/jobs/feed-query";
 
 test("filters parse from the URL and ignore values the feed does not offer", () => {
   assert.deepEqual(parseFeedFilters({}), {
     q: "", location: "", workStyle: "", salary: false, seniority: "", postedWithin: 0, sort: "relevant",
-    source: "", status: "", company: "", roleType: "", minFitScore: 0, job: ""
+    source: "", status: "", company: "", roleType: "", minFitScore: 0, fillable: false, job: ""
   });
   const parsed = parseFeedFilters({
     q: " operations ", location: "Seattle", workStyle: "Remote", salary: "listed", seniority: "Director",
@@ -61,4 +63,74 @@ test("most relevant puts Apply Pilot's estimates first, then newer jobs", () => 
   assert.deepEqual(sortFeedItems(items, "relevant").map((item) => item.id), ["c", "b", "d", "a"]);
   assert.deepEqual(sortFeedItems(items, "newest").map((item) => item.id), ["d", "a", "c", "b"]);
   assert.deepEqual(sortFeedItems(items, "salary").map((item) => item.id), ["c", "d", "b", "a"]);
+});
+
+// Synthetic links only. "Run target" is what run creation opens: applyUrl, else sourceUrl.
+const QUICK_APPLY_CASES: Array<[string, { applyUrl: string | null; sourceUrl: string }, boolean]> = [
+  ["Greenhouse board", { applyUrl: "https://boards.greenhouse.io/examplecorp/jobs/1001", sourceUrl: "https://boards.greenhouse.io/examplecorp/jobs/1001" }, true],
+  ["Greenhouse job board", { applyUrl: null, sourceUrl: "https://job-boards.greenhouse.io/examplecorp/jobs/1002" }, true],
+  ["Lever", { applyUrl: "https://jobs.lever.co/examplecorp/0000-aaaa/apply", sourceUrl: "https://jobs.lever.co/examplecorp/0000-aaaa" }, true],
+  ["Lever EU", { applyUrl: null, sourceUrl: "https://jobs.eu.lever.co/examplecorp/0000-bbbb" }, true],
+  ["Ashby", { applyUrl: "https://jobs.ashbyhq.com/examplecorp/0000-cccc/application", sourceUrl: "https://jobs.ashbyhq.com/examplecorp/0000-cccc" }, true],
+  ["upper-case Lever link", { applyUrl: "HTTPS://JOBS.LEVER.CO/examplecorp/0000-dddd", sourceUrl: "https://example.com/x" }, true],
+  ["LinkedIn", { applyUrl: "https://www.linkedin.com/jobs/view/1234567890", sourceUrl: "https://www.linkedin.com/jobs/view/1234567890" }, false],
+  ["company careers site", { applyUrl: "https://careers.example.com/jobs/42", sourceUrl: "https://careers.example.com/jobs/42" }, false],
+  ["aggregator link over a Greenhouse source", { applyUrl: "https://aggregator.example.net/apply/42", sourceUrl: "https://boards.greenhouse.io/examplecorp/jobs/1003" }, false],
+  ["plain http", { applyUrl: "http://boards.greenhouse.io/examplecorp/jobs/1004", sourceUrl: "http://boards.greenhouse.io/examplecorp/jobs/1004" }, false],
+  ["IPv4 literal", { applyUrl: "https://203.0.113.7/examplecorp/jobs/1", sourceUrl: "https://203.0.113.7/examplecorp/jobs/1" }, false],
+  ["IPv6 literal", { applyUrl: "https://[2001:db8::1]/examplecorp/jobs/1", sourceUrl: "https://[2001:db8::1]/examplecorp/jobs/1" }, false],
+  ["look-alike suffix", { applyUrl: "https://jobs.lever.co.example.net/examplecorp/1", sourceUrl: "https://jobs.lever.co.example.net/examplecorp/1" }, false],
+  ["look-alike board", { applyUrl: "https://boards.greenhouse.io.example.net/examplecorp/jobs/1", sourceUrl: "https://example.com/x" }, false],
+  ["look-alike prefix", { applyUrl: "https://notjobs.ashbyhq.com/examplecorp/1", sourceUrl: "https://example.com/x" }, false],
+  ["other Greenhouse host", { applyUrl: "https://api.greenhouse.io/v1/boards/examplecorp/jobs/1", sourceUrl: "https://example.com/x" }, false],
+  ["credentials hiding another host", { applyUrl: "https://jobs.lever.co@example.net/examplecorp/1", sourceUrl: "https://example.com/x" }, false],
+  ["credentials on a supported host", { applyUrl: "https://user:secret@jobs.lever.co/examplecorp/1", sourceUrl: "https://example.com/x" }, false],
+  ["not a link", { applyUrl: "javascript:alert(1)", sourceUrl: "https://boards.greenhouse.io/examplecorp/jobs/1005" }, false]
+];
+
+test("Quick Apply can fill a job only when its run target is a supported job board's HTTPS page", () => {
+  for (const [name, job, expected] of QUICK_APPLY_CASES) {
+    assert.equal(canQuickApply(job), expected, name);
+  }
+});
+
+// Enough of Prisma's where semantics (OR/AND, null, case-insensitive startsWith/contains) to run
+// the feed's Quick Apply clause against the cases above.
+function matches(where: Prisma.JobPostingWhereInput, row: Record<string, unknown>): boolean {
+  return Object.entries(where).every(([key, condition]) => {
+    if (key === "OR") return (condition as Prisma.JobPostingWhereInput[]).some((part) => matches(part, row));
+    if (key === "AND") return (condition as Prisma.JobPostingWhereInput[]).every((part) => matches(part, row));
+    const value = row[key];
+    if (condition === null) return value === null;
+    if (typeof condition !== "object") return value === condition;
+    const { startsWith, mode } = condition as { startsWith?: string; mode?: string };
+    assert.ok(startsWith !== undefined && mode === "insensitive", `unexpected condition on ${key}`);
+    return typeof value === "string" && value.toLowerCase().startsWith(startsWith.toLowerCase());
+  });
+}
+
+test("the Quick Apply filter keeps exactly the jobs the card marks", () => {
+  const where = feedWhere("user-1", parseFeedFilters({ fillable: "1" }));
+  assert.equal(where.userId, "user-1");
+  const clause = { AND: where.AND } as Prisma.JobPostingWhereInput;
+  for (const [name, job, expected] of QUICK_APPLY_CASES) {
+    assert.equal(matches(clause, job), expected, name);
+  }
+});
+
+test("the Quick Apply filter reads fillable=1, survives every link and combines with a minimum fit", () => {
+  assert.equal(parseFeedFilters({ fillable: "1" }).fillable, true);
+  for (const value of ["0", "true", "yes", ""]) assert.equal(parseFeedFilters({ fillable: value }).fillable, false, value);
+  const filters = parseFeedFilters({ fillable: "1", minFitScore: "60", q: "operations" });
+  const href = feedHref(filters);
+  assert.equal(href, "/jobs?q=operations&minFitScore=60&fillable=1");
+  assert.deepEqual(parseFeedFilters(Object.fromEntries(new URLSearchParams(href.split("?")[1]))), filters);
+  assert.equal(feedHref(filters, { fillable: false }), "/jobs?q=operations&minFitScore=60");
+  assert.equal(feedHref(parseFeedFilters({ q: "operations" }), { fillable: true }), "/jobs?q=operations&fillable=1");
+  assert.equal(feedHref(filters, { job: "job-3" }, { keepJob: true }), "/jobs?q=operations&minFitScore=60&fillable=1&job=job-3");
+  const where = feedWhere("user-1", parseFeedFilters({ fillable: "1", location: "Seattle" }));
+  const text = JSON.stringify(where);
+  assert.match(text, /"location":\{"contains":"Seattle","mode":"insensitive"\}/u);
+  assert.match(text, /"startsWith":"https:\/\/jobs\.lever\.co\/","mode":"insensitive"/u);
+  assert.doesNotMatch(JSON.stringify(feedWhere("user-1", parseFeedFilters({}))), /startsWith/u);
 });

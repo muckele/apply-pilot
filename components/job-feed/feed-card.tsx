@@ -11,6 +11,8 @@ export type FeedCardView = JobHeaderView & {
   href: string;
   selected: boolean;
   trackerStatus: string | null;
+  /** The extension can fill this job's form (canQuickApply in lib/jobs/feed-query.ts). */
+  quickApply: boolean;
 };
 
 // One job in the feed list. The title link covers the whole card (selecting it shows the job in
@@ -32,6 +34,7 @@ export function FeedCard({ job }: { job: FeedCardView }) {
         </ul>
         <div className="feed-card-badges">
           <WorkStyleBadge workStyle={job.workStyle} />
+          {job.quickApply ? <span className="job-badge" data-quick-apply>Quick Apply</span> : null}
           {job.trackerStatus ? <span className="job-badge">{job.trackerStatus}</span> : null}
         </div>
       </div>

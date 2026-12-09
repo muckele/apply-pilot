@@ -24,7 +24,8 @@ const card: FeedCardView = {
   score: 68,
   href: "/jobs?job=job-1",
   selected: false,
-  trackerStatus: null
+  trackerStatus: null,
+  quickApply: false
 };
 
 test("a scored card shows company, title, location, salary, work style, age and Apply Pilot's fit", async () => {
@@ -119,4 +120,31 @@ test("the filter bar has search, location, chips and a sort, all as plain links 
   assert.match(document.body.textContent ?? "", /Posted within/u);
   assert.match(document.body.textContent ?? "", /Seniority/u);
   assert.match(document.body.textContent ?? "", /8 jobs · 3 scored/u);
+});
+
+test("a card says Quick Apply only when the extension can fill the job's form", () => {
+  const html = (quickApply: boolean) => renderToStaticMarkup(React.createElement(FeedCard, { job: { ...card, quickApply } }));
+  const marked = new JSDOM(html(true)).window.document;
+  assert.equal(marked.querySelector("[data-quick-apply]")?.textContent, "Quick Apply");
+  assert.equal(marked.querySelector("[data-quick-apply]")?.className, "job-badge");
+  const plain = new JSDOM(html(false)).window.document;
+  assert.equal(Boolean(plain.querySelector("[data-quick-apply]")), false);
+  assert.doesNotMatch(plain.body.textContent ?? "", /Quick Apply/u);
+});
+
+test("the Quick Apply chip toggles fillable=1 and every form keeps it", () => {
+  const render = (params: Record<string, string>) =>
+    new JSDOM(renderToStaticMarkup(React.createElement(FeedFilterBar, { filters: parseFeedFilters(params), resultSummary: "3 jobs · 0 scored" }))).window.document;
+  const chip = (document: Document) => [...document.querySelectorAll("a")].find((link) => link.textContent?.trim() === "Only jobs Quick Apply can fill")!;
+  const off = render({ q: "operations", minFitScore: "60" });
+  assert.equal(chip(off).getAttribute("aria-pressed"), "false");
+  assert.equal(chip(off).getAttribute("href"), "/jobs?q=operations&minFitScore=60&fillable=1");
+  assert.equal(Boolean(off.querySelector("input[name=fillable]")), false);
+  const on = render({ q: "operations", minFitScore: "60", fillable: "1" });
+  assert.equal(chip(on).getAttribute("aria-pressed"), "true");
+  assert.equal(chip(on).getAttribute("data-active"), "true");
+  assert.equal(chip(on).getAttribute("href"), "/jobs?q=operations&minFitScore=60");
+  const forms = [...on.querySelectorAll("form")];
+  assert.equal(forms.length, 2);
+  for (const form of forms) assert.equal((form.querySelector("input[name=fillable]") as HTMLInputElement | null)?.value, "1");
 });

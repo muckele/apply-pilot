@@ -16,6 +16,12 @@ export function isSupportedApplicationHost(host: string): boolean {
   return (SUPPORTED_APPLICATION_HOSTS as readonly string[]).includes(host);
 }
 
+/** A safe HTTPS link (parseExecutionTargetUrl) on one of the hosts above. */
+export function isSupportedApplicationUrl(url: string | null | undefined): boolean {
+  const target = url ? parseExecutionTargetUrl(url) : null;
+  return Boolean(target && isSupportedApplicationHost(target.host));
+}
+
 function withoutFragment(url: URL): string {
   const copy = new URL(url.toString());
   copy.hash = "";
