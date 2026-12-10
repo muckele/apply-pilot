@@ -16,7 +16,18 @@ import {
   readCurrentJobMatchSources
 } from "@/lib/jobs/current-job-match";
 import { CURRENT_EVIDENCE_SNAPSHOT_SELECT } from "@/lib/jobs/evidence-snapshot-contracts";
-import { canQuickApply, feedHref, feedOrderBy, feedWhere, parseFeedFilters, sortFeedItems, type FeedFilters } from "@/lib/jobs/feed-query";
+import {
+  canQuickApply,
+  feedHref,
+  feedNeedsCandidateWindow,
+  feedOrderBy,
+  feedWhere,
+  isSavedForLater,
+  matchesTargetSearch,
+  parseFeedFilters,
+  sortFeedItems,
+  type FeedFilters
+} from "@/lib/jobs/feed-query";
 import { resolveFitEstimate } from "@/lib/jobs/fit-estimate";
 import { buildEstimateView, buildJobDetailView } from "@/lib/jobs/job-page-view";
 import { buildRequirementChecklist } from "@/lib/jobs/requirement-checklist";
@@ -38,7 +49,7 @@ function feedJobInclude(userId: string) {
   } as const;
 }
 
-async function getFeed(userId: string, filters: FeedFilters) {
+async function getFeed(userId: string, filters: FeedFilters, targetSearches: readonly string[]) {
   const sources = await readCurrentJobMatchSources(userId);
   const where = feedWhere(userId, filters);
   const include = feedJobInclude(userId);
@@ -47,7 +58,7 @@ async function getFeed(userId: string, filters: FeedFilters) {
       where,
       include,
       orderBy: feedOrderBy(filters.sort),
-      take: filters.minFitScore ? JOB_MATCH_LIST_CANDIDATE_LIMIT : VISIBLE_JOBS
+      take: feedNeedsCandidateWindow(filters) ? JOB_MATCH_LIST_CANDIDATE_LIMIT : VISIBLE_JOBS
     }),
     prisma.jobPosting.count({ where })
   ]);
@@ -66,7 +77,9 @@ async function getFeed(userId: string, filters: FeedFilters) {
       estimate,
       score: estimate?.score ?? null,
       posted: job.datePosted ?? job.firstDiscoveredAt,
-      salaryTop: job.salaryMax ?? job.salaryMin
+      salaryTop: job.salaryMax ?? job.salaryMin,
+      saved: isSavedForLater(job.applications[0]?.status),
+      targetSearch: matchesTargetSearch(job.title, targetSearches)
     };
   };
   const matching = jobs.map(toItem).filter((item) => !filters.minFitScore || (item.score !== null && item.score >= filters.minFitScore));
@@ -85,7 +98,8 @@ async function getFeed(userId: string, filters: FeedFilters) {
     evaluatedCandidateCount: jobs.length,
     ...summarizeBoundedJobResults({
       evaluatedCandidateCount: jobs.length,
-      evaluatedMatchingCount: matching.length,
+      // Only a minimum fit makes the jobs past the visible 40 "matches"; otherwise they are just lower in the list.
+      evaluatedMatchingCount: filters.minFitScore ? matching.length : visible.length,
       totalCandidateCount: candidateCount,
       visibleCount: visible.length
     })
@@ -100,8 +114,7 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const params = (await searchParams) ?? {};
   const userId = await requirePageUserId();
   const filters = parseFeedFilters(params);
-  const [feed, savedPreference, profile] = await Promise.all([
-    getFeed(userId, filters),
+  const [savedPreference, profile] = await Promise.all([
     prisma.jobDiscoveryPreference.findUnique({
       where: { userId },
       select: { targetSearches: true, location: true, limitPerQuery: true, remoteOnly: true, scoreImported: true }
@@ -109,6 +122,8 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
     prisma.userProfile.findUnique({ where: { userId }, select: { preferredRoles: true, preferredLocations: true, location: true } })
   ]);
   const initialDiscoveryPreferences = resolveInitialJobDiscoveryPreferences({ savedPreference, profile });
+  // Most relevant ranks titles that match the user's target searches (or preferred roles) above other unscored jobs.
+  const feed = await getFeed(userId, filters, initialDiscoveryPreferences.targetSearches);
   const filtered = feedHref(filters) !== "/jobs";
   const selected = feed.selected;
   const summary = `${feed.visible.length} ${feed.visible.length === 1 ? "job" : "jobs"} · ${feed.scoredCount} scored`;

@@ -3,7 +3,17 @@ import test from "node:test";
 
 import type { Prisma } from "@prisma/client";
 
-import { canQuickApply, feedHref, feedWhere, parseFeedFilters, sortFeedItems } from "@/lib/jobs/feed-query";
+import {
+  canQuickApply,
+  feedHref,
+  feedNeedsCandidateWindow,
+  feedOrderBy,
+  feedWhere,
+  isSavedForLater,
+  matchesTargetSearch,
+  parseFeedFilters,
+  sortFeedItems
+} from "@/lib/jobs/feed-query";
 
 test("filters parse from the URL and ignore values the feed does not offer", () => {
   assert.deepEqual(parseFeedFilters({}), {
@@ -63,6 +73,61 @@ test("most relevant puts Apply Pilot's estimates first, then newer jobs", () => 
   assert.deepEqual(sortFeedItems(items, "relevant").map((item) => item.id), ["c", "b", "d", "a"]);
   assert.deepEqual(sortFeedItems(items, "newest").map((item) => item.id), ["d", "a", "c", "b"]);
   assert.deepEqual(sortFeedItems(items, "salary").map((item) => item.id), ["c", "d", "b", "a"]);
+});
+
+test("most relevant ranks current estimates, then saved jobs, then target-search titles, then newest", () => {
+  const items = [
+    { id: "newest", score: null, posted: new Date("2026-12-09"), salaryTop: null },
+    { id: "target", score: null, posted: new Date("2026-11-20"), salaryTop: null, targetSearch: true },
+    { id: "saved-old", score: null, posted: new Date("2026-08-01"), salaryTop: null, saved: true },
+    { id: "scored-low", score: 54, posted: new Date("2026-08-02"), salaryTop: null },
+    { id: "scored-high", score: 88, posted: new Date("2026-07-01"), salaryTop: null },
+    { id: "saved-new", score: null, posted: new Date("2026-11-30"), salaryTop: null, saved: true, targetSearch: true },
+    { id: "target-old", score: null, posted: new Date("2026-09-01"), salaryTop: null, targetSearch: true }
+  ];
+  assert.deepEqual(
+    sortFeedItems(items, "relevant").map((item) => item.id),
+    ["scored-high", "scored-low", "saved-new", "saved-old", "target", "target-old", "newest"]
+  );
+  // Newest and salary ignore saved and target flags.
+  assert.deepEqual(sortFeedItems(items, "newest").map((item) => item.id)[0], "newest");
+});
+
+test("a title matches a target search when it has every word of the search, in any order or case", () => {
+  const searches = ["Technical Support Engineer", "customer success manager", "  ", "Solutions Engineer"];
+  assert.equal(matchesTargetSearch("Technical Support Engineer II", searches), true);
+  assert.equal(matchesTargetSearch("Manager, Customer Success (Remote)", searches), true);
+  assert.equal(matchesTargetSearch("Associate Solutions Engineer (West)", searches), true);
+  assert.equal(matchesTargetSearch("Senior Software Engineer", searches), false);
+  assert.equal(matchesTargetSearch("Support Engineer", searches), false);
+  assert.equal(matchesTargetSearch("Customer Success Associate", searches), false);
+  assert.equal(matchesTargetSearch("Anything at all", []), false);
+  assert.equal(matchesTargetSearch("Anything at all", ["", "   "]), false);
+});
+
+test("only jobs still waiting in the tracker count as saved; applied and closed ones do not", () => {
+  assert.equal(isSavedForLater("SAVED"), true);
+  assert.equal(isSavedForLater("INTERESTED"), true);
+  for (const status of ["APPLIED", "RECRUITER_SCREEN", "OFFER", "REJECTED", "GHOSTED", "ARCHIVED"]) {
+    assert.equal(isSavedForLater(status), false, status);
+  }
+  assert.equal(isSavedForLater(null), false);
+  assert.equal(isSavedForLater(undefined), false);
+});
+
+test("most relevant no longer orders by the saved fit column, which can be out of date", () => {
+  const relevant = JSON.stringify(feedOrderBy("relevant"));
+  assert.doesNotMatch(relevant, /overallFitScore/u);
+  // Saved jobs and jobs with a stored analysis (every currently scored job has one) enter the candidate window first.
+  assert.deepEqual(feedOrderBy("relevant").slice(0, 2), [{ applications: { _count: "desc" } }, { aiAnalyses: { _count: "desc" } }]);
+  assert.match(JSON.stringify(feedOrderBy("newest")), /^\[\{"datePosted"/u);
+});
+
+test("most relevant and the minimum fit filter rank a wide candidate window; newest and salary sort in the database", () => {
+  assert.equal(feedNeedsCandidateWindow(parseFeedFilters({})), true);
+  assert.equal(feedNeedsCandidateWindow(parseFeedFilters({ sort: "newest" })), false);
+  assert.equal(feedNeedsCandidateWindow(parseFeedFilters({ sort: "salary" })), false);
+  assert.equal(feedNeedsCandidateWindow(parseFeedFilters({ sort: "newest", minFitScore: "70" })), true);
 });
 
 // Synthetic links only. "Run target" is what run creation opens: applyUrl, else sourceUrl.
