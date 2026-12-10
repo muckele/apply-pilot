@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
 
-// G-6 in a real browser: the Apply page's one-time Gemini notice and the one-click score, built from
-// the production components and served from a synthetic origin. The match API is mocked; nothing
-// leaves the test. All data is synthetic.
+// G-6 in a real browser: the Apply page's one-time Gemini notice, the one-click score and the large
+// result window, built from the production components and served from a synthetic origin. The match
+// API is mocked; nothing leaves the test. All data is synthetic.
 
 const ORIGIN = "https://apply-pilot.test";
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -51,18 +51,42 @@ before(async () => {
       loader: "tsx",
       resolveDir: REPOSITORY_ROOT,
       contents: `
+        import { useState } from "react";
         import { createRoot } from "react-dom/client";
         import { ScoreJobButton } from "@/components/job-workspace/score-job-button";
+        import { ResultWindow } from "@/components/apply-page/result-window";
         import { useGeminiNotice } from "@/components/apply-page/use-gemini-notice";
+        import { resultWindowView } from "@/lib/apply-page/result-window";
+
+        const item = (requirement, status) => ({ requirement, jobRef: null, status, claim: null, resumeLines: [], yourLines: [], tenure: null });
+        const checklist = {
+          items: [item("Service delivery", "shown"), item("SQL", "shown"), item("Quenby certification", "not_shown"), item("Spanish", "not_shown")],
+          counts: { shown: 2, notShown: 2, notAssessed: 0, total: 4 }
+        };
+        const params = new URLSearchParams(location.search);
+        const score = Number(params.get("score") ?? "91");
+        const withWindow = params.get("window") !== "0";
 
         function Harness() {
           const notice = useGeminiNotice("0123456789abcdef");
+          const [open, setOpen] = useState(false);
+          const view = resultWindowView({ score, checklist });
+          const record = (name) => () => { window.__actions = [...(window.__actions || []), name]; };
           return (
             <div className="product-shell">
               <main className="product-page-themed apply-page">
                 <section className="job-card" id="step-1">
-                  <ScoreJobButton jobId="job-1" label="Check my match" beforeRun={notice.ensure} />
+                  <ScoreJobButton jobId="job-1" label="Check my match" beforeRun={notice.ensure} onScored={withWindow ? () => setOpen(true) : undefined} />
                 </section>
+                {open && view ? (
+                  <ResultWindow
+                    view={view}
+                    onCreate={record("create")}
+                    onClose={() => setOpen(false)}
+                    onAddExperience={() => { record("add")(); setOpen(false); }}
+                    onApplyOnMyOwn={() => { record("own")(); setOpen(false); }}
+                  />
+                ) : null}
                 {notice.window}
               </main>
             </div>
@@ -84,7 +108,7 @@ after(async () => {
 
 type MatchRequest = { costConfirmed: string | null; dataConfirmed: string | null };
 
-async function openHarness(options: { viewport?: { width: number; height: number }; noticeSeen?: boolean } = {}) {
+async function openHarness(options: { score?: number; window?: boolean; viewport?: { width: number; height: number }; noticeSeen?: boolean } = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? { width: 1280, height: 900 } });
   const page = await context.newPage();
   const matchRequests: MatchRequest[] = [];
@@ -113,7 +137,7 @@ async function openHarness(options: { viewport?: { width: number; height: number
   if (options.noticeSeen) {
     await context.addInitScript(([key]) => { window.localStorage.setItem(key, "seen"); }, [NOTICE_KEY]);
   }
-  await page.goto(`${ORIGIN}/`);
+  await page.goto(`${ORIGIN}/?score=${options.score ?? 91}&window=${options.window === false ? 0 : 1}`);
   await page.getByRole("button", { name: "Check my match" }).waitFor();
   return { page, context, matchRequests, outside };
 }
@@ -135,7 +159,7 @@ async function focusIsInside(page: Page, selector: string) {
 }
 
 test("the first paid click shows the Gemini notice once; Esc sends nothing; Continue scores in one click", async () => {
-  const { page, context, matchRequests, outside } = await openHarness();
+  const { page, context, matchRequests, outside } = await openHarness({ window: false });
   try {
     assert.doesNotMatch(await page.locator("body").innerText(), MONEY, "no prices");
 
@@ -175,7 +199,7 @@ test("the first paid click shows the Gemini notice once; Esc sends nothing; Cont
 });
 
 test("on a phone the notice fills the screen, with no sideways scroll", async () => {
-  const { page, context } = await openHarness({ viewport: { width: 390, height: 844 } });
+  const { page, context } = await openHarness({ window: false, viewport: { width: 390, height: 844 } });
   try {
     await page.getByRole("button", { name: "Check my match" }).click();
     const notice = page.locator("dialog[data-gemini-notice]");
@@ -188,6 +212,86 @@ test("on a phone the notice fills the screen, with no sideways scroll", async ()
     await screenshot(page, "gemini-notice-phone.png");
     const proceed = await notice.getByRole("button", { name: "Continue" }).boundingBox();
     assert.ok(proceed && proceed.height >= 44, "a thumb-sized Continue button");
+  } finally {
+    await context.close();
+  }
+});
+
+test("after a score the result window is a real modal with focus on its heading; an A offers Create", async () => {
+  const { page, context } = await openHarness({ noticeSeen: true });
+  try {
+    await page.getByRole("button", { name: "Check my match" }).click();
+    const result = page.locator("dialog[data-result-window]");
+    await result.waitFor();
+    assert.equal(await isModal(page, "dialog[data-result-window]"), true);
+    assert.equal(await focusIsInside(page, "dialog[data-result-window]"), true, "focus moves into the result window");
+    const text = await result.innerText();
+    assert.match(text, /A · 91/u);
+    assert.match(text, /Your résumé shows 2 of 4 must-haves\./u);
+    assert.doesNotMatch(text, MONEY);
+    assert.doesNotMatch(text, /credit/iu, "no credit line until the billing slice");
+    await screenshot(page, "result-window-a-desktop.png");
+    await page.getByRole("button", { name: "Create my résumé and cover letter" }).click();
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { __actions?: string[] }).__actions), ["create"]);
+    await page.keyboard.press("Escape");
+    await result.waitFor({ state: "detached" });
+  } finally {
+    await context.close();
+  }
+});
+
+test("a B lists what's missing with three ways on; a C or D goes to Jobs and keeps Apply on my own", async () => {
+  {
+    const { page, context } = await openHarness({ score: 76, noticeSeen: true });
+    try {
+      await page.getByRole("button", { name: "Check my match" }).click();
+      const result = page.locator("dialog[data-result-window]");
+      await result.waitFor();
+      assert.match(await result.innerText(), /B · 76/u);
+      assert.deepEqual(await result.locator("[data-missing] li").allInnerTexts(), ["Quenby certification", "Spanish"]);
+      await screenshot(page, "result-window-b-desktop.png");
+      assert.equal(await result.getByRole("link", { name: "Find better-fit jobs" }).getAttribute("href"), "/jobs");
+      await result.getByRole("button", { name: "Add my experience first" }).click();
+      await result.waitFor({ state: "detached" });
+      assert.deepEqual(await page.evaluate(() => (window as unknown as { __actions?: string[] }).__actions), ["add"]);
+    } finally {
+      await context.close();
+    }
+  }
+  {
+    const { page, context } = await openHarness({ score: 60, noticeSeen: true });
+    try {
+      await page.getByRole("button", { name: "Check my match" }).click();
+      const result = page.locator("dialog[data-result-window]");
+      await result.waitFor();
+      const text = await result.innerText();
+      assert.match(text, /C · 60/u);
+      assert.match(text, /This may not be a good fit\. Let's look at other jobs\./u);
+      await screenshot(page, "result-window-c-desktop.png");
+      assert.equal(await result.getByRole("button", { name: "Create my résumé and cover letter" }).count(), 0, "nothing to create");
+      assert.equal(await result.getByRole("link", { name: "Find other jobs" }).getAttribute("href"), "/jobs");
+      await result.getByRole("button", { name: "Apply on my own" }).click();
+      assert.deepEqual(await page.evaluate(() => (window as unknown as { __actions?: string[] }).__actions), ["own"]);
+    } finally {
+      await context.close();
+    }
+  }
+});
+
+test("on a phone the result window fills the screen, with no sideways scroll", async () => {
+  const { page, context } = await openHarness({ viewport: { width: 390, height: 844 }, noticeSeen: true });
+  try {
+    await page.getByRole("button", { name: "Check my match" }).click();
+    const result = page.locator("dialog[data-result-window]");
+    await result.waitFor();
+    const box = await result.boundingBox();
+    assert.ok(box, "the window is laid out");
+    assert.equal(Math.round(box.width), 390);
+    assert.equal(Math.round(box.height), 844);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await screenshot(page, "result-window-a-phone.png");
+    const create = await result.getByRole("button", { name: "Create my résumé and cover letter" }).boundingBox();
+    assert.ok(create && create.height >= 44, "a thumb-sized Create button");
   } finally {
     await context.close();
   }

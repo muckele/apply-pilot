@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState, useTransition } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import { ApplyKit } from "@/components/apply-kit/apply-kit";
 import { JobDocumentWorkspace } from "@/components/job-document-workspace";
@@ -13,6 +14,7 @@ import { DocumentsStep } from "@/components/apply-page/documents-step";
 import { ExperienceStep } from "@/components/apply-page/experience-step";
 import { NowCard } from "@/components/apply-page/now-card";
 import { PrepareStep } from "@/components/apply-page/prepare-step";
+import { ResultWindow } from "@/components/apply-page/result-window";
 import { useGeminiNotice } from "@/components/apply-page/use-gemini-notice";
 import type { ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
 import { useRunProgress } from "@/components/apply-page/use-run-progress";
@@ -20,6 +22,8 @@ import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from
 import type { PrepareStepState } from "@/lib/apply-page/load-apply-progress";
 import { APPLY_PAGE_GONE, APPLY_PAGE_GONE_WHY } from "@/lib/apply-page/apply-page-check";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
+import { resultWindowView } from "@/lib/apply-page/result-window";
+import { writeDocument, type WriteStep } from "@/lib/apply-page/write-documents";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
 import { B_GRADE_NOTE, gradeLetter, NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
 import type { JobDetail } from "@/lib/jobs/job-detail";
@@ -48,6 +52,23 @@ export type ApplyPageProps = {
 // and sign-in code through all of these, so a closed window can always be reopened.
 const BROWSER_RUN_STATES: ReadonlySet<string> = new Set(["READY", "REVIEW_REQUIRED", "FILLING", "READY_FOR_USER_SUBMISSION"]);
 
+type Status = { tone: "info" | "success" | "error"; text: string };
+
+const WRITING_OFF = "Document writing is switched off on this server (no AI provider is configured).";
+const CREATE_STEPS: ReadonlyArray<[WriteStep, string, string]> = [
+  ["resume", "Writing your résumé…", "Your résumé was created."],
+  ["cover", "Writing your cover letter…", "Your cover letter was created."]
+];
+
+// Focus a heading once the result window has closed (closing hands focus back to where it was).
+function focusLater(id: string) {
+  setTimeout(() => {
+    const target = document.getElementById(id);
+    target?.scrollIntoView?.({ block: "start" });
+    target?.focus();
+  }, 0);
+}
+
 // D040: Fill works on A and B matches. Confidence is shown, never a gate; a C or D keeps D037's message.
 export function matchResultLine(fit: number, confidence: number | null): string | null {
   const letter = gradeLetter(fit);
@@ -69,8 +90,18 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
   const progress = progressInput && prepare.run ? deriveApplyProgress({ ...progressInput, run: liveRun }) : serverProgress;
   // The run's state as last read (the tab may have been away while the run moved on).
   const runState = liveRun?.state ?? prepare.run?.state ?? null;
+  const router = useRouter();
+  const [refreshing, startRefresh] = useTransition();
   // The one-time "this goes to Google Gemini" notice (D037), shared by every paid step on the page.
   const notice = useGeminiNotice(detail.draftUserKey);
+  // The result window (G-6): asked for after a score, shown once the refreshed page has the result.
+  const [resultRequested, setResultRequested] = useState(false);
+  const [awaitingScore, setAwaitingScore] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [createStatus, setCreateStatus] = useState<Status | null>(null);
+  const [createdMessage, setCreatedMessage] = useState<string | null>(null);
+  const [ownOpen, setOwnOpen] = useState(false);
+  const creatingNow = useRef(false);
   const hasDocuments = detail.resumeVersions.length > 0 || detail.coverLetters.length > 0;
   const jobId = detail.view.id;
   const result = detail.estimate ? matchResultLine(detail.estimate.score, detail.currentConfidenceScore) : null;
@@ -84,6 +115,68 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
       : !matchBoundToReview || !detail.hasValidCurrentSnapshot || detail.evidenceReview.savedLinesToLink > 0
         ? "Update my score in step 2 first, so your documents use your reviewed lines."
         : null;
+  // Create in the result window writes both documents, so it waits for the same finished step 2.
+  const createBlockedReason = !tailorServer.generationAvailable
+    ? WRITING_OFF
+    : pendingFactChanges
+      ? "You've written lines in step 2 that aren't saved yet. Update your score there first."
+      : documentsBlockedReason !== null
+        ? "Update my score in step 2 first."
+        : null;
+  const view = detail.estimate ? resultWindowView({ score: detail.estimate.score, checklist: detail.checklist }) : null;
+  const showResult = resultRequested && view !== null && !(awaitingScore && refreshing);
+
+  function refresh() {
+    startRefresh(() => router.refresh());
+  }
+
+  // After any score (step 1 or step 2): refresh, then show the window.
+  function scored() {
+    setCreateStatus(null);
+    setCreatedMessage(null);
+    setResultRequested(true);
+    setAwaitingScore(true);
+    refresh();
+  }
+
+  function closeResult() {
+    if (creatingNow.current) return;
+    setResultRequested(false);
+    setAwaitingScore(false);
+    setCreateStatus(null);
+  }
+
+  async function createFromWindow() {
+    if (creatingNow.current || createBlockedReason) return;
+    creatingNow.current = true;
+    setCreating(true);
+    setAwaitingScore(false);
+    setCreateStatus(null);
+    const written: string[] = [];
+    let changed = false;
+    try {
+      if (!(await notice.ensure())) {
+        setCreateStatus({ tone: "info", text: "Nothing was sent." });
+        return;
+      }
+      for (const [step, progressText, doneText] of CREATE_STEPS) {
+        setCreateStatus({ tone: "info", text: progressText });
+        await writeDocument(jobId, step);
+        changed = true;
+        written.push(doneText);
+      }
+      setResultRequested(false);
+      setCreateStatus(null);
+      setCreatedMessage("Your résumé and cover letter are ready to review below.");
+      focusLater("documents-step-heading");
+    } catch (error) {
+      setCreateStatus({ tone: "error", text: [...written, error instanceof Error ? error.message : "Something went wrong."].join(" ") });
+    } finally {
+      creatingNow.current = false;
+      setCreating(false);
+      if (changed) refresh();
+    }
+  }
 
   return (
     <div className="product-page product-page-themed job-workspace apply-page" data-apply-page>
@@ -94,7 +187,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
           jobId={jobId}
           estimate={detail.estimate}
           checklist={detail.checklist}
-          scoreButton={<ScoreJobButton jobId={jobId} label="Check my match" beforeRun={notice.ensure} />}
+          scoreButton={<ScoreJobButton jobId={jobId} label="Check my match" beforeRun={notice.ensure} onScored={scored} />}
         />
         {result ? <p className="job-card-copy" data-match-result>{result}</p> : null}
       </section>
@@ -111,6 +204,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             generationAvailable={tailorServer.generationAvailable}
             onPendingChanges={setPendingFactChanges}
             beforeRun={notice.ensure}
+            onScored={scored}
           />
         ) : (
           <p className="job-note">
@@ -123,6 +217,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
       <section id="step-3" aria-labelledby="documents-step-heading">
         <div className="job-card job-section">
           <h2 id="documents-step-heading" tabIndex={-1} className="job-section-title">Your documents</h2>
+          {createdMessage ? <p role="status" className="job-message job-message-success" data-created-message>{createdMessage}</p> : null}
           <DocumentsStep
             jobId={jobId}
             applicationId={detail.application?.id ?? null}
@@ -196,10 +291,30 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
 
       {/* Open when it's the way to apply (from "Choose what I sent", without application automation, or
           after Apply), or when "Did you apply?" is waiting. */}
-      <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || applyPressed || returnQuestionOnLoad || undefined}>
-        <summary>Apply on my own</summary>
+      <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || applyPressed || returnQuestionOnLoad || ownOpen || undefined}>
+        <summary id="apply-on-my-own">Apply on my own</summary>
         <ApplyKit view={kit} answeredYes={answeredYes} beforeAiRun={notice.ensure} />
       </details>
+
+      {showResult && view ? (
+        <ResultWindow
+          view={view}
+          onCreate={() => { void createFromWindow(); }}
+          onClose={closeResult}
+          onAddExperience={() => {
+            closeResult();
+            focusLater("experience-heading");
+          }}
+          onApplyOnMyOwn={() => {
+            closeResult();
+            setOwnOpen(true);
+            focusLater("apply-on-my-own");
+          }}
+          creating={creating}
+          status={createStatus}
+          createBlockedReason={createBlockedReason}
+        />
+      ) : null}
       {notice.window}
     </div>
   );

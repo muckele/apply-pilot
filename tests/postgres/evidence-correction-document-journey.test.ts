@@ -274,18 +274,20 @@ test("actual owned product job route reviews full career and exports current fil
     for(const kind of ["tailored-resume","cover-letter"] as const)await page.route(`**/api/jobs/${job.id}/${kind}`,async route=>{documentCalls.push(`${kind}:${route.request().headers()["x-ai-cost-confirmed"]??"unconfirmed"}`);await route.fulfill(route.request().headers()["x-ai-cost-confirmed"]==="true"?{status:200,contentType:"application/json",body:"{}"}:{status:428,contentType:"application/json",body:JSON.stringify({code:"AI_COST_CONFIRMATION_REQUIRED",maximumCostMicros:1,dataType:"application_packet"})});});
     page.on("dialog",dialog=>{dialogs.push(dialog.message());void dialog.accept();});
     // Step 2's Update my score saves the line and re-scores in one click (D037: no price, no cost question). The first paid
-    // click on this browser shows the one-time Gemini notice; step 3 then writes both documents in one click too.
+    // click on this browser shows the one-time Gemini notice. The result window then opens, and its Create writes both documents.
     await page.locator("#step-2").getByRole("button",{name:"Update my score",exact:true}).click();
     await page.getByRole("dialog",{name:"Before Apply Pilot starts"}).getByRole("button",{name:"Continue",exact:true}).click();
     await page.getByText("Your lines were saved and your score was updated.").waitFor({timeout:30_000});
     // The refreshed page shows the changed line as saved.
     await page.locator("#step-2 [data-saved-line]").filter({hasText:replacementOwnerFact}).waitFor({timeout:30_000});
-    // Step 2 is done (the match is scored on the saved review), which is what lets step 3 write documents.
+    // Step 2 is done (the match is scored on the saved review), which is what lets Create write documents.
     await page.locator("#step-2 [data-experience-done]").waitFor({timeout:30_000});
     assert.equal(matchCalls,1);
-    await page.locator("#step-3").getByLabel("Include a cover letter",{exact:true}).check();
-    await page.locator("#step-3").getByRole("button",{name:"Write my résumé and cover letter",exact:true}).click();
-    await page.getByText(/Your résumé and cover letter are ready/u).first().waitFor({timeout:30_000});
+    const resultWindow=page.locator("dialog[data-result-window]");
+    await resultWindow.getByRole("heading",{name:"A · 90"}).waitFor({timeout:30_000});
+    await resultWindow.getByRole("button",{name:"Create my résumé and cover letter",exact:true}).click();
+    await page.locator("#step-3 [data-created-message]").filter({hasText:/Your résumé and cover letter are ready/u}).waitFor({timeout:30_000});
+    assert.equal(await resultWindow.isVisible(),false);
     assert.deepEqual(dialogs,[],"No browser dialog: the notice is in the page, and only once.");
     assert.equal(matchCalls,1,"Writing documents doesn't re-score.");
     assert.deepEqual(documentCalls,["tailored-resume:true","cover-letter:true"]);

@@ -53,6 +53,8 @@ export type ExperienceStepProps = {
   onPendingChanges?: (pending: boolean) => void;
   // The one-time Gemini notice; false means the user declined, and nothing is sent.
   beforeRun: () => Promise<boolean>;
+  // After a save and score: the page refreshes and shows the result window.
+  onScored: () => void;
 };
 
 const PLACEHOLDER = "If you have this, say what you did.";
@@ -148,7 +150,8 @@ export function ExperienceStep({
   draftKey,
   generationAvailable,
   onPendingChanges,
-  beforeRun
+  beforeRun,
+  onScored
 }: ExperienceStepProps) {
   const router = useRouter();
   const hydrated = useHydrated();
@@ -358,7 +361,7 @@ export function ExperienceStep({
         throw new Error(aiErrorText(json, "Apply Pilot couldn't update your score."));
       }
       setMessage({ tone: "success", text: saved && savesLines ? "Your lines were saved and your score was updated." : "Your score was updated." });
-      router.refresh();
+      onScored();
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Something went wrong.";
       setMessage({ tone: "error", text: saved && savesLines ? `Your lines were saved, but your score wasn't updated. ${reason}` : reason });
