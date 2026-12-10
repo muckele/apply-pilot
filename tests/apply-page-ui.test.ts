@@ -215,6 +215,12 @@ test("step 4's state mirrors Prepare's gates: the reviewed match, documents, pol
   // A match not bound to the saved review doesn't count, whatever its score.
   const unreviewed = prepareStateFromFacts({ ...PREPARE_FACTS, estimate: { score: 95, basis: "MASTER_RESUME" } });
   assert.equal(unreviewed.readyList.find((line) => line.key === "fit_below_threshold")?.ok, false);
+  // A "nothing to add" review of exactly that match counts, as Prepare's own gate counts it.
+  const nothingToAdd = prepareStateFromFacts({ ...PREPARE_FACTS, estimate: { score: 95, basis: "MASTER_RESUME_NO_NEW_FACTS" } });
+  assert.equal(nothingToAdd.readyList.find((line) => line.key === "fit_below_threshold")?.ok, true);
+  // A score on lines from before they were linked asks for an update first.
+  const unlinked = prepareStateFromFacts({ ...PREPARE_FACTS, estimate: { score: 95, basis: "REVIEWED_EVIDENCE_LINES_UNLINKED" } });
+  assert.equal(unlinked.readyList.find((line) => line.key === "fit_below_threshold")?.ok, false);
   // D040: a B is enough, and the stored minimums aren't read (the page loads the whole stored policy,
   // minimums included); the policy's cover rule and block list are.
   const storedStrict = { ...automationPolicyDefaultValues(), mode: "PREPARE_ONLY" as const, minimumFitScore: 95, minimumConfidenceScore: 95, coverLetterRequired: false, blockedHosts: ["example.com"] };
@@ -262,6 +268,8 @@ test("progress facts map the way the plan says", () => {
   assert.equal(applyProgressFromFacts(base).current, 2);
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE" }).current, 3);
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", linesToLink: true }).current, 2, "older lines to save by requirement first");
+  assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "MASTER_RESUME_NO_NEW_FACTS" }).current, 3, "nothing to add: step 2 is done");
+  assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE_LINES_UNLINKED" }).current, 2);
   const attached = { status: "INTERESTED", resumeVersionId: "r", coverLetterVersionId: null };
   const resumeReady = { resume: "ready", cover: "none" } as const;
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: "REVIEWED_EVIDENCE", application: attached, documents: resumeReady }).current, 3);
@@ -439,7 +447,7 @@ test("step 2 is Your experience: one box per requirement, and step 3 only writes
     assert.equal(step2.querySelector("[data-experience-step]") !== null, true);
     assert.deepEqual([...step2.querySelectorAll("fieldset[data-requirement] legend")].map((node) => node.textContent),
       ["Current Quenby certification", "Working knowledge of SQL"]);
-    assert.ok([...step2.querySelectorAll("button")].some((button) => button.textContent === "Nothing to add · update my score"));
+    assert.ok([...step2.querySelectorAll("button")].some((button) => button.textContent === "Nothing to add"));
     assert.equal(harness.container.querySelector("fieldset[data-gap]") === null, true, "the old three-way gap list is gone from the page");
     const step3 = harness.container.querySelector("#step-3")!;
     assert.ok(step3.querySelector("[data-documents-step]"), "step 3 is Your documents");
@@ -494,7 +502,7 @@ test("step 3 waits for step 2: without a saved review its Write is blocked and s
     await render();
     const create = harness.button("Write my résumé");
     assert.equal(create.disabled, true);
-    assert.equal(step3Reason(harness), "Update my score in step 2 first, so your documents use your reviewed lines.");
+    assert.equal(step3Reason(harness), "Update your match in step 2 first, so your documents use your reviewed lines.");
     await harness.click(create);
     assert.equal(calls.length, 0);
   } finally {
@@ -509,7 +517,7 @@ test("step 3 waits for step 2: unsaved lines block Write until they're saved", a
     assert.equal(harness.button("Write my résumé").disabled, false);
     await harness.type(harness.container.querySelector("#step-2 textarea"), "Earned the Quenby certification in 2024.");
     assert.equal(harness.button("Write my résumé").disabled, true);
-    assert.equal(step3Reason(harness), "Update my score in step 2 first, so your documents include your new lines.");
+    assert.equal(step3Reason(harness), "Update your match in step 2 first, so your documents include your new lines.");
     await harness.click(harness.button("Write my résumé"));
     assert.equal(calls.length, 0);
     await harness.type(harness.container.querySelector("#step-2 textarea"), "");
@@ -638,7 +646,7 @@ test("step 3 blocked while the Gemini notice is open sends nothing on Continue",
     await harness.click(harness.button("Continue"));
     await settled();
     assert.deepEqual(calls, []);
-    assert.match(harness.container.querySelector("#step-3 [data-documents-message]")?.textContent ?? "", /^Update my score in step 2 first.*Nothing was sent\./u);
+    assert.match(harness.container.querySelector("#step-3 [data-documents-message]")?.textContent ?? "", /^Update your match in step 2 first.*Nothing was sent\./u);
   } finally {
     await harness.close();
   }
@@ -722,56 +730,49 @@ test("step 1: the first paid click shows the Gemini notice once, then one click 
   }
 });
 
-test("a saved empty review whose re-score failed keeps a way on: step 2's own Update my score only re-scores", async () => {
-  // What the page shows after "Nothing to add · update my score" saved the review but the re-score
-  // failed: the estimate predates the review (no new lines), and there is no analysis to review.
-  const unreviewable = buildEvidenceCorrectionReview({
+test("a 'nothing to add' review that still stands: step 2 is done and step 3 can write", async () => {
+  const standing = buildEvidenceCorrectionReview({
     jobId: "job-1", resumeId: "resume-1", resumeUpdatedAt: "2026-11-01T10:00:00.000Z",
     resume: { rawText: "Service operations leader." }, analysisId: null, analysisOutput: null
   });
-  const calls: Array<{ url: string; confirmed: string | null }> = [];
-  const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const confirmed = new Headers(init?.headers).get("x-ai-cost-confirmed");
-    calls.push({ url, confirmed });
-    if (url.endsWith("/match") && !consented(init)) return new Response("{}", { status: 428 });
-    return new Response("{}", { status: 200 });
-  }) as typeof fetch;
-  const harness = createDomHarness({ fetch: fetchImpl, confirm: () => { throw new Error("window.confirm must not run"); } });
-  noticeSeen(harness);
-  try {
-    await harness.render(React.createElement(ApplyPage, await pageProps({
-      detail: {
-        application: ATTACHED,
-        hasValidCurrentSnapshot: true,
-        evidenceReview: unreviewable,
-        estimate: { score: 68, basis: "MASTER_RESUME_NO_NEW_FACTS", scoredAt: "2026-11-05T10:00:00.000Z", compensation: { score: null, explanation: "Unknown." }, resumeAngle: "", coverLetterAngle: "" }
-      }
-    })));
-    await settled();
-    calls.length = 0;
+  await withPage({
+    detail: {
+      application: ATTACHED,
+      hasValidCurrentSnapshot: true,
+      evidenceReview: standing,
+      estimate: { score: 68, basis: "MASTER_RESUME_NO_NEW_FACTS", scoredAt: "2026-11-05T10:00:00.000Z", compensation: { score: null, explanation: "Unknown." }, resumeAngle: "", coverLetterAngle: "" }
+    }
+  }, async (harness) => {
     const step2 = harness.container.querySelector("#step-2")!;
-    assert.match(step2.textContent ?? "", /Your review is saved\. Update my score to continue\./u);
-    assert.equal(step3Reason(harness), "Update my score in step 2 first, so your documents use your reviewed lines.");
-    const update = [...step2.querySelectorAll("button")].find((button) => button.textContent === "Update my score");
-    assert.ok(update, "step 2 offers the re-score itself");
-    await harness.click(update);
-    await harness.waitForText(/Your score was updated\./u);
-    assert.deepEqual(calls.map((call) => [call.url, call.confirmed]), [["/api/jobs/job-1/match", "true"]]);
-    assert.equal(harness.refreshes, 1);
-  } finally {
-    await harness.close();
-  }
+    assert.match(step2.querySelector("[data-experience-done]")?.textContent ?? "", /Done\. You didn't add any lines for this job\./u);
+    assert.equal([...step2.querySelectorAll("button")].some((button) => /update my match/iu.test(button.textContent ?? "")), false);
+    assert.equal(step3Reason(harness), null);
+    assert.equal(harness.button("Write my résumé").disabled, false);
+  });
 });
 
 const SCORED_A: EstimateView = { score: 91, basis: "MASTER_RESUME", scoredAt: "2026-11-05T10:00:00.000Z", compensation: { score: null, explanation: "Unknown." }, resumeAngle: "", coverLetterAngle: "" };
 
+function savedReview() {
+  return new Response(JSON.stringify({
+    schema: "apply-pilot/evidence-snapshot-save-response/v1",
+    snapshot: { id: "snapshot-1", hash: "b".repeat(64), createdAt: "2026-11-05T12:00:00.000Z", isCurrent: true },
+    replayed: false,
+    invalidations: { assessmentIds: [], resumeDocumentIds: [], coverLetterDocumentIds: [], totalCount: 0, reason: "EVIDENCE_SNAPSHOT_CHANGED" }
+  }), { status: 201 });
+}
+
 // Scores from step 1, then delivers what router.refresh() would: the given estimate (and detail).
-async function scoredPage(estimate: Partial<EstimateView>, options: { failCover?: boolean; detail?: Record<string, unknown> } = {}) {
+async function scoredPage(estimate: Partial<EstimateView>, options: { failCover?: boolean; staleSave?: boolean; detail?: Record<string, unknown> } = {}) {
   const calls: Array<{ url: string; consented: boolean; body: unknown }> = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, consented: consented(init), body: init?.body ? JSON.parse(String(init.body)) : null });
+    if (url.endsWith("/evidence-snapshots")) {
+      return options.staleSave
+        ? new Response(JSON.stringify({ error: "The fit assessment changed after this review was opened.", code: "EVIDENCE_ANALYSIS_STALE" }), { status: 409 })
+        : savedReview();
+    }
     if (!consented(init)) return new Response("{}", { status: 428 });
     if (url.endsWith("/cover-letter") && options.failCover) return new Response(JSON.stringify({ error: "Gemini is busy.", billingStatus: "not_charged" }), { status: 503 });
     return new Response("{}", { status: 200 });
@@ -808,12 +809,44 @@ test("an A whose score is on the saved review: Create writes both documents, wit
   }
 });
 
-test("an A on the master résumé alone: Create waits for step 2, and the window points there", async () => {
+test("an A on the master résumé skips step 2: Create saves 'nothing to add', then writes both documents, with no second score", async () => {
   const { harness, calls, dialog } = await scoredPage({});
   try {
     assert.match(dialog()?.textContent ?? "", /A · 91/u);
+    assert.equal(dialog()?.querySelector("[data-create-blocked]"), null);
+    const refreshesBefore = harness.refreshes;
+    await harness.click(harness.button("Create my résumé and cover letter"));
+    await harness.waitForText(/Your résumé and cover letter are ready to review below\./u);
+    assert.deepEqual(calls.map((call) => [call.url.split("/").at(-1), call.consented]), [
+      ["evidence-snapshots", false], ["tailored-resume", true], ["cover-letter", true]
+    ], "no second /match");
+    const body = calls[0]!.body as { decisions: Array<{ kind: string }> };
+    assert.equal(body.decisions.every((decision) => decision.kind === "UNRESOLVED"), true, "nothing added, nothing attested");
+    assert.equal(dialog(), null, "the window closes");
+    assert.ok(harness.refreshes > refreshesBefore);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("if the review changed in another tab, Create stops before writing anything", async () => {
+  const { harness, calls, dialog } = await scoredPage({}, { staleSave: true });
+  try {
+    await harness.click(harness.button("Create my résumé and cover letter"));
+    await harness.waitForText(/This job's review changed in another tab\. Reload this page to continue\./u);
+    assert.ok(dialog(), "the window stays");
+    assert.deepEqual(calls.map((call) => call.url.split("/").at(-1)), ["evidence-snapshots"]);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("lines written in step 2 but not saved hold Create back, and the window points there", async () => {
+  const { harness, calls, dialog } = await scoredPage({});
+  try {
+    await harness.type(harness.container.querySelector("#step-2 textarea"), "Earned the Quenby certification in 2024.");
     assert.equal(harness.button("Create my résumé and cover letter").disabled, true);
-    assert.match(dialog()?.querySelector("[data-create-blocked]")?.textContent ?? "", /^Update my score in step 2 first\.$/u);
+    assert.equal(dialog()?.querySelector("[data-create-blocked]")?.textContent, "You've written lines in step 2 that aren't saved yet. Update your match there first.");
     await harness.click(harness.button("Go to step 2"));
     await settled();
     assert.equal(dialog(), null);
@@ -870,33 +903,59 @@ test("a C or D says it may not be a good fit: Find other jobs goes to Jobs, Appl
   }
 });
 
-test("step 2's update opens the window too, once the refreshed page has the new score", async () => {
+function stepTwoPage() {
   const calls: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     calls.push(String(input));
-    if (String(input).endsWith("/evidence-snapshots")) {
-      return new Response(JSON.stringify({
-        schema: "apply-pilot/evidence-snapshot-save-response/v1",
-        snapshot: { id: "snapshot-1", hash: "b".repeat(64), createdAt: "2026-11-05T12:00:00.000Z", isCurrent: true },
-        replayed: false,
-        invalidations: { assessmentIds: ["analysis-1"], resumeDocumentIds: [], coverLetterDocumentIds: [], totalCount: 1, reason: "EVIDENCE_SNAPSHOT_CHANGED" }
-      }), { status: 201 });
-    }
+    if (String(input).endsWith("/evidence-snapshots")) return savedReview();
     return consented(init) ? new Response("{}", { status: 200 }) : new Response("{}", { status: 428 });
   }) as typeof fetch;
   const harness = createDomHarness({ fetch: fetchImpl, confirm: () => { throw new Error("window.confirm must not run"); } });
   Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
   noticeSeen(harness);
+  return { harness, calls };
+}
+
+test("step 2's update opens the window too, once the refreshed page has the new score", async () => {
+  const { harness, calls } = stepTwoPage();
   try {
     const before = await pageProps({ detail: { application: ATTACHED } });
     await harness.render(React.createElement(ApplyPage, before));
-    await harness.click(harness.button("Nothing to add · update my score"));
-    await harness.waitForText(/Your score was updated\./u);
+    await harness.type(harness.container.querySelector("#step-2 textarea"), "Earned the Quenby certification in 2024.");
+    await harness.click(harness.button("These are true · update my match"));
+    await harness.waitForText(/Your lines were saved and your match was updated\./u);
     assert.deepEqual(calls.map((url) => url.split("/").at(-1)), ["evidence-snapshots", "match"]);
     await harness.render(React.createElement(ApplyPage, {
       ...before, detail: { ...before.detail, hasValidCurrentSnapshot: true, estimate: { ...SCORED_A, score: 88, basis: "REVIEWED_EVIDENCE" } } as JobDetail
     }));
     assert.match(harness.container.querySelector("dialog[data-result-window]")?.textContent ?? "", /A · 88/u);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("Nothing to add in step 2 saves the review with no second score; the window's Create then only writes", async () => {
+  const { harness, calls } = stepTwoPage();
+  try {
+    const before = await pageProps({ detail: { application: ATTACHED, estimate: SCORED_A } });
+    await harness.render(React.createElement(ApplyPage, before));
+    await harness.click(harness.button("Nothing to add"));
+    await harness.waitForText(/Your review is saved\./u);
+    assert.deepEqual(calls.map((url) => url.split("/").at(-1)), ["evidence-snapshots"], "no /match");
+    // What router.refresh() delivers: the same match, now current for the saved review.
+    const standing = buildEvidenceCorrectionReview({
+      jobId: "job-1", resumeId: "resume-1", resumeUpdatedAt: "2026-11-01T10:00:00.000Z",
+      resume: { rawText: "Service operations leader." }, analysisId: null, analysisOutput: null
+    });
+    await harness.render(React.createElement(ApplyPage, {
+      ...before,
+      detail: { ...before.detail, hasValidCurrentSnapshot: true, evidenceReview: standing, estimate: { ...SCORED_A, basis: "MASTER_RESUME_NO_NEW_FACTS" } } as JobDetail
+    }));
+    assert.match(harness.container.querySelector("dialog[data-result-window]")?.textContent ?? "", /A · 91/u);
+    calls.length = 0;
+    await harness.click(harness.button("Create my résumé and cover letter"));
+    await harness.waitForText(/Your résumé and cover letter are ready to review below\./u);
+    assert.deepEqual(calls.map((url) => url.split("/").at(-1)), ["tailored-resume", "cover-letter"], "no second save");
   } finally {
     await harness.close();
   }

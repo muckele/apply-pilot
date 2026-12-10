@@ -6,6 +6,7 @@ import { JOB_MATCH_PROMPT_VERSION } from "@/lib/ai/job-match-version";
 import {
   buildCurrentJobMatchContext,
   buildCurrentJobMatchInput,
+  currentJobMatchBasis,
   currentJobMatchInputHash,
   scoredOnUnlinkedLines
 } from "@/lib/jobs/current-job-match";
@@ -296,6 +297,17 @@ test("a score from before lines were linked stays visible but asks for an update
     }
   });
   assert.deepEqual(estimate && [estimate.score, estimate.basis, estimate.isCurrent, estimate.reviewable], [68, "REVIEWED_EVIDENCE_LINES_UNLINKED", false, true]);
+});
+
+// The shared current-score rule (documents, Prepare, export) agrees: that score asks for an update.
+test("a score from before lines were linked is not current under the shared rule, even when it was the one reviewed", () => {
+  const snapshotted = snapshotJob([ownerLine("requirement:3", "Available full-time.")]);
+  const context = buildCurrentJobMatchContext({ job: snapshotted, resume: resumeRow, profile: null });
+  const unlinkedHash = currentJobMatchInputHash({ ...context.matchInput, reviewedEvidence: context.reviewedEvidence });
+  const job = { ...snapshotted, currentEvidenceSnapshot: { ...snapshotted.currentEvidenceSnapshot, reviewedAnalysisId: "analysis-2" } };
+  const analysis = { id: "analysis-2", inputHash: unlinkedHash, evidenceSnapshotId: "snapshot-1" };
+  assert.equal(currentJobMatchBasis({ job, resume: resumeRow, profile: null, analysis }), null);
+  assert.equal(currentJobMatchBasis({ job, resume: resumeRow, profile: null, analysis: { ...analysis, evidenceSnapshotId: null } }), null);
 });
 
 // Production 2026-12-08, after #141: lines saved before it still carry "gap:<n>". Only a save

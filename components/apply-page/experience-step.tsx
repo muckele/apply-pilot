@@ -33,17 +33,19 @@ import {
 } from "@/lib/jobs/tailor-decisions";
 
 // Step 2 of the Apply page: one box per requirement (blank = skip), drafts kept in this browser
-// as you type, problems shown as you type, one truth tick, and "Update my score", which only
-// saves the lines and re-scores, in one click with no price or cost question (D037). Nothing
-// reaches the server before Update.
+// as you type, problems shown as you type, and one button (G-6). With a new or changed line it
+// reads "These are true · update my match" and the click is the truth attestation; it saves the
+// lines and re-scores. "Nothing to add" on a master-résumé match only saves the review: the match it
+// reviewed still stands (lib/jobs/current-job-match.ts), so no second score is paid for. Nothing
+// reaches the server before the click, and no price or cost question is shown (D037).
 
 export type ExperienceStepProps = {
   jobId: string;
   // Needs a master résumé; the page says so itself when there is none.
   review: EvidenceCorrectionReview;
   hasValidCurrentSnapshot: boolean;
-  // The shown estimate was scored on the saved review (basis REVIEWED_EVIDENCE), which is what
-  // Prepare requires. Then, with nothing changed, this step is done.
+  // The shown estimate is current for the saved review (bound to it, or reviewed with nothing to
+  // add), which is what documents and Prepare require. Then, with nothing changed, this step is done.
   matchBoundToReview: boolean;
   draftKey: string;
   // A real AI provider is configured. Without one the re-score can't run (JOB_MATCH refuses
@@ -53,13 +55,15 @@ export type ExperienceStepProps = {
   onPendingChanges?: (pending: boolean) => void;
   // The one-time Gemini notice; false means the user declined, and nothing is sent.
   beforeRun: () => Promise<boolean>;
-  // After a save and score: the page refreshes and shows the result window.
+  // After a save and score (or a "nothing to add" save): the page refreshes and shows the result window.
   onScored: () => void;
 };
 
 const PLACEHOLDER = "If you have this, say what you did.";
-const SAYS_LACKING = "This line says you don't have it, so it won't help your score. To skip this requirement, leave the box blank.";
-const TRUTH = "Everything I wrote above is true.";
+const SAYS_LACKING = "This line says you don't have it, so it won't help your match. To skip this requirement, leave the box blank.";
+const ATTEST = "These are true · update my match";
+const UPDATE = "Update my match";
+const ATTEST_HINT = "Clicking confirms that everything you wrote above is true.";
 const STALE = "This job's review changed in another tab. Reload to continue; your lines are kept on this computer.";
 const STALE_NOT_KEPT = "This job's review changed in another tab. Copy your lines, then reload to continue; this browser can't keep them.";
 const STALE_CODES = new Set(["EVIDENCE_SOURCE_STALE", "EVIDENCE_ANALYSIS_STALE"]);
@@ -194,7 +198,6 @@ export function ExperienceStep({
 
   const [modes, setModes] = useState<Record<string, Mode>>({});
   const [savedLines, setSavedLines] = useState<Record<string, SavedLineDraft>>({});
-  const [attested, setAttested] = useState(false);
   const [phase, setPhase] = useState<Phase | null>(null);
   // The label pressed, kept while it runs: a save clears the drafts before the re-score, and the
   // label worked out from them would read "Nothing to add" during the re-score.
@@ -213,7 +216,8 @@ export function ExperienceStep({
     const chosen = lines.includes(draft.resumeLine) ? draft.resumeLine : "";
     const gapDraft: GapDraft = mode === "resume"
       ? (chosen ? { choice: "onResume", line: "", attested: false, resumeLine: chosen } : EMPTY_GAP_DRAFT)
-      : (draft.line.trim() ? { choice: "add", line: draft.line, attested, resumeLine: "" } : EMPTY_GAP_DRAFT);
+      // Sent only by the button that says "These are true": that click is the attestation.
+      : (draft.line.trim() ? { choice: "add", line: draft.line, attested: true, resumeLine: "" } : EMPTY_GAP_DRAFT);
     return { item, draft, mode, chosen, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
   });
   const factEntries = review.acceptedFacts.map((fact) => {
@@ -231,10 +235,12 @@ export function ExperienceStep({
   const linesToLink = review.savedLinesToLink > 0;
   const savesLines = pending || linesToLink;
   const done = matchBoundToReview && !savesLines;
-  // With no analysis to review, a saved review only needs the re-score (for example after
-  // "Nothing to add" saved it and the re-score failed or was cancelled).
+  // With no analysis to review, a saved review only needs the re-score (for example after a save
+  // whose re-score failed or was cancelled). A "nothing to add" review whose match stands needs none.
   const rescoreOnly = !reviewable && hasValidCurrentSnapshot;
   const savesReview = reviewable && (savesLines || !hasValidCurrentSnapshot);
+  // "Nothing to add" on a master-résumé match: the save alone makes that match current.
+  const saveOnly = savesReview && !savesLines && !hasValidCurrentSnapshot;
   const running = phase !== null;
 
   const firstProblem = entries.find((entry) => entry.problems.length)?.item.gap.requirement ??
@@ -243,14 +249,8 @@ export function ExperienceStep({
     ? "Scoring is switched off on this server (no AI provider is configured)."
     : firstProblem !== null
       ? `Fix the line for "${firstProblem}" first.`
-      : needsTick && !attested
-        ? `Tick "${TRUTH}" first.`
-        : null;
-  const updateLabel = "Update my score";
-  // "Nothing to add" only while the shown score is on this review; a saved review whose score
-  // predates it (or its lines' links) is an update, not "nothing".
-  const scoreBehindReview = hasValidCurrentSnapshot && !matchBoundToReview;
-  const label = savesLines || rescoreOnly || scoreBehindReview ? updateLabel : "Nothing to add · update my score";
+      : null;
+  const label = needsTick ? ATTEST : saveOnly ? "Nothing to add" : UPDATE;
 
   useEffect(() => {
     onPendingChanges?.(pending);
@@ -297,12 +297,11 @@ export function ExperienceStep({
     setRemovedEarlier(0);
     setModes({});
     setSavedLines({});
-    setAttested(false);
   }
 
   function saveBody() {
     const gapDrafts = Object.fromEntries(entries.map((entry) => [entry.item.gap.id, entry.gapDraft]));
-    const lineDrafts = Object.fromEntries(factEntries.map((entry) => [entry.fact.factId, { ...entry.draft, attested }]));
+    const lineDrafts = Object.fromEntries(factEntries.map((entry) => [entry.fact.factId, { ...entry.draft, attested: true }]));
     const body = buildEvidenceSaveBody(review, gapDrafts, lineDrafts, "");
     const signature = JSON.stringify(body);
     if (saveRequest.current?.signature !== signature) saveRequest.current = { id: crypto.randomUUID(), signature };
@@ -319,7 +318,8 @@ export function ExperienceStep({
     const sentKeys = new Set(entries.filter((entry) => entry.gapDraft.choice !== "skip").map((entry) => entry.item.key));
     let saved = false;
     try {
-      if (!(await beforeRun())) {
+      // "Nothing to add" sends nothing to Gemini, so it doesn't ask the Gemini notice.
+      if (!saveOnly && !(await beforeRun())) {
         setMessage({ tone: "info", text: "Nothing was sent." });
         return;
       }
@@ -354,17 +354,22 @@ export function ExperienceStep({
         saveRequest.current = null;
         forgetSavedDrafts(sentKeys);
       }
+      if (saveOnly) {
+        setMessage({ tone: "success", text: "Your review is saved." });
+        onScored();
+        return;
+      }
       setPhase("scoring");
       const response = await fetchWithAiConsent(`/api/jobs/${jobId}/match`, { method: "POST" });
       if (!response.ok) {
         const json = (await response.json().catch(() => null)) as ErrorPayload;
-        throw new Error(aiErrorText(json, "Apply Pilot couldn't update your score."));
+        throw new Error(aiErrorText(json, "Apply Pilot couldn't update your match."));
       }
-      setMessage({ tone: "success", text: saved && savesLines ? "Your lines were saved and your score was updated." : "Your score was updated." });
+      setMessage({ tone: "success", text: saved && savesLines ? "Your lines were saved and your match was updated." : "Your match was updated." });
       onScored();
     } catch (error) {
       const reason = error instanceof Error ? error.message : "Something went wrong.";
-      setMessage({ tone: "error", text: saved && savesLines ? `Your lines were saved, but your score wasn't updated. ${reason}` : reason });
+      setMessage({ tone: "error", text: saved && savesLines ? `Your lines were saved, but your match wasn't updated. ${reason}` : reason });
       if (saved) router.refresh();
     } finally {
       busy.current = false;
@@ -384,17 +389,22 @@ export function ExperienceStep({
     const savedFacts = review.acceptedFacts;
     return (
       <div className="job-tailor" data-experience-step>
-        <p className="job-note">
-          {!rescoreOnly
-            ? "Check your match in step 1 first, so Apply Pilot can see what this job asks for."
-            : savedFacts.length
-              ? "Your lines are saved. Update my score to use them."
-              : "Your review is saved. Update my score to continue."}
-        </p>
+        {rescoreOnly && matchBoundToReview && !savedFacts.length ? (
+          // A "nothing to add" review whose match still stands (lib/jobs/current-job-match.ts).
+          <p role="status" className="job-message job-message-success" data-experience-done>Done. You didn&apos;t add any lines for this job.</p>
+        ) : (
+          <p className="job-note">
+            {!rescoreOnly
+              ? "Check your match in step 1 first, so Apply Pilot can see what this job asks for."
+              : savedFacts.length
+                ? "Your lines are saved. Update my match to use them."
+                : "Your review is saved. Update my match to continue."}
+          </p>
+        )}
         {rescoreOnly && savedFacts.length ? (
           <ul className="job-plain-list" data-saved-lines-summary>{savedFacts.map((fact) => <li key={fact.factId}>{fact.fact}</li>)}</ul>
         ) : null}
-        {rescoreOnly ? (
+        {rescoreOnly && !matchBoundToReview ? (
           <>
             <div className="job-create-row">
               <button type="button" className="job-button job-button-primary job-button-large" onClick={update} disabled={Boolean(blockedReason) || running}>
@@ -403,7 +413,7 @@ export function ExperienceStep({
               </button>
             </div>
             {blockedReason ? <p className="job-hint" data-blocked-reason>{blockedReason}</p> : null}
-            {phase === "scoring" ? <p role="status" className="job-hint">Updating your score…</p> : null}
+            {phase === "scoring" ? <p role="status" className="job-hint">Updating your match…</p> : null}
           </>
         ) : null}
         {outcome}
@@ -496,11 +506,6 @@ export function ExperienceStep({
             ))}
           </section>
         ) : null}
-
-        <label className="job-check">
-          <input type="checkbox" checked={attested} onChange={(event) => { changed(); setAttested(event.target.checked); }} />
-          {TRUTH}
-        </label>
       </fieldset>
 
       {done ? (
@@ -514,11 +519,12 @@ export function ExperienceStep({
         </div>
       )}
       {linesToLink && !pending && !running ? (
-        <p className="job-hint" data-lines-to-link>Update your score once more so it counts the lines you saved before.</p>
+        <p className="job-hint" data-lines-to-link>Update your match once more so it counts the lines you saved before.</p>
       ) : null}
+      {needsTick && !done ? <p className="job-hint" data-attest>{ATTEST_HINT}</p> : null}
       {blockedReason && !done ? <p className="job-hint" data-blocked-reason>{blockedReason}</p> : null}
       {phase === "saving" || phase === "scoring" ? (
-        <p role="status" className="job-hint">{phase === "saving" ? "Saving your lines…" : "Updating your score…"}</p>
+        <p role="status" className="job-hint">{phase === "saving" ? (savesLines ? "Saving your lines…" : "Saving your review…") : "Updating your match…"}</p>
       ) : null}
       {outcome}
     </div>

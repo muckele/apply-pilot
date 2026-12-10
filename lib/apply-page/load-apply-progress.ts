@@ -13,6 +13,7 @@ import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
 import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
 import { buildReadyList, type ReadyLine } from "@/lib/apply-page/ready-list";
+import { estimateIsCurrent } from "@/lib/jobs/estimate-basis";
 import type { FitEstimateBasis } from "@/lib/jobs/fit-estimate";
 import type { JobDetail } from "@/lib/jobs/job-detail";
 import { prisma } from "@/lib/prisma";
@@ -47,7 +48,7 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
   return {
     hasMasterResume: facts.hasMasterResume,
     hasCurrentMatch: facts.estimateBasis !== null,
-    reviewSaved: facts.estimateBasis === "REVIEWED_EVIDENCE" && !facts.linesToLink,
+    reviewSaved: estimateIsCurrent(facts.estimateBasis) && !facts.linesToLink,
     resumeAttached: facts.documents.resume === "ready",
     coverAttached: facts.documents.cover === "ready",
     coverRequired: facts.coverRequired,
@@ -73,7 +74,7 @@ export type PrepareStepState = {
 
 export type PrepareStepFacts = {
   jobApplyHost: string | null;
-  estimate: { score: number; basis: string } | null;
+  estimate: { score: number; basis: FitEstimateBasis } | null;
   documents: AttachedDocuments;
   policy: Pick<AutomationPolicyDto, "mode" | "coverLetterRequired" | "blockedHosts">;
   run: Pick<ApplicationRunDto, "id" | "state" | "applyHost" | "blockingReason" | "errorCategory"> | null;
@@ -84,7 +85,7 @@ export type PrepareStepFacts = {
 
 /**
  * Pure mapping from loaded facts to step 4's state. The ready list mirrors Prepare's own gates: the
- * fit of the match bound to the saved review (the only match Prepare accepts) against D040's fixed
+ * fit of a current match (bound to the saved review, or reviewed with nothing to add) against D040's fixed
  * A-or-B rule, the attached documents, the policy's cover-letter rule and block list, and the Fill
  * mode. The policy's stored minimums aren't read, and confidence isn't a gate.
  */
@@ -100,7 +101,7 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
     applyPageGone: facts.applyPageGone ?? false,
     readyList: buildReadyList({
       fitScore: facts.estimate?.score ?? null,
-      hasCurrentMatch: facts.estimate?.basis === "REVIEWED_EVIDENCE",
+      hasCurrentMatch: estimateIsCurrent(facts.estimate?.basis),
       resume: facts.documents.resume,
       cover: facts.documents.cover,
       coverRequired: facts.policy.coverLetterRequired,

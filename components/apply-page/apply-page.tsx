@@ -21,9 +21,11 @@ import { useRunProgress } from "@/components/apply-page/use-run-progress";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import type { PrepareStepState } from "@/lib/apply-page/load-apply-progress";
 import { APPLY_PAGE_GONE, APPLY_PAGE_GONE_WHY } from "@/lib/apply-page/apply-page-check";
+import { saveNothingToAdd } from "@/lib/apply-page/nothing-to-add";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 import { resultWindowView } from "@/lib/apply-page/result-window";
 import { writeDocument, type WriteStep } from "@/lib/apply-page/write-documents";
+import { estimateIsCurrent } from "@/lib/jobs/estimate-basis";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
 import { B_GRADE_NOTE, gradeLetter, NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
 import type { JobDetail } from "@/lib/jobs/job-detail";
@@ -105,23 +107,26 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
   const hasDocuments = detail.resumeVersions.length > 0 || detail.coverLetters.length > 0;
   const jobId = detail.view.id;
   const result = detail.estimate ? matchResultLine(detail.estimate.score, detail.currentConfidenceScore) : null;
-  const matchBoundToReview = detail.estimate?.basis === "REVIEWED_EVIDENCE";
+  // Current for documents and Prepare: bound to the saved review, or reviewed with nothing to add.
+  const matchBoundToReview = estimateIsCurrent(detail.estimate?.basis);
   // Step 3 writes documents only from a finished step 2: the saved review in force and the shown
-  // match scored on it, with no unsaved lines. So step 3 never saves a review itself.
+  // match current for it, with no unsaved lines. So step 3 never saves a review itself.
   const documentsBlockedReason = !detail.evidenceReview
     ? "Add your master résumé first, so Apply Pilot has facts to work from."
     : pendingFactChanges
-      ? "Update my score in step 2 first, so your documents include your new lines."
+      ? "Update your match in step 2 first, so your documents include your new lines."
       : !matchBoundToReview || !detail.hasValidCurrentSnapshot || detail.evidenceReview.savedLinesToLink > 0
-        ? "Update my score in step 2 first, so your documents use your reviewed lines."
+        ? "Update your match in step 2 first, so your documents use your reviewed lines."
         : null;
-  // Create in the result window writes both documents, so it waits for the same finished step 2.
+  // A master-résumé match with no review yet: Create saves "nothing to add" first (no second score).
+  const createSavesReview = detail.estimate?.basis === "MASTER_RESUME";
+  // Otherwise Create writes both documents from the same finished step 2.
   const createBlockedReason = !tailorServer.generationAvailable
     ? WRITING_OFF
     : pendingFactChanges
-      ? "You've written lines in step 2 that aren't saved yet. Update your score there first."
-      : documentsBlockedReason !== null
-        ? "Update my score in step 2 first."
+      ? "You've written lines in step 2 that aren't saved yet. Update your match there first."
+      : !detail.evidenceReview || (createSavesReview ? !detail.evidenceReview.analysisId : documentsBlockedReason !== null)
+        ? "Update your match in step 2 first."
         : null;
   const view = detail.estimate ? resultWindowView({ score: detail.estimate.score, checklist: detail.checklist }) : null;
   const showResult = resultRequested && view !== null && !(awaitingScore && refreshing);
@@ -130,7 +135,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
     startRefresh(() => router.refresh());
   }
 
-  // After any score (step 1 or step 2): refresh, then show the window.
+  // After any score (step 1, step 2) or a "nothing to add" save: refresh, then show the window.
   function scored() {
     setCreateStatus(null);
     setCreatedMessage(null);
@@ -147,7 +152,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
   }
 
   async function createFromWindow() {
-    if (creatingNow.current || createBlockedReason) return;
+    if (creatingNow.current || createBlockedReason || !detail.evidenceReview) return;
     creatingNow.current = true;
     setCreating(true);
     setAwaitingScore(false);
@@ -158,6 +163,11 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
       if (!(await notice.ensure())) {
         setCreateStatus({ tone: "info", text: "Nothing was sent." });
         return;
+      }
+      if (createSavesReview) {
+        setCreateStatus({ tone: "info", text: "Saving your review…" });
+        await saveNothingToAdd(jobId, detail.evidenceReview, crypto.randomUUID());
+        changed = true;
       }
       for (const [step, progressText, doneText] of CREATE_STEPS) {
         setCreateStatus({ tone: "info", text: progressText });
@@ -238,7 +248,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             <h2 id="documents-heading" tabIndex={-1} className="job-section-title">Review and edit</h2>
             <p className="job-card-copy">Read each document, edit anything you like, and download it. Your own edits are marked as yours; changed facts are flagged for you to confirm before export.</p>
             {pendingFactChanges ? (
-              <p role="status" className="job-message job-message-info">You&apos;ve written lines in step 2 that these documents don&apos;t include yet. Update your score, then write new versions to use them; export waits until then.</p>
+              <p role="status" className="job-message job-message-info">You&apos;ve written lines in step 2 that these documents don&apos;t include yet. Update your match, then write new versions to use them; export waits until then.</p>
             ) : null}
             <div className="application-review-workspace job-documents">
               <JobDocumentWorkspace resumeVersions={detail.resumeVersions} coverLetters={detail.coverLetters} evidenceInvalidated={pendingFactChanges} />

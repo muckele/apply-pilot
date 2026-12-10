@@ -25,7 +25,7 @@ export type ApplyProgressInput = {
   hasMasterResume: boolean;
   /** The job has a shown fit estimate (any basis). */
   hasCurrentMatch: boolean;
-  /** That estimate is bound to the user's saved review (basis REVIEWED_EVIDENCE). */
+  /** That estimate is current for the user's saved review (bound to it, or reviewed with nothing to add). */
   reviewSaved: boolean;
   resumeAttached: boolean;
   coverAttached: boolean;
@@ -51,7 +51,7 @@ export type ApplyProgress = {
 
 const NOW_TEXT: Record<ApplyStepNumber, string> = {
   1: "Check my match",
-  2: "Write a line for anything your résumé doesn't show, then Update my score",
+  2: "Write a line for anything your résumé doesn't show, then update your match",
   3: "Write my résumé and cover letter, review them",
   4: "Fix anything on the ready list, then Allow and prepare",
   5: "Press Apply. The employer's form opens in a new tab and fills itself. Check it, then press the employer's Submit.",
