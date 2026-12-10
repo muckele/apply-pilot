@@ -19,8 +19,11 @@ import { createJobMatchRunner } from "@/lib/jobs";
 import {
   buildCurrentJobMatchContext,
   buildCurrentJobMatchInput,
+  currentJobMatchBasis,
   currentJobMatchInputHash
 } from "@/lib/jobs/current-job-match";
+import { readApplicationDocumentEvidence } from "@/lib/jobs/application-document-evidence";
+import { loadJobDetail } from "@/lib/jobs/job-detail";
 import {
   assertPostgresTestMajorVersion,
   validatePostgresTestEnvironment,
@@ -335,6 +338,58 @@ test("v2 review rejects a fact ID copied from another job", async () => {
     }), (error: unknown) => errorCode(error) === "EVIDENCE_REVIEW_INVALID");
   } finally {
     await client.user.deleteMany({ where: { id: { in: [fixture.user.id, foreign.user.id] } } });
+    await client.$disconnect();
+  }
+});
+
+// G-6: "Nothing to add" saves a review of exactly the master-résumé match and adds no lines. That
+// match then counts as current (lib/jobs/current-job-match.ts#currentJobMatchBasis), so no second
+// paid score is needed, and a new review still can't be saved against it.
+test("a 'nothing to add' review keeps the master-résumé match current, with no second score", async () => {
+  const databaseUrl = await guardedDatabaseUrl();
+  const client = new PrismaClient({ datasources: { db: { url: databaseUrl } } });
+  const fixture = await createFixture(client, "nothing-to-add");
+  const unresolved = [{ gapId: "gap:0", kind: "UNRESOLVED" as const, reuseScope: "JOB_ONLY" as const, masterProfileOptIn: false as const }];
+  try {
+    await client.aIAnalysis.update({
+      where: { id: fixture.analysis.id },
+      data: { output: {
+        ...analysisOutput(), overallFitScore: 90, confidenceScore: 80,
+        factualMatches: [{ applicantEvidence: [{ ref: "resume.skills[0]", excerpt: "Discovery" }] }]
+      } }
+    });
+    const saved = await saveEvidenceSnapshot(fixture.user.id, fixture.job.id, {
+      ...sourceRequest(fixture, `nothing-to-add-${randomUUID()}`),
+      decisions: unresolved
+    });
+    assert.equal(saved.snapshot.isCurrent, true);
+
+    const [job, resume, analysis] = await Promise.all([
+      client.jobPosting.findUniqueOrThrow({
+        where: { id: fixture.job.id },
+        include: { currentEvidenceSnapshot: { select: { ...CURRENT_EVIDENCE_SNAPSHOT_SELECT, reviewedAnalysisId: true } } }
+      }),
+      client.resume.findUniqueOrThrow({ where: { id: fixture.resume.id } }),
+      client.aIAnalysis.findUniqueOrThrow({ where: { id: fixture.analysis.id } })
+    ]);
+    assert.equal(currentJobMatchBasis({ job, resume, profile: null, analysis }), "NOTHING_TO_ADD");
+    assert.equal(await client.aIAnalysis.count({ where: { jobPostingId: fixture.job.id } }), 1, "no second score");
+
+    const detail = await loadJobDetail(fixture.user.id, fixture.job.id);
+    assert.equal(detail?.estimate?.basis, "MASTER_RESUME_NO_NEW_FACTS");
+    assert.equal(detail?.currentConfidenceScore, 80);
+    assert.equal(detail?.evidenceReview?.analysisId ?? null, null, "step 2 shows the saved state, not a new review");
+    // Documents can be written from the saved review in force, and tailoring keeps what that match cited.
+    const evidence = await readApplicationDocumentEvidence(client, fixture.user.id, fixture.job.id, { protectMatchEvidence: true });
+    assert.deepEqual(evidence.payload.protectedEvidence, { citations: [{ ref: "resume.skills[0]", excerpt: "Discovery" }] });
+
+    // Saving a new review against that unbound match is still refused.
+    await assert.rejects(
+      saveEvidenceSnapshot(fixture.user.id, fixture.job.id, { ...sourceRequest(fixture, `nothing-to-add-again-${randomUUID()}`), decisions: unresolved }),
+      (error) => errorCode(error) === "EVIDENCE_ANALYSIS_STALE"
+    );
+  } finally {
+    await client.user.delete({ where: { id: fixture.user.id } });
     await client.$disconnect();
   }
 });

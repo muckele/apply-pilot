@@ -81,7 +81,7 @@ test("actual owned product job route reviews full career and exports current fil
     const version=await client.resumeVersion.create({data:{userId:user.id,resumeId:resume.id,jobPostingId:job.id,evidenceSnapshotId:saved.snapshot.id,title:"Synthetic complete tailored résumé",fullText:tailored.resumeText,skills:[],bullets:[]}});
     const customVersion=await client.resumeVersion.create({data:{userId:user.id,resumeId:resume.id,jobPostingId:job.id,evidenceSnapshotId:saved.snapshot.id,title:"Synthetic Georgia custom format",fullText:tailored.resumeText,skills:[],bullets:[],template:"MODERN",pageSize:"A4",fontFamily:"GEORGIA",fontSize:12,lineSpacing:150,accentColor:"#A1B2C3",createdAt:new Date("2026-10-01T00:00:00Z")}});
     const coverDocument=await client.generatedDocument.create({data:{userId:user.id,jobPostingId:job.id,evidenceSnapshotId:saved.snapshot.id,type:"COVER_LETTER",title:letter.title,content:letter.coverLetter}});
-    // A real user's server has an AI provider, so the Apply page offers "Update my score" and "Write my résumé"; the guarded runner
+    // A real user's server has an AI provider, so the Apply page offers "Update my match" and "Write my résumé"; the guarded runner
     // turns AI off, which makes the page say scoring and writing are switched off. Show them as available, but never reach a provider:
     // every AI route this journey calls is answered by page.route below, the key is a placeholder, and a 1-cent per-request ceiling
     // (env can only lower it) refuses JOB_MATCH, RESUME_TAILOR and COVER_LETTER before any provider call.
@@ -265,7 +265,6 @@ test("actual owned product job route reviews full career and exports current fil
     const savedLine=page.locator("#step-2 [data-saved-line]").first();
     await savedLine.getByLabel("Change",{exact:true}).check();
     await savedLine.getByLabel("New line",{exact:true}).fill(replacementOwnerFact);
-    await page.locator("#step-2").getByLabel("Everything I wrote above is true.",{exact:true}).check();
     assert.equal(await page.getByRole("button",{name:"Preview actual PDF",exact:true}).isDisabled(),true);
     assert.equal(await page.locator("[data-actual-product-pdf]").count(),0);
     const rescore=createJobMatchRunner({prismaClient:client,score:async matchInput=>{assert.ok(matchInput.reviewedEvidence?.facts.some(fact=>fact.fact===replacementOwnerFact));return noGapMatch(matchInput);}});
@@ -273,11 +272,12 @@ test("actual owned product job route reviews full career and exports current fil
     await page.route(`**/api/jobs/${job.id}/match`,async route=>{matchCalls++;assert.equal(route.request().headers()["x-ai-cost-confirmed"],"true");await rescore(user.id,job.id,{force:true});await route.fulfill({status:200,contentType:"application/json",body:"{}"});});
     for(const kind of ["tailored-resume","cover-letter"] as const)await page.route(`**/api/jobs/${job.id}/${kind}`,async route=>{documentCalls.push(`${kind}:${route.request().headers()["x-ai-cost-confirmed"]??"unconfirmed"}`);await route.fulfill(route.request().headers()["x-ai-cost-confirmed"]==="true"?{status:200,contentType:"application/json",body:"{}"}:{status:428,contentType:"application/json",body:JSON.stringify({code:"AI_COST_CONFIRMATION_REQUIRED",maximumCostMicros:1,dataType:"application_packet"})});});
     page.on("dialog",dialog=>{dialogs.push(dialog.message());void dialog.accept();});
-    // Step 2's Update my score saves the line and re-scores in one click (D037: no price, no cost question). The first paid
-    // click on this browser shows the one-time Gemini notice. The result window then opens, and its Create writes both documents.
-    await page.locator("#step-2").getByRole("button",{name:"Update my score",exact:true}).click();
+    // Step 2's one button is the truth attestation: it saves the changed line and re-scores in one click (D037: no price, no
+    // cost question). The first paid click on this browser shows the one-time Gemini notice. The result window then opens,
+    // and its Create writes both documents.
+    await page.locator("#step-2").getByRole("button",{name:"These are true · update my match",exact:true}).click();
     await page.getByRole("dialog",{name:"Before Apply Pilot starts"}).getByRole("button",{name:"Continue",exact:true}).click();
-    await page.getByText("Your lines were saved and your score was updated.").waitFor({timeout:30_000});
+    await page.getByText("Your lines were saved and your match was updated.").waitFor({timeout:30_000});
     // The refreshed page shows the changed line as saved.
     await page.locator("#step-2 [data-saved-line]").filter({hasText:replacementOwnerFact}).waitFor({timeout:30_000});
     // Step 2 is done (the match is scored on the saved review), which is what lets Create write documents.

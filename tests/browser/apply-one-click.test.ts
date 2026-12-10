@@ -6,9 +6,9 @@ import { fileURLToPath } from "node:url";
 import { build, type Plugin } from "esbuild";
 import { chromium, type Browser, type Page } from "playwright";
 
-// G-6 in a real browser: the Apply page's one-time Gemini notice, the one-click score and the large
-// result window, built from the production components and served from a synthetic origin. The match
-// API is mocked; nothing leaves the test. All data is synthetic.
+// G-6 in a real browser: the Apply page's one-time Gemini notice, the one-click score, the large
+// result window and step 2's one button, built from the production components and served from a
+// synthetic origin. The match and review-save APIs are mocked; nothing leaves the test. All data is synthetic.
 
 const ORIGIN = "https://apply-pilot.test";
 const REPOSITORY_ROOT = fileURLToPath(new URL("../../", import.meta.url));
@@ -54,6 +54,7 @@ before(async () => {
         import { useState } from "react";
         import { createRoot } from "react-dom/client";
         import { ScoreJobButton } from "@/components/job-workspace/score-job-button";
+        import { ExperienceStep } from "@/components/apply-page/experience-step";
         import { ResultWindow } from "@/components/apply-page/result-window";
         import { useGeminiNotice } from "@/components/apply-page/use-gemini-notice";
         import { resultWindowView } from "@/lib/apply-page/result-window";
@@ -66,6 +67,34 @@ before(async () => {
         const params = new URLSearchParams(location.search);
         const score = Number(params.get("score") ?? "91");
         const withWindow = params.get("window") !== "0";
+        // Step 2 against a master-résumé match: one requirement the résumé doesn't show.
+        const review = {
+          schema: "apply-pilot/evidence-correction-review/v1", persistence: "durable_job_only",
+          jobId: "job-1", resumeId: "resume-1", resumeUpdatedAt: "2026-11-01T10:00:00.000Z",
+          analysisId: "analysis-1", analysisInputHash: "a".repeat(64), analysisModel: "synthetic-model", analysisPromptVersion: "synthetic-prompt",
+          selectedResumeDocumentId: null, selectedCoverLetterDocumentId: null, facts: [], acceptedFacts: [],
+          gaps: [{ id: "gap:0", requirement: "Quenby certification", jobRef: null, missingKeywords: [] }],
+          uncheckedRequirements: [], savedLinesToLink: 0
+        };
+
+        function StepTwo() {
+          const notice = useGeminiNotice("0123456789abcdef");
+          return (
+            <div className="product-shell">
+              <main className="product-page-themed apply-page">
+                <section className="job-card job-section" id="step-2">
+                  <h2 className="job-section-title">Your experience</h2>
+                  <ExperienceStep
+                    jobId="job-1" review={review} hasValidCurrentSnapshot={false} matchBoundToReview={false}
+                    draftKey="apply-pilot:experience:0123456789abcdef:job-1" generationAvailable
+                    beforeRun={notice.ensure} onScored={() => { window.__actions = [...(window.__actions || []), "scored"]; }}
+                  />
+                </section>
+                {notice.window}
+              </main>
+            </div>
+          );
+        }
 
         function Harness() {
           const notice = useGeminiNotice("0123456789abcdef");
@@ -93,7 +122,7 @@ before(async () => {
           );
         }
 
-        createRoot(document.getElementById("root")).render(<Harness />);
+        createRoot(document.getElementById("root")).render(params.get("step") === "2" ? <StepTwo /> : <Harness />);
       `
     }
   });
@@ -108,10 +137,18 @@ after(async () => {
 
 type MatchRequest = { costConfirmed: string | null; dataConfirmed: string | null };
 
-async function openHarness(options: { score?: number; window?: boolean; viewport?: { width: number; height: number }; noticeSeen?: boolean } = {}) {
+const SAVED_REVIEW = JSON.stringify({
+  schema: "apply-pilot/evidence-snapshot-save-response/v1",
+  snapshot: { id: "snapshot-1", hash: "b".repeat(64), createdAt: "2026-11-05T12:00:00.000Z", isCurrent: true },
+  replayed: false,
+  invalidations: { assessmentIds: ["analysis-1"], resumeDocumentIds: [], coverLetterDocumentIds: [], totalCount: 1, reason: "EVIDENCE_SNAPSHOT_CHANGED" }
+});
+
+async function openHarness(options: { score?: number; window?: boolean; viewport?: { width: number; height: number }; noticeSeen?: boolean; step?: 2 } = {}) {
   const context = await browser.newContext({ viewport: options.viewport ?? { width: 1280, height: 900 } });
   const page = await context.newPage();
   const matchRequests: MatchRequest[] = [];
+  const saves: unknown[] = [];
   const outside: string[] = [];
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
@@ -132,14 +169,18 @@ async function openHarness(options: { score?: number; window?: boolean; viewport
       matchRequests.push({ costConfirmed: headers["x-ai-cost-confirmed"] ?? null, dataConfirmed: headers["x-ai-data-confirmed"] ?? null });
       return route.fulfill({ contentType: "application/json", body: "{}" });
     }
+    if (url.pathname === "/api/jobs/job-1/evidence-snapshots") {
+      saves.push(route.request().postDataJSON());
+      return route.fulfill({ status: 201, contentType: "application/json", body: SAVED_REVIEW });
+    }
     return route.fulfill({ status: 404, body: "" });
   });
   if (options.noticeSeen) {
     await context.addInitScript(([key]) => { window.localStorage.setItem(key, "seen"); }, [NOTICE_KEY]);
   }
-  await page.goto(`${ORIGIN}/?score=${options.score ?? 91}&window=${options.window === false ? 0 : 1}`);
-  await page.getByRole("button", { name: "Check my match" }).waitFor();
-  return { page, context, matchRequests, outside };
+  await page.goto(`${ORIGIN}/?score=${options.score ?? 91}&window=${options.window === false ? 0 : 1}${options.step ? `&step=${options.step}` : ""}`);
+  await page.getByRole("button", { name: options.step ? "Nothing to add" : "Check my match" }).waitFor();
+  return { page, context, matchRequests, saves, outside };
 }
 
 // Set APPLY_WINDOW_SCREENSHOT_DIR to look at the windows.
@@ -292,6 +333,46 @@ test("on a phone the result window fills the screen, with no sideways scroll", a
     await screenshot(page, "result-window-a-phone.png");
     const create = await result.getByRole("button", { name: "Create my résumé and cover letter" }).boundingBox();
     assert.ok(create && create.height >= 44, "a thumb-sized Create button");
+  } finally {
+    await context.close();
+  }
+});
+
+test("step 2 has one button: a written line turns it into the truth attestation, and one click saves and re-scores", async () => {
+  const { page, context, matchRequests, saves, outside } = await openHarness({ step: 2, noticeSeen: true });
+  try {
+    const step = page.locator("#step-2");
+    assert.equal(await step.locator('input[type="checkbox"]').count(), 0, "no separate truth tick");
+    await step.getByRole("textbox", { name: "Your line for: Quenby certification" }).fill("Earned the Quenby certification in 2024.");
+    const attest = step.getByRole("button", { name: "These are true · update my match", exact: true });
+    await attest.waitFor();
+    assert.equal(await step.getByText("Clicking confirms that everything you wrote above is true.", { exact: true }).isVisible(), true);
+    assert.equal(await step.getByRole("button", { name: "Nothing to add" }).count(), 0, "one button");
+    assert.doesNotMatch(await step.innerText(), MONEY);
+    await screenshot(page, "step-2-attest-desktop.png");
+    await attest.click();
+    await step.getByText("Your lines were saved and your match was updated.").waitFor();
+    assert.equal(saves.length, 1);
+    const decision = (saves[0] as { decisions: Array<{ kind: string; ownerAttested?: boolean }> }).decisions[0];
+    assert.deepEqual([decision?.kind, decision?.ownerAttested], ["OWNER_ATTESTATION", true], "the click is the attestation");
+    assert.deepEqual(matchRequests, [{ costConfirmed: "true", dataConfirmed: "true" }]);
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { __actions?: string[] }).__actions), ["scored"]);
+    assert.deepEqual(outside, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test("step 2's Nothing to add on a master-résumé match saves the review with no second score", async () => {
+  const { page, context, matchRequests, saves } = await openHarness({ step: 2, noticeSeen: true, viewport: { width: 390, height: 844 } });
+  try {
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+    await screenshot(page, "step-2-nothing-to-add-phone.png");
+    await page.getByRole("button", { name: "Nothing to add" }).click();
+    await page.getByText("Your review is saved.").waitFor();
+    assert.equal(saves.length, 1);
+    assert.deepEqual(matchRequests, [], "no /match");
+    assert.deepEqual(await page.evaluate(() => (window as unknown as { __actions?: string[] }).__actions), ["scored"]);
   } finally {
     await context.close();
   }

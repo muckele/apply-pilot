@@ -23,7 +23,7 @@ const BASIS_TEXT: Record<EstimateView["basis"], string> = {
   REVIEWED_EVIDENCE: "Includes the lines you added for this job.",
   MASTER_RESUME: "Based on your master résumé.",
   MASTER_RESUME_NO_NEW_FACTS: "Based on your master résumé; your review didn't add any lines.",
-  REVIEWED_EVIDENCE_LINES_UNLINKED: "Your lines weren't fully used in this score. Update your score to use them."
+  REVIEWED_EVIDENCE_LINES_UNLINKED: "Your lines weren't fully used in this score. Update your match to use them."
 };
 
 export function CheckIcon({ status }: { status: ChecklistStatus }) {
