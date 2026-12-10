@@ -5,8 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Loader2, XCircle } from "lucide-react";
 
-import { useInPageConfirm } from "@/components/ui/in-page-confirm";
-import type { ConfirmFn } from "@/lib/ai/browser-request";
 import { PREPARE_BLOCKER_COPY, PREPARE_FAILURE_COPY, type ReadyFix } from "@/lib/application-runs/blocker-copy";
 import {
   allowHostForRun,
@@ -21,17 +19,17 @@ import {
   type RunSnapshot
 } from "@/lib/application-runs/client-run";
 import type { PreparationBlockingReason, PreparationErrorCategory } from "@/lib/application-runs/preparation";
-import { SENT_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 import type { ReadyLine } from "@/lib/apply-page/ready-list";
 
-// Step 4 of the Apply page: the ready list, then one "Allow and prepare" that asks once in the page,
-// then creates the browser run if there isn't one, allows the employer's host and runs Prepare.
+// Step 4 of the Apply page: the ready list, then one "Allow <host> and prepare". The button names the
+// exact host, so one click is the explicit grant (D037: no second question, no price). It creates the
+// browser run if there isn't one, allows that host and runs Prepare.
 // Every request is single flight. The create request keeps its key until a run is confirmed, and a
 // run this step created is reused on retry, so a retry never makes a second run. The server's gates
 // stay the authority: its answer (READY, BLOCKED or FAILED) is what the step shows.
-// A prepared run whose résumé or cover letter changed afterwards (runOutOfDate) gets "Prepare
-// again": the same one question, then the old run is cancelled and a new one made and prepared.
+// A prepared run whose résumé or cover letter changed afterwards (runOutOfDate) gets "Allow <host>
+// and prepare again": the same one click, then the old run is cancelled and a new one made and prepared.
 
 export type PrepareStepRun = { id: string; state: string; blockingReason?: string | null; errorCategory?: string | null };
 
@@ -45,10 +43,12 @@ export type PrepareStepProps = {
   run: PrepareStepRun | null;
   /** The run on the page is prepared, but its résumé or cover letter changed since. */
   runOutOfDate: boolean;
+  /** The one-time Gemini notice; false means the user declined, and nothing is sent. */
+  beforeRun: () => Promise<boolean>;
 };
 
 const STARTABLE = new Set(["DRAFT", "BLOCKED", "FAILED"]);
-const CANCELED = "Canceled. Prepare didn't run and nothing was charged.";
+const NOT_SENT = "Prepare didn't run. Nothing was sent.";
 const UNCONFIRMED = "Preparation wasn't confirmed. Refresh the page before trying again.";
 // Enable refusals that mean the page's view of the policy or run is out of date: the refreshed
 // page brings the ready-list line (Fill on, blocked host) or run state that carries the fix.
@@ -63,8 +63,10 @@ const OUT_OF_DATE = "Your résumé or cover letter changed after this applicatio
 const NOT_CANCELLED = "The earlier preparation wasn't cancelled, so nothing was prepared. The page is refreshing; then try again.";
 const CANCEL_UNCONFIRMED = "Cancelling the earlier preparation wasn't confirmed, so nothing new was prepared. The page is refreshing; then try again.";
 
-export function prepareQuestion(host: string) {
-  return `Prepare sends ${SENT_TO_GEMINI} to Google Gemini to plan this application (usually under 1¢), and lets Apply Pilot work on ${host}.`;
+// The button is the grant: it names the exact host it allows.
+export function prepareLabel(host: string, again: boolean) {
+  const prepare = again ? "prepare again" : "prepare";
+  return host ? `Allow ${host} and ${prepare}` : `Allow and ${prepare}`;
 }
 
 function blockerCopy(reason: string | null | undefined): { text: string; fix: ReadyFix | null } {
@@ -162,9 +164,8 @@ async function preparedRun(response: Response | null, runId: string): Promise<Ru
   }
 }
 
-export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run, runOutOfDate }: PrepareStepProps) {
+export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run, runOutOfDate, beforeRun }: PrepareStepProps) {
   const router = useRouter();
-  const { confirm, confirmFn, dialog } = useInPageConfirm();
   const inFlight = useRef(false);
   const mainButton = useRef<HTMLButtonElement>(null);
   // The run this step created, until the refreshed page brings it: retries reuse it.
@@ -226,10 +227,10 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
     // Prepare again replaces the out-of-date run; otherwise the run on the page (if any) is prepared.
     const replacing = again && current !== null ? current.id : null;
     try {
-      const asked = replacing
-        ? { title: "Prepare again?", body: `This replaces the earlier preparation. ${prepareQuestion(host)}` }
-        : { title: "Allow and prepare?", body: prepareQuestion(host) };
-      if (!(await confirm(asked))) return;
+      if (!(await beforeRun())) {
+        setMessage(NOT_SENT);
+        return;
+      }
       setPhase("working");
 
       if (replacing) {
@@ -249,7 +250,7 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
         changedServer = true;
         createdRunId.current = created.id;
         setLearned({ basis, run: { id: created.id, state: created.state, blockingReason: null, errorCategory: null } });
-        // The question named a host; never allow a different one.
+        // The button named a host; never allow a different one.
         if (created.applyHost && created.applyHost !== host) {
           setMessage(`This job's application link now goes to ${created.applyHost}, so nothing was allowed. Check it, then try again.`);
           return;
@@ -263,20 +264,10 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
       changedServer = true;
 
       stage = "prepare";
-      // A second question only when the server asks about cost (over its threshold), with its maximum.
-      const cost = { answer: null as boolean | null };
-      const askCost: ConfirmFn = async (text) => {
-        cost.answer = await confirmFn(text);
-        return cost.answer;
-      };
       let response: Response | null = null;
       try {
-        response = await prepareRun(runId, askCost);
+        response = await prepareRun(runId);
       } catch {
-        if (cost.answer === false) {
-          setMessage(CANCELED);
-          return;
-        }
         // Lost response: read what happened instead of sending it again.
       }
       const refusal = response && !response.ok ? await readRefusal(response) : null;
@@ -376,11 +367,10 @@ export function PrepareStep({ applicationId, applyHost, readyList, fillMode, run
             aria-busy={busy || undefined}
             onClick={() => { void allowAndPrepare(); }}
           >
-            {again ? "Prepare again" : "Allow and prepare"}
+            {prepareLabel(applyHost, again)}
           </button>
         </div>
       ) : null}
-      {dialog}
       {phase === "working" ? (
         <p role="status" className="job-note">
           <Loader2 aria-hidden="true" className="mr-1 inline h-4 w-4 animate-spin" />

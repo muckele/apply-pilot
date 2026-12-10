@@ -1,5 +1,5 @@
-// What the Apply page's paid steps send to Google Gemini, said once so every question says the
-// same true thing (the in-page Confirm also stands for consent to send it: x-ai-data-confirmed).
+// What the Apply page's paid steps send to Google Gemini, said once in the one-time notice
+// (components/apply-page/use-gemini-notice.tsx), whose Continue is the consent x-ai-data-confirmed carries.
 // Re-scoring (JOB_MATCH, lib/ai/job-match.ts), writing documents (RESUME_TAILOR / COVER_LETTER,
 // lib/ai/resume-tailoring-payload.ts) and Prepare (APPLICATION_PLAN, lib/ai/application-plan.ts)
 // each send the job, the master résumé (its text and parsed facts), the profile's job preferences

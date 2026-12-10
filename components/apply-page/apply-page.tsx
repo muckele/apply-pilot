@@ -7,20 +7,19 @@ import { ApplyKit } from "@/components/apply-kit/apply-kit";
 import { JobDocumentWorkspace } from "@/components/job-document-workspace";
 import { MatchCard } from "@/components/job-workspace/match-card";
 import { ScoreJobButton } from "@/components/job-workspace/score-job-button";
-import { useInPageConfirm } from "@/components/ui/in-page-confirm";
 import { ApplyButton } from "@/components/apply-page/apply-button";
 import { BrowserStep } from "@/components/apply-page/browser-step";
 import { DocumentsStep } from "@/components/apply-page/documents-step";
 import { ExperienceStep } from "@/components/apply-page/experience-step";
 import { NowCard } from "@/components/apply-page/now-card";
 import { PrepareStep } from "@/components/apply-page/prepare-step";
+import { useGeminiNotice } from "@/components/apply-page/use-gemini-notice";
 import type { ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
 import { useRunProgress } from "@/components/apply-page/use-run-progress";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import type { PrepareStepState } from "@/lib/apply-page/load-apply-progress";
 import { APPLY_PAGE_GONE, APPLY_PAGE_GONE_WHY } from "@/lib/apply-page/apply-page-check";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
-import type { buildDocumentCreationQuote } from "@/lib/jobs/document-creation-quote";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
 import { B_GRADE_NOTE, gradeLetter, NOT_A_GOOD_FIT } from "@/lib/jobs/grade";
 import type { JobDetail } from "@/lib/jobs/job-detail";
@@ -37,7 +36,7 @@ export type ApplyPageProps = {
   /** Step 4's ready list, host, Fill mode and current run, from the server. */
   prepare: PrepareStepState;
   /** Server-computed values for steps 2 and 3 (they read server env). */
-  tailorServer: { quote: ReturnType<typeof buildDocumentCreationQuote>; generationAvailable: boolean };
+  tailorServer: { generationAvailable: boolean };
   /** The canonical origin for the companion's --app-origin (null when the server can't determine one). */
   appOrigin: string | null;
   /** The ticketed /apply-go link for the prepared run (null when the server can't sign one). */
@@ -66,11 +65,12 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
   // device): its window lives in the Apply Kit, and a closed section would hide it. Read once, so the
   // section stays open with "Recorded as applied" after the answer.
   const [returnQuestionOnLoad] = useState(() => kit.canRecordApplied && kit.applyReturn.pending !== null);
-  const liveRun =useRunProgress(prepare.run?.id ?? null, progressInput?.run ?? null);
+  const liveRun = useRunProgress(prepare.run?.id ?? null, progressInput?.run ?? null);
   const progress = progressInput && prepare.run ? deriveApplyProgress({ ...progressInput, run: liveRun }) : serverProgress;
   // The run's state as last read (the tab may have been away while the run moved on).
   const runState = liveRun?.state ?? prepare.run?.state ?? null;
-  const scoreConfirm = useInPageConfirm();
+  // The one-time "this goes to Google Gemini" notice (D037), shared by every paid step on the page.
+  const notice = useGeminiNotice(detail.draftUserKey);
   const hasDocuments = detail.resumeVersions.length > 0 || detail.coverLetters.length > 0;
   const jobId = detail.view.id;
   const result = detail.estimate ? matchResultLine(detail.estimate.score, detail.currentConfidenceScore) : null;
@@ -94,17 +94,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
           jobId={jobId}
           estimate={detail.estimate}
           checklist={detail.checklist}
-          scoreButton={
-            <>
-              <ScoreJobButton
-                jobId={jobId}
-                label="Check my match"
-                confirm={scoreConfirm.confirmFn}
-                maximumMicros={tailorServer.quote?.jobMatchMicros}
-              />
-              {scoreConfirm.dialog}
-            </>
-          }
+          scoreButton={<ScoreJobButton jobId={jobId} label="Check my match" beforeRun={notice.ensure} />}
         />
         {result ? <p className="job-card-copy" data-match-result>{result}</p> : null}
       </section>
@@ -117,10 +107,10 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             review={detail.evidenceReview}
             hasValidCurrentSnapshot={detail.hasValidCurrentSnapshot}
             matchBoundToReview={matchBoundToReview}
-            quote={tailorServer.quote}
             draftKey={experienceDraftKey(detail.draftUserKey, jobId)}
             generationAvailable={tailorServer.generationAvailable}
             onPendingChanges={setPendingFactChanges}
+            beforeRun={notice.ensure}
           />
         ) : (
           <p className="job-note">
@@ -136,7 +126,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
           <DocumentsStep
             jobId={jobId}
             applicationId={detail.application?.id ?? null}
-            quote={tailorServer.quote}
+            beforeRun={notice.ensure}
             generationAvailable={tailorServer.generationAvailable}
             coverByDefault={coverLetterRequired}
             resumes={kit.resumes}
@@ -176,6 +166,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             fillMode={prepare.fillMode}
             run={prepare.run}
             runOutOfDate={prepare.runOutOfDate}
+            beforeRun={notice.ensure}
           />
         )}
       </section>
@@ -207,8 +198,9 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
           after Apply), or when "Did you apply?" is waiting. */}
       <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || applyPressed || returnQuestionOnLoad || undefined}>
         <summary>Apply on my own</summary>
-        <ApplyKit view={kit} answeredYes={answeredYes} />
+        <ApplyKit view={kit} answeredYes={answeredYes} beforeAiRun={notice.ensure} />
       </details>
+      {notice.window}
     </div>
   );
 }
