@@ -10,14 +10,16 @@ import { aiErrorText } from "@/lib/apply-page/ai-error-text";
 // The one control that asks Apply Pilot to (re)score a job, through /api/jobs/[id]/match.
 //
 // On the Apply page (beforeRun given) it is one click with no price (D037): beforeRun shows the
-// one-time Gemini notice and the request carries the consent headers. Elsewhere it keeps the
-// server's cost question.
+// one-time Gemini notice and the request carries the consent headers. With onScored the page is
+// told instead, so it can refresh and show the result window. Elsewhere it keeps the server's cost
+// question.
 export function ScoreJobButton({
   jobId,
   label = "Score this job",
   variant = "primary",
   disabled = false,
-  beforeRun
+  beforeRun,
+  onScored
 }: {
   jobId: string;
   label?: string;
@@ -25,6 +27,8 @@ export function ScoreJobButton({
   disabled?: boolean;
   // Resolves false when the user declines the Gemini notice: then nothing is sent.
   beforeRun?: () => Promise<boolean>;
+  // Called after a successful score instead of refreshing here.
+  onScored?: () => void;
 }) {
   const router = useRouter();
   const [pending, setPending] = useState(false);
@@ -56,7 +60,8 @@ export function ScoreJobButton({
         return;
       }
       setMessage({ error: false, text: "Scored. Loading your match…" });
-      router.refresh();
+      if (onScored) onScored();
+      else router.refresh();
     } catch (error) {
       setMessage({ error: true, text: error instanceof Error ? error.message : "Apply Pilot couldn't score this job." });
     } finally {

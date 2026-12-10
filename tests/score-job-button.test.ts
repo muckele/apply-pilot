@@ -65,3 +65,14 @@ test("off the Apply page the button keeps the server's cost question", async () 
   assert.equal(new Headers(requests[1].headers).get("x-ai-cost-confirmed"), "true");
   await harness.close();
 });
+
+test("with onScored the page is told after a score and refreshes itself, so it can show the result window", async () => {
+  const harness = createDomHarness({ fetch: (async () => new Response("{}", { status: 200 })) as typeof fetch });
+  let scored = 0;
+  await harness.render(React.createElement(ScoreJobButton, { jobId: "job-1", label: "Check my match", beforeRun: async () => true, onScored: () => { scored += 1; } }));
+  await harness.click(harness.button("Check my match"));
+  await harness.waitForText(/Scored/);
+  assert.equal(scored, 1);
+  assert.equal(harness.refreshes, 0, "the page refreshes, not the button");
+  await harness.close();
+});

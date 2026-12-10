@@ -49,6 +49,7 @@ function props(overrides: Partial<ExperienceStepProps> = {}): ExperienceStepProp
     hasValidCurrentSnapshot: false,
     matchBoundToReview: false,
     beforeRun: async () => true,
+    onScored: () => {},
     draftKey: DRAFT_KEY,
     generationAvailable: true,
     ...overrides
@@ -229,8 +230,9 @@ test("the truth tick is required for a new line and a changed saved line", async
 
 test("Update my score sends exactly save then match", async () => {
   const { harness, calls, windowConfirms } = setup();
+  let scored = 0;
   try {
-    await harness.render(React.createElement(ExperienceStep, props()));
+    await harness.render(React.createElement(ExperienceStep, props({ onScored: () => { scored += 1; } })));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     const vendor = box(harness, "Experience running vendor reviews");
     await harness.click([...vendor.querySelectorAll("button")].find((node) => node.textContent === "It's on my résumé"));
@@ -251,7 +253,8 @@ test("Update my score sends exactly save then match", async () => {
       }
     ]);
     assert.deepEqual(body.acceptedFactActions, [{ factId: "fact:owner-1", action: "RETAIN" }]);
-    assert.equal(harness.refreshes, 1);
+    assert.equal(scored, 1, "the page is told, so it refreshes and shows the result window");
+    assert.equal(harness.refreshes, 0);
     assert.equal(windowConfirms.length, 0);
   } finally {
     await harness.close();
@@ -620,7 +623,8 @@ test("a saved review with nothing to review re-scores only, and declining the no
       jobId: "job-1", resumeId: "resume-1", resumeUpdatedAt: "2026-11-01T10:00:00.000Z",
       resume: { rawText: "Service operations leader." }, analysisId: null, analysisOutput: null
     });
-    await harness.render(React.createElement(ExperienceStep, props({ review: saved, hasValidCurrentSnapshot: true, beforeRun: async () => agree })));
+    let scored = 0;
+    await harness.render(React.createElement(ExperienceStep, props({ review: saved, hasValidCurrentSnapshot: true, beforeRun: async () => agree, onScored: () => { scored += 1; } })));
     assert.match(harness.text(), /Your review is saved\. Update my score to continue\./u);
     await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Nothing was sent\./u);
@@ -629,7 +633,7 @@ test("a saved review with nothing to review re-scores only, and declining the no
     await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Your score was updated\./u);
     assert.deepEqual(significant(calls), [["match", "true"]], "never a save");
-    assert.equal(harness.refreshes, 1);
+    assert.equal(scored, 1);
   } finally {
     await harness.close();
   }
