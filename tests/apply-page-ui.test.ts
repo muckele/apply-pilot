@@ -155,6 +155,25 @@ test("a scored job shows the result line, and Apply on my own holds the Apply Ki
   });
 });
 
+// "Did you apply?" is a modal window inside the Apply Kit. In a closed <details> a real browser
+// lays it out at 0×0 while the page behind still goes inert, so the section opens whenever the
+// page loads with that question waiting (after step 5's Apply, on the next visit or another device).
+test("a waiting 'Did you apply?' opens Apply on my own, so its window can be seen", async () => {
+  const ownSection = (harness: ReturnType<typeof createDomHarness>) =>
+    [...harness.container.querySelectorAll("details")].find((node) => node.querySelector(":scope > summary")?.textContent === "Apply on my own")!;
+  const automated = { automationAvailable: true, progress: deriveApplyProgress({ ...PROGRESS_INPUT, automationAvailable: true }) };
+  await withPage(automated, async (harness) => {
+    assert.equal(ownSection(harness).open, false, "with Fill on and nothing to ask, it stays closed");
+    assert.equal(harness.container.querySelector("[data-apply-return]") === null, true);
+  });
+  const pending = { openedEventId: "event-opened", openedAt: "2026-11-05T10:00:00.000Z" };
+  await withPage({ ...automated, kitPatch: { applyReturn: { pending, declined: null } } }, async (harness) => {
+    const own = ownSection(harness);
+    assert.equal(own.open, true);
+    assert.equal(own.querySelector("[data-apply-return]") !== null, true, "the window is inside the open section");
+  });
+});
+
 test("step 4 is Prepare: the server's ready list and one Allow and prepare", async () => {
   await withPage({ automationAvailable: true, detail: { application: ATTACHED } }, async (harness) => {
     const step4 = harness.container.querySelector("#step-4")!;

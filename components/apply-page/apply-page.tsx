@@ -62,7 +62,11 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
   const [pendingFactChanges, setPendingFactChanges] = useState(false);
   // Pressing Apply also opens "Apply on my own", so the copy-and-paste answers are there without the extension.
   const [applyPressed, setApplyPressed] = useState(false);
-  const liveRun = useRunProgress(prepare.run?.id ?? null, progressInput?.run ?? null);
+  // "Did you apply?" waiting when the page loads (after step 5's Apply, on the next visit or another
+  // device): its window lives in the Apply Kit, and a closed section would hide it. Read once, so the
+  // section stays open with "Recorded as applied" after the answer.
+  const [returnQuestionOnLoad] = useState(() => kit.canRecordApplied && kit.applyReturn.pending !== null);
+  const liveRun =useRunProgress(prepare.run?.id ?? null, progressInput?.run ?? null);
   const progress = progressInput && prepare.run ? deriveApplyProgress({ ...progressInput, run: liveRun }) : serverProgress;
   // The run's state as last read (the tab may have been away while the run moved on).
   const runState = liveRun?.state ?? prepare.run?.state ?? null;
@@ -199,8 +203,9 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
         )}
       </section>
 
-      {/* Open when it's the way to apply: after "Yes, I applied", or without application automation. */}
-      <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || applyPressed || undefined}>
+      {/* Open when it's the way to apply (from "Choose what I sent", without application automation, or
+          after Apply), or when "Did you apply?" is waiting. */}
+      <details className="job-card job-disclosure" open={answeredYes || progress.applyOnYourOwn || applyPressed || returnQuestionOnLoad || undefined}>
         <summary>Apply on my own</summary>
         <ApplyKit view={kit} answeredYes={answeredYes} />
       </details>
