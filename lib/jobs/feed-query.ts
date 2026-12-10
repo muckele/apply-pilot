@@ -145,13 +145,56 @@ export function feedWhere(userId: string, filters: FeedFilters, now: Date = new 
   return where;
 }
 
-export function feedOrderBy(sort: FeedSort): Prisma.JobPostingOrderByWithRelationInput[] {
-  if (sort === "newest") return [{ datePosted: { sort: "desc", nulls: "last" } }, { firstDiscoveredAt: "desc" }];
-  if (sort === "salary") return [{ salaryMax: { sort: "desc", nulls: "last" } }, { salaryMin: { sort: "desc", nulls: "last" } }, { firstDiscoveredAt: "desc" }];
-  return [{ overallFitScore: { sort: "desc", nulls: "last" } }, { datePosted: { sort: "desc", nulls: "last" } }, { firstDiscoveredAt: "desc" }];
+/**
+ * Whether the page ranks a wide candidate window in memory (Most relevant, or any minimum fit) rather
+ * than taking the visible rows straight from the database (Newest, Highest salary).
+ */
+export function feedNeedsCandidateWindow(filters: FeedFilters): boolean {
+  return filters.sort === "relevant" || filters.minFitScore > 0;
 }
 
-type Sortable = { score: number | null; posted: Date; salaryTop: number | null };
+/**
+ * Database order. For Most relevant this only picks the candidate window that sortFeedItems ranks:
+ * saved jobs and jobs with a stored analysis (every currently scored job has one) first, then newest.
+ * It never orders by overallFitScore, which keeps a score from an older résumé or prompt version.
+ */
+export function feedOrderBy(sort: FeedSort): Prisma.JobPostingOrderByWithRelationInput[] {
+  const newest: Prisma.JobPostingOrderByWithRelationInput[] = [{ datePosted: { sort: "desc", nulls: "last" } }, { firstDiscoveredAt: "desc" }];
+  if (sort === "newest") return newest;
+  if (sort === "salary") return [{ salaryMax: { sort: "desc", nulls: "last" } }, { salaryMin: { sort: "desc", nulls: "last" } }, { firstDiscoveredAt: "desc" }];
+  return [{ applications: { _count: "desc" } }, { aiAnalyses: { _count: "desc" } }, ...newest];
+}
+
+function titleWords(value: string): string[] {
+  return value.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+}
+
+/** True when the title has every word of at least one target search, in any order or case. */
+export function matchesTargetSearch(title: string, targetSearches: readonly string[]): boolean {
+  const words = new Set(titleWords(title));
+  return targetSearches.some((search) => {
+    const wanted = titleWords(search);
+    return wanted.length > 0 && wanted.every((word) => words.has(word));
+  });
+}
+
+const SAVED_FOR_LATER = new Set(["SAVED", "INTERESTED"]);
+
+/** A tracker status that still waits on the user (Saved or Interested), not one already applied or closed. */
+export function isSavedForLater(status: string | null | undefined): boolean {
+  return status != null && SAVED_FOR_LATER.has(status);
+}
+
+type Sortable = { score: number | null; posted: Date; salaryTop: number | null; saved?: boolean; targetSearch?: boolean };
+
+// Most relevant: a current estimate (highest first), then jobs the user saved, then titles that match
+// a target search, then everything else; newest first inside each group.
+function relevanceGroup(item: Sortable): number {
+  if (item.score !== null) return 0;
+  if (item.saved) return 1;
+  if (item.targetSearch) return 2;
+  return 3;
+}
 
 export function sortFeedItems<T extends Sortable>(items: readonly T[], sort: FeedSort): T[] {
   const newer = (left: T, right: T) => right.posted.getTime() - left.posted.getTime();
@@ -160,6 +203,6 @@ export function sortFeedItems<T extends Sortable>(items: readonly T[], sort: Fee
   return [...items].sort((left, right) => {
     if (sort === "newest") return newer(left, right);
     if (sort === "salary") return nullsLast(left.salaryTop, right.salaryTop) || newer(left, right);
-    return nullsLast(left.score, right.score) || newer(left, right);
+    return relevanceGroup(left) - relevanceGroup(right) || nullsLast(left.score, right.score) || newer(left, right);
   });
 }
