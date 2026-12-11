@@ -9,8 +9,13 @@
 // match evidence, and the description holds every requirement bullet verbatim, so a match may
 // quote a requirement there. Such a quote counts only when it can have come from one requirement
 // alone (see locateQuotedRequirement); otherwise the requirement stays "not_assessed".
+//
+// A stored line that is not a requirement (a heading, pay line or learning goal an older import
+// stored) is left out, whatever the match said about it; every other item keeps its own
+// job.requirements[n] ref.
 
 import { comparableEvidenceText } from "@/lib/ai/evidence-text";
+import { isRequirementLine } from "@/lib/job-sources/requirement-lines";
 import { readTenure, type TenureGapPresentation } from "@/lib/jobs/fit-presentation";
 
 export type ChecklistStatus = "shown" | "not_shown" | "not_assessed";
@@ -160,26 +165,27 @@ export function buildRequirementChecklist(
         ? locateQuotedRequirement(item.excerpt, comparableRequirements, description)
         : null);
     }
-    return finish("requirements", requirements.map((requirement, index) => {
+    return finish("requirements", requirements.flatMap((requirement, index): ChecklistItem[] => {
+      if (!isRequirementLine(requirement)) return [];
       const ref = `job.requirements[${index}]`;
       const gapped = gaps.filter((gap) => gap.jobRequirement?.ref === ref);
       const matched = matches.filter((match) => match.jobEvidence.some((item) =>
         item.ref === ref || quotedIndex.get(item) === index));
       if (gapped.length) {
         const tenure = gapped.find((gap) => gap.tenure)?.tenure ?? null;
-        return { requirement, jobRef: ref, status: "not_shown" as const, claim: null, resumeLines: [], yourLines: [], tenure };
+        return [{ requirement, jobRef: ref, status: "not_shown", claim: null, resumeLines: [], yourLines: [], tenure }];
       }
       if (matched.length) {
-        return {
+        return [{
           requirement,
           jobRef: ref,
-          status: "shown" as const,
+          status: "shown",
           claim: matched[0]!.claim,
           ...citedLines(matched),
           tenure: null
-        };
+        }];
       }
-      return { requirement, jobRef: ref, status: "not_assessed" as const, claim: null, resumeLines: [], yourLines: [], tenure: null };
+      return [{ requirement, jobRef: ref, status: "not_assessed", claim: null, resumeLines: [], yourLines: [], tenure: null }];
     }));
   }
   return finish("analysis", [

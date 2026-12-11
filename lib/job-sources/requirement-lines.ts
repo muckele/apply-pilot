@@ -1,4 +1,4 @@
-import { decodeHtmlEntities, splitRequirementText } from "@/lib/job-sources/utils";
+import { continuesLine, decodeHtmlEntities, joinContinuedLines, splitRequirementText } from "@/lib/job-sources/utils";
 import { uniqueStrings } from "@/lib/normalize";
 
 // Requirement lines from a posting: pasted as plain text (manual import) or read from a job board
@@ -7,9 +7,10 @@ import { uniqueStrings } from "@/lib/normalize";
 // into "requirements" the owner was asked about and the score judged. Headings are matched
 // as whole lines from short known phrases, never by a word inside a line, so a real requirement
 // such as "Experience administering employee benefits platforms" stays a requirement. A line in
-// capitals is a heading by its shape (see isCapitalsHeading), whatever words it uses.
+// capitals is a heading by its shape (see isCapitalsHeading), whatever words it uses. A line about
+// what the job will teach ("Learn how to…") is not a requirement either (see LEARNING_GOALS).
 
-type LineKind = "requirement_heading" | "closing_heading" | "context_heading" | "plain_heading" | "pay" | "tag" | "text";
+type LineKind = "requirement_heading" | "closing_heading" | "context_heading" | "plain_heading" | "pay" | "tag" | "learning_goal" | "text";
 
 // A heading may name the role: "What you'll do as a Solutions Engineer at Example".
 const ROLE_SUFFIX = String.raw`(?: (?:as|at|in|on) [\p{L}\p{N} .&'/-]{1,60})?`;
@@ -55,6 +56,20 @@ const PLAIN_HEADINGS = [
   /^(?:time ?zones?|logistics|location)(?: (?:and|&) (?:time ?zones?|logistics|location))*$/u
 ];
 
+// What the job will teach rather than what it asks of the applicant: "Learn how to…", "Build
+// confidence in…", "Develop foundational knowledge of…", "…by learning how to…". No one is expected
+// to have these before the job, so the score must not count them missing and step 2 must not ask
+// about them. Matched from the start of the line (and "by learning how/about" anywhere), so
+// "Develop and maintain integrations", "Deep knowledge of…" and "willingness to learn" stay
+// requirements.
+const LEARNING_GOALS = [
+  /^learn\b/u,
+  /^learning (?:how|about|to|the|our|from)\b/u,
+  /\bby learning (?:how|about)\b/u,
+  /^(?:build|develop|gain|grow|deepen|strengthen)(?: (?:your|a|an))?(?: (?:foundational|deep|deeper|strong|solid|working|broad|hands-on))? (?:confidence|understanding|knowledge|familiarity|exposure|experience|expertise) (?:in|of|with|about|across)\b/u,
+  /^continuously (?:develop|grow|build|improve|learn|expand)\b/u
+];
+
 const CURRENCY_AMOUNT = String.raw`[$£€]\s?\d[\d,.]*\s?[kKmM]?`;
 const PAY_RANGE = new RegExp(`${CURRENCY_AMOUNT}\\s*(?:-|–|—|to)\\s*[$£€]?\\s?\\d`, "u");
 const PAY_AMOUNT = new RegExp(CURRENCY_AMOUNT, "u");
@@ -95,16 +110,28 @@ function classify(line: string): LineKind {
       return /^(?:benefits|perks)\b/u.test(phrase) ? "closing_heading" : "plain_heading";
     }
   }
+  if (LEARNING_GOALS.some((pattern) => pattern.test(text))) return "learning_goal";
   return "text";
 }
 
 // Whether one stored requirement line could be a requirement at all. It sees the line alone, so
-// it only rules out what never is one: a section heading, a pay line or a hashtag.
+// it only rules out what never is one: a section heading, a pay line, a hashtag or a learning goal.
 export function isRequirementLine(line: string) {
   return classify(line.trim()) === "text";
 }
 
 type PostingLine = { line: string; listItem: boolean };
+
+// One bullet the posting closed after a comma and carried on in the next (see continuesLine).
+function joinContinuedItems(items: readonly PostingLine[]) {
+  const joined: PostingLine[] = [];
+  for (const item of items) {
+    const last = joined.at(-1);
+    if (last && continuesLine(last.line, item.line)) joined[joined.length - 1] = { ...last, line: `${last.line} ${item.line}` };
+    else joined.push(item);
+  }
+  return joined;
+}
 
 const LEADING_BULLET = /^\s*(?:[-*–·▪◦]\s+)+/u;
 
@@ -140,7 +167,7 @@ function htmlPostingLines(html: string): PostingLine[] {
 // follows a benefits or pay heading; `withoutHeadings: "none"` keeps nothing then. Same length
 // limits and cap as splitRequirementText. In HTML only list items count: its paragraphs are prose.
 function requirementLinesFrom(items: PostingLine[], maxLength: number, withoutHeadings: "every_line" | "none", listItemsOnly: boolean) {
-  const lines = items.map((item) => ({ ...item, kind: classify(item.line) }));
+  const lines = joinContinuedItems(items).map((item) => ({ ...item, kind: classify(item.line) }));
   const sectioned = lines.some((item) => item.kind === "requirement_heading");
   if (!sectioned && withoutHeadings === "none") return [];
   let section: "before" | "requirements" | "other" = "before";
@@ -168,7 +195,7 @@ export function extractRequirementLinesFromHtml(html: string, maxLength = 220) {
 export function extractRequirementLinesFromSections(sections: Array<{ title?: string; items: string[] }>, maxLength = 220) {
   const kept = sections
     .filter((section) => !["closing_heading", "context_heading", "pay"].includes(classify(section.title?.trim() ?? "")))
-    .flatMap((section) => section.items.map((item) => item.replace(LEADING_BULLET, "").trim()))
+    .flatMap((section) => joinContinuedLines(section.items.map((item) => item.replace(LEADING_BULLET, "").trim())))
     .filter((item) => classify(item) === "text" && item.length > 12 && item.length < maxLength);
   return uniqueStrings(kept).slice(0, 24);
 }

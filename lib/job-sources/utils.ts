@@ -111,15 +111,34 @@ export function detectTechStack(text: string) {
   return uniqueStrings(terms.filter((term) => lower.includes(term.toLowerCase().replace(".", ""))));
 }
 
+// A posting sometimes ends a bullet at a comma and carries it on in the next one ("…product
+// demos," then "account-specific use cases…"). A line ending with a comma, followed by one that
+// starts in lower case, is one line.
+export function continuesLine(previous: string, next: string) {
+  return previous.endsWith(",") && /^\p{Ll}/u.test(next);
+}
+
+export function joinContinuedLines(lines: readonly string[]) {
+  const joined: string[] = [];
+  for (const line of lines) {
+    const last = joined.length - 1;
+    if (last >= 0 && continuesLine(joined[last]!, line)) joined[last] = `${joined[last]} ${line}`;
+    else joined.push(line);
+  }
+  return joined;
+}
+
 // Free text splits on lines and bullet marks; one long line is usually prose, not a
 // requirement. A real list item can be a long must-have, so callers splitting known
-// bullets may allow more.
+// bullets may allow more. A dash or star is a bullet only at the start of a line or after a
+// space, so "A self- starter attitude" stays one line.
 export function splitRequirementText(text: string, maxLength = 220) {
+  const lines = text
+    .split(/\n|•|\s[-*]\s/u)
+    .map((item) => item.replace(/^\s*(?:[-*]\s+)+/u, "").trim())
+    .filter(Boolean);
   return uniqueStrings(
-    text
-      .split(/\n|•|- |\* /)
-      .map((item) => item.trim())
-      .filter((item) => item.length > 12 && item.length < maxLength)
+    joinContinuedLines(lines).filter((item) => item.length > 12 && item.length < maxLength)
   ).slice(0, 24);
 }
 

@@ -249,7 +249,8 @@ function countLinesToLink(acceptedFacts: readonly AcceptedEvidenceFact[], earlie
 }
 
 // Same linking as the Match tab's checklist, so both show the same requirements as not checked.
-// Left out: lines that cannot be requirements (a heading or pay line an older import stored), and
+// The checklist already leaves out lines that cannot be requirements (a heading, pay line or
+// learning goal an older import stored), so each item's id comes from its own ref. Also left out:
 // requirements the owner already answered with a line, so a rescore that again leaves one
 // unchecked does not ask about it a second time.
 function readUncheckedRequirements(
@@ -260,15 +261,20 @@ function readUncheckedRequirements(
 ): EvidenceReviewGap[] {
   if (!analysisId || !job || !isCurrentAnalysisOutput(output)) return [];
   return buildRequirementChecklist(job.requirements, output, { description: job.description ?? null }).items
-    .flatMap((item, index) => item.status === "not_assessed" && item.requirement.trim() && isRequirementLine(item.requirement) &&
-      !answered.has(`requirement:${index}`)
-      ? [Object.freeze({
-          id: `requirement:${index}`,
-          requirement: item.requirement.trim(),
-          jobRef: `job.requirements[${index}]`,
-          missingKeywords: []
-        })]
-      : []);
+    .flatMap((item) => {
+      const id = requirementIdForJobRef(item.jobRef);
+      return item.status === "not_assessed" && item.requirement.trim() && id && !answered.has(id)
+        ? [Object.freeze({ id, requirement: item.requirement.trim(), jobRef: item.jobRef, missingKeywords: [] })]
+        : [];
+    });
+}
+
+// A gap the match cited from a stored line that is not a requirement (a learning goal or heading
+// an older import stored) is never asked about: there is nothing to have done before the job.
+function citesNonRequirement(gap: EvidenceReviewGap, requirements: readonly string[] | undefined) {
+  const index = gap.jobRef?.match(/^job\.requirements\[(\d+)\]$/u)?.[1];
+  const line = index === undefined ? undefined : requirements?.[Number(index)];
+  return line !== undefined && !isRequirementLine(line);
 }
 
 export function buildEvidenceCorrectionReview(input: {
@@ -321,7 +327,7 @@ export function buildEvidenceCorrectionReview(input: {
     // "Lines you've added before", where it can be changed.
     gaps: readGaps(input.analysisOutput).filter((gap) => {
       const id = requirementIdForJobRef(gap.jobRef);
-      return !id || !answered.has(id);
+      return (!id || !answered.has(id)) && !citesNonRequirement(gap, input.job?.requirements);
     }),
     uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job, answered),
     savedLinesToLink: countLinesToLink(input.acceptedFacts ?? [], earlierGaps)
