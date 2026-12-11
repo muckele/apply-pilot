@@ -8,6 +8,7 @@ import { PublicAuthPage } from "@/components/public-auth/public-auth-page";
 import { auth, signOut } from "@/lib/auth";
 import { isEmailAllowedForAuth } from "@/lib/auth-access";
 import { companionCallbackForLogin, loginPageTitle } from "@/lib/companion-sign-in";
+import { signInRedirectPath } from "@/lib/sign-in-redirect";
 
 export const dynamic = "force-dynamic";
 
@@ -36,7 +37,7 @@ export default async function LoginPage({
   const sessionEmailAllowed = session?.user ? isEmailAllowedForAuth(session.user.email) : false;
 
   if (session?.user && sessionEmailAllowed) {
-    redirect("/dashboard");
+    redirect(signInRedirectPath(params.callbackUrl));
   }
 
   const googleConfigured = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
@@ -50,7 +51,7 @@ export default async function LoginPage({
     <PublicAuthPage
       mode="login"
       authState={authState}
-      googleAction={googleConfigured ? <GoogleSignInButton variant="public" /> : undefined}
+      googleAction={googleConfigured ? <GoogleSignInButton variant="public" callbackUrl={params.callbackUrl} /> : undefined}
       codeSignIn={companionCallbackUrl ? <CompanionSignInForm callbackUrl={companionCallbackUrl} /> : undefined}
       deniedAction={
         <SignOutButton

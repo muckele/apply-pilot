@@ -79,11 +79,12 @@ test("signup and login keep the allowlist check; login redirects approved sessio
     assert.match(source, /isEmailAllowedForAuth/);
   }
   // Signup is the one-question flow (QA-0): an approved session continues it instead of leaving.
-  assert.match(readFileSync(loginPath, "utf8"), /redirect\("\/dashboard"\)/);
+  // Login sends an approved session back to its callbackUrl, or the dashboard.
+  assert.match(readFileSync(loginPath, "utf8"), /redirect\(signInRedirectPath\(params\.callbackUrl\)\)/);
 
   const googleButtonSource = readFileSync(googleButtonPath, "utf8");
   assert.match(
     googleButtonSource,
-    /await signIn\("google", \{ redirectTo: "\/dashboard" \}\);/
+    /await signIn\("google", \{ redirectTo: signInRedirectPath\(callbackUrl\) \}\);/
   );
 });
