@@ -83,13 +83,19 @@ test("an unreviewed job shows the master-résumé estimate when its input is unc
     { score: 68, basis: "MASTER_RESUME", isCurrent: false, reviewable: true });
 });
 
-test("an estimate disappears when the job, résumé or profile changed after scoring", () => {
+// Until 2026-12-11 these older scores were hidden ("Not scored"). They are shown labelled out of
+// date (OUT_OF_DATE), never current and never reviewable.
+function outOfDate(estimate: ReturnType<typeof resolveFitEstimate>) {
+  return estimate && [estimate.score, estimate.basis, estimate.isCurrent, estimate.reviewable];
+}
+
+test("an estimate is out of date when the job, résumé or profile changed after scoring", () => {
   const job = baseJob();
   const estimate = resolveFitEstimate({
     job: { ...job, description: "Changed posting." }, resume, profile: null, currentSnapshotReviewedAnalysisId: null,
     latestAnalysis: { id: "analysis-1", inputHash: plainHash(job, 0), evidenceSnapshotId: null, output: output(68), createdAt: new Date() }
   });
-  assert.equal(estimate, null);
+  assert.deepEqual(outOfDate(estimate), [68, "OUT_OF_DATE", false, false]);
 });
 
 test("an analysis bound to the current reviewed evidence is the current estimate", () => {
@@ -121,25 +127,26 @@ test("a review that added no facts keeps the estimate it reviewed, labelled and 
     { score: 68, basis: "MASTER_RESUME_NO_NEW_FACTS", isCurrent: false, reviewable: false });
 });
 
-test("a review that added facts never carries the older estimate forward", () => {
+test("a review that added facts never carries the older estimate forward as current", () => {
   const before = baseJob();
   const job = baseJob({ currentEvidenceSnapshotId: "snapshot-1", evidenceSnapshotGeneration: 1, currentEvidenceSnapshot: snapshot([attestedFact]) });
-  assert.equal(resolveFitEstimate({
+  assert.deepEqual(outOfDate(resolveFitEstimate({
     job, resume, profile: null, currentSnapshotReviewedAnalysisId: "analysis-1",
     latestAnalysis: { id: "analysis-1", inputHash: plainHash(before, 0), evidenceSnapshotId: null, output: output(68), createdAt: new Date() }
-  }), null);
+  })), [68, "OUT_OF_DATE", false, false]);
 });
 
 test("an empty review carries forward only the exact analysis it reviewed, on unchanged inputs", () => {
   const before = baseJob();
   const job = baseJob({ currentEvidenceSnapshotId: "snapshot-1", evidenceSnapshotGeneration: 1, currentEvidenceSnapshot: snapshot([]) });
   const latestAnalysis = { id: "analysis-1", inputHash: plainHash(before, 0), evidenceSnapshotId: null, output: output(68), createdAt: new Date() };
-  assert.equal(resolveFitEstimate({ job, resume, profile: null, currentSnapshotReviewedAnalysisId: "analysis-other", latestAnalysis }), null);
-  assert.equal(resolveFitEstimate({ job: { ...job, title: "Changed title" }, resume, profile: null, currentSnapshotReviewedAnalysisId: "analysis-1", latestAnalysis }), null);
-  assert.equal(resolveFitEstimate({
+  const stale = [68, "OUT_OF_DATE", false, false];
+  assert.deepEqual(outOfDate(resolveFitEstimate({ job, resume, profile: null, currentSnapshotReviewedAnalysisId: "analysis-other", latestAnalysis })), stale);
+  assert.deepEqual(outOfDate(resolveFitEstimate({ job: { ...job, title: "Changed title" }, resume, profile: null, currentSnapshotReviewedAnalysisId: "analysis-1", latestAnalysis })), stale);
+  assert.deepEqual(outOfDate(resolveFitEstimate({
     job, resume: { ...resume, updatedAt: new Date("2026-11-02T00:00:00.000Z") }, profile: null,
     currentSnapshotReviewedAnalysisId: "analysis-1", latestAnalysis
-  }), null);
+  })), stale);
 });
 
 test("legacy or invalid outputs are never shown as an estimate", () => {

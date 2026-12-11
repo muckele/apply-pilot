@@ -1,3 +1,4 @@
+import { comparableEvidenceText } from "@/lib/ai/evidence-text";
 import { JOB_MATCH_PROMPT_VERSION } from "@/lib/ai/job-match-version";
 import { hasEvidenceNegationCue } from "@/lib/evidence-negation";
 import { isRequirementLine } from "@/lib/job-sources/requirement-lines";
@@ -251,22 +252,73 @@ function countLinesToLink(acceptedFacts: readonly AcceptedEvidenceFact[], earlie
 // Same linking as the Match tab's checklist, so both show the same requirements as not checked.
 // The checklist already leaves out lines that cannot be requirements (a heading, pay line or
 // learning goal an older import stored), so each item's id comes from its own ref. Also left out:
-// requirements the owner already answered with a line, so a rescore that again leaves one
-// unchecked does not ask about it a second time.
+// requirements the owner already answered with a line, or an earlier score found on the résumé
+// (skip), so a rescore that leaves one unchecked does not ask about it a second time.
 function readUncheckedRequirements(
   analysisId: string | null,
   output: unknown,
   job: { requirements: readonly string[]; description?: string | null } | undefined,
-  answered: ReadonlySet<string>
+  skip: ReadonlySet<string>
 ): EvidenceReviewGap[] {
   if (!analysisId || !job || !isCurrentAnalysisOutput(output)) return [];
   return buildRequirementChecklist(job.requirements, output, { description: job.description ?? null }).items
     .flatMap((item) => {
       const id = requirementIdForJobRef(item.jobRef);
-      return item.status === "not_assessed" && item.requirement.trim() && id && !answered.has(id)
+      return item.status === "not_assessed" && item.requirement.trim() && id && !skip.has(id)
         ? [Object.freeze({ id, requirement: item.requirement.trim(), jobRef: item.jobRef, missingKeywords: [] })]
         : [];
     });
+}
+
+const RESUME_FIELDS = ["rawText", "summary", "skills", "achievements", "workHistory", "projects", "education", "certifications"] as const;
+
+function textLeaves(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(textLeaves);
+  return isRecord(value) ? Object.values(value).flatMap(textLeaves) : [];
+}
+
+function citationsOf(value: unknown): Array<{ ref: string; excerpt: string; ownerAttested: boolean }> {
+  return Array.isArray(value)
+    ? value.flatMap((item) => isRecord(item) && typeof item.ref === "string" && typeof item.excerpt === "string"
+      ? [{ ref: item.ref, excerpt: item.excerpt, ownerAttested: item.provenance === "OWNER_ATTESTED" }]
+      : [])
+    : [];
+}
+
+// Production 2026-12-11: a re-score doesn't check every requirement each time, and step 2 asked
+// about one the first score had found on the résumé. A listed requirement an earlier score of this
+// job found there isn't asked again while the latest score leaves it unchecked: an earlier match
+// cited it by its own ref, quoting text still in that requirement, with résumé lines that are all
+// still on the résumé, and no gap in that score cited it. A match citing one of the owner's lines
+// doesn't count: a saved line already keeps its requirement from being asked, a removed one shouldn't.
+function shownOnResumeBefore(
+  outputs: readonly unknown[] | undefined,
+  requirements: readonly string[] | undefined,
+  resume: Record<string, unknown>
+): Set<string> {
+  const shown = new Set<string>();
+  if (!outputs?.length || !requirements) return shown;
+  const resumeText = comparableEvidenceText(RESUME_FIELDS.flatMap((field) => textLeaves(resume[field])).join("\n"));
+  for (const output of outputs) {
+    if (!isCurrentAnalysisOutput(output) || !Array.isArray(output.factualMatches)) continue;
+    const gapIds = new Set(readGaps(output).map((gap) => requirementIdForJobRef(gap.jobRef)));
+    for (const match of output.factualMatches) {
+      if (!isRecord(match)) continue;
+      const applicant = citationsOf(match.applicantEvidence);
+      const onResume = applicant.length > 0 && applicant.every((citation) => !citation.ownerAttested &&
+        citation.ref.startsWith("resume.") && resumeText.includes(comparableEvidenceText(citation.excerpt)));
+      if (!onResume) continue;
+      for (const citation of citationsOf(match.jobEvidence)) {
+        const index = citation.ref.match(/^job\.requirements\[(\d+)\]$/u)?.[1];
+        const requirement = index === undefined ? undefined : requirements[Number(index)];
+        const id = requirementIdForJobRef(citation.ref);
+        if (requirement !== undefined && id && !gapIds.has(id) &&
+          comparableEvidenceText(requirement).includes(comparableEvidenceText(citation.excerpt))) shown.add(id);
+      }
+    }
+  }
+  return shown;
 }
 
 // A gap the match cited from a stored line that is not a requirement (a learning goal or heading
@@ -296,6 +348,10 @@ export function buildEvidenceCorrectionReview(input: {
   // one saved review (so every saved line came from it). It places lines saved with an older
   // "gap:<n>" origin; without it those lines' requirements are still asked.
   earlierReviewOutput?: unknown;
+  // Earlier scores of this job, newest first. A requirement one of them found on the résumé isn't
+  // asked as unchecked again (shownOnResumeBefore). The save leaves them out, so its list is never
+  // shorter than the page's and every answer the page allowed still validates.
+  earlierMatchOutputs?: readonly unknown[];
 }): EvidenceCorrectionReview {
   const resume = isRecord(input.resume) ? input.resume : {};
   const earlierGaps = readGaps(input.earlierReviewOutput);
@@ -329,7 +385,8 @@ export function buildEvidenceCorrectionReview(input: {
       const id = requirementIdForJobRef(gap.jobRef);
       return (!id || !answered.has(id)) && !citesNonRequirement(gap, input.job?.requirements);
     }),
-    uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job, answered),
+    uncheckedRequirements: readUncheckedRequirements(input.analysisId, input.analysisOutput, input.job,
+      new Set([...answered, ...shownOnResumeBefore(input.earlierMatchOutputs, input.job?.requirements, resume)])),
     savedLinesToLink: countLinesToLink(input.acceptedFacts ?? [], earlierGaps)
   });
 }

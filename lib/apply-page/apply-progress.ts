@@ -23,8 +23,10 @@ export function applyStepHeading(step: ApplyStepNumber): string {
 
 export type ApplyProgressInput = {
   hasMasterResume: boolean;
-  /** The job has a shown fit estimate (any basis). */
+  /** The job has a shown fit estimate (any basis but OUT_OF_DATE). */
   hasCurrentMatch: boolean;
+  /** The shown estimate is out of date (basis OUT_OF_DATE): step 1 says Update my score. */
+  matchOutOfDate?: boolean;
   /** That estimate is bound to the user's saved review (basis REVIEWED_EVIDENCE). */
   reviewSaved: boolean;
   resumeAttached: boolean;
@@ -65,6 +67,7 @@ const FILLED_NOW = "Filled. Check the form in the other tab, finish anything lef
 const STOPPED_NOW = "This application was stopped. Prepare it again to start over.";
 const OUT_OF_DATE_NOW = "Your résumé or cover letter changed after Prepare. Press Prepare again.";
 const ON_YOUR_OWN_NOW = "Apply on your own with your documents: open Apply on my own.";
+const UPDATE_MATCH_NOW = "Update my score";
 
 // Runs that are prepared or further along. CANCELLED is handled before this (it sends the user back to step 4).
 const PREPARED_STATES: ReadonlySet<string> = new Set([
@@ -133,7 +136,9 @@ export function deriveApplyProgress(input: ApplyProgressInput): ApplyProgress {
             ? OUT_OF_DATE_NOW
           : current === 5 && input.run
             ? applyStepNow(input.run)
-            : NOW_TEXT[current],
+            : current === 1 && input.matchOutOfDate
+              ? UPDATE_MATCH_NOW
+              : NOW_TEXT[current],
     next: nextNumber ? APPLY_STEP_NAMES[nextNumber] : null,
     applyOnYourOwn,
   };

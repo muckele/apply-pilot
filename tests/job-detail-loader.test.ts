@@ -4,6 +4,7 @@ import test from "node:test";
 
 import { prisma } from "@/lib/prisma";
 import { buildCurrentJobMatchContext, currentJobMatchInputHash } from "@/lib/jobs/current-job-match";
+import { JOB_MATCH_PROMPT_VERSION } from "@/lib/ai/job-match-version";
 import { loadJobDetail } from "@/lib/jobs/job-detail";
 
 const userId = "user-synthetic-alex-rivera";
@@ -36,14 +37,14 @@ function analysisRow(confidenceScore: unknown, inputHash: string) {
   };
 }
 
-function stubPrisma(options: { job: boolean; analysis?: unknown; application?: unknown }) {
+function stubPrisma(options: { job: boolean; analysis?: unknown; analyses?: unknown[]; jobRow?: unknown; application?: unknown }) {
   const p = prisma as unknown as Record<string, Record<string, unknown>>;
   const originals: Array<[Record<string, unknown>, string, unknown]> = [];
   const stub = (model: string, method: string, value: unknown) => {
     originals.push([p[model], method, p[model][method]]);
     p[model][method] = async () => value;
   };
-  stub("jobPosting", "findFirst", options.job ? jobRow : null);
+  stub("jobPosting", "findFirst", options.job ? options.jobRow ?? jobRow : null);
   stub("resume", "findFirst", resumeRow);
   stub("userProfile", "findUnique", null);
   stub("resumeVersion", "findMany", []);
@@ -51,7 +52,7 @@ function stubPrisma(options: { job: boolean; analysis?: unknown; application?: u
   stub("application", "findUnique", options.application ?? null);
   stub("applicationEvent", "findFirst", null);
   stub("contact", "findMany", []);
-  stub("aIAnalysis", "findFirst", options.analysis ?? null);
+  stub("aIAnalysis", "findMany", options.analyses ?? (options.analysis ? [options.analysis] : []));
   return () => { for (const [target, method, value] of originals) target[method] = value; };
 }
 
@@ -124,4 +125,32 @@ test("the loader carries no field nothing reads", async () => {
     assert.ok(detail);
     assert.equal("readOnlyGaps" in detail, false, "step 2's list replaced the read-only gaps");
   } finally { restore(); }
+});
+
+test("step 2 doesn't ask again about a requirement an earlier score found on your résumé", async () => {
+  const job = {
+    ...jobRow, requirements: ["Built TypeScript services", "Kubernetes operations"],
+    currentEvidenceSnapshotId: null, evidenceSnapshotGeneration: 0, currentEvidenceSnapshot: null
+  };
+  const inputHash = currentJobMatchInputHash(buildCurrentJobMatchContext({ job: job as never, resume: resumeRow as never, profile: null }).matchInput);
+  const output = (factualMatches: unknown[]) => ({
+    contractVersion: "3", promptVersion: JOB_MATCH_PROMPT_VERSION, overallFitScore: 70, factualMatches, requirementGaps: []
+  });
+  const row = (id: string, factualMatches: unknown[]) => ({
+    id, inputHash, model: "m", promptVersion: JOB_MATCH_PROMPT_VERSION, evidenceSnapshotId: null,
+    output: output(factualMatches), createdAt: new Date("2026-11-02T00:00:00.000Z")
+  });
+  const earlier = row("analysis-1", [{
+    claim: "Submitted applicant evidence matches job evidence for TypeScript.",
+    applicantEvidence: [{ ref: "resume.rawText", excerpt: "Built TypeScript services at Example Corp.", provenance: "SUBMITTED_RESUME" }],
+    jobEvidence: [{ ref: "job.requirements[0]", excerpt: "Built TypeScript services" }]
+  }]);
+  const unchecked = async (analyses: unknown[]) => {
+    const restore = stubPrisma({ job: true, jobRow: job, analyses });
+    try {
+      return (await loadJobDetail(userId, "job-1"))?.evidenceReview?.uncheckedRequirements.map((item) => item.id);
+    } finally { restore(); }
+  };
+  assert.deepEqual(await unchecked([row("analysis-2", [])]), ["requirement:0", "requirement:1"]);
+  assert.deepEqual(await unchecked([row("analysis-2", []), earlier]), ["requirement:1"]);
 });

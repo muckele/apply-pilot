@@ -31,6 +31,7 @@ import {
 import { PublicApiError } from "@/lib/api-errors";
 import { logger } from "@/lib/monitoring/logger";
 import type { JobMatchReviewedEvidence } from "@/lib/jobs/evidence-snapshot-contracts";
+import { ownerFactSaysLacking } from "@/lib/jobs/owner-fact-cleanup";
 
 // Result contract remains v3; prompt/cache revision 3.4 adds durable reviewed
 // evidence while retaining evidence-scoped gaps and illustrative-example guards.
@@ -903,6 +904,25 @@ function keywordIsInBothQuotes(match: JobMatchModelFactualMatch, keyword: string
   return includesKeyword(match.applicantEvidence, keyword) && includesKeyword(match.jobEvidence, keyword);
 }
 
+// Production 2026-12-11: the owner answered 12 requirements in step 2 in their own words, and the
+// 10 answers that didn't repeat a word of their requirement were dropped here. A line saved as the
+// answer to a listed requirement (answersRequirement) may say it in other words, so a match that
+// cites the line and that requirement needs its keyword only in the requirement. Gemini still
+// judges whether the line supports it, and a line that says the owner lacks it never counts.
+function keywordIsInAnsweredRequirement(input: MatchInput, match: JobMatchModelFactualMatch, keyword: string) {
+  return match.applicantEvidence.some((citation) => {
+    const index = citation.ref.match(/^reviewedEvidence\.facts\[(\d+)\]$/u)?.[1];
+    const fact = index === undefined ? undefined : input.reviewedEvidence?.facts[Number(index)];
+    if (!fact?.answersRequirement || ownerFactSaysLacking(fact.fact)) return false;
+    const answered = fact.answersRequirement.ref;
+    return match.jobEvidence.some((job) => job.ref === answered && containsWholeKeyword(job.excerpt, keyword));
+  });
+}
+
+function keywordIsSupported(input: MatchInput, match: JobMatchModelFactualMatch, keyword: string) {
+  return keywordIsInBothQuotes(match, keyword) || keywordIsInAnsweredRequirement(input, match, keyword);
+}
+
 export type JobMatchOutputRepair = {
   action: "DROPPED_KEYWORD" | "DROPPED_FACTUAL_MATCH";
   validationCode: "UNSUPPORTED_MATCHED_KEYWORD";
@@ -927,7 +947,7 @@ function dropUnsupportedMatchedKeywords(
   const repairs: JobMatchOutputRepair[] = [];
   const factualMatches = output.factualMatches.flatMap((match, matchIndex) => {
     const supportedKeywords = match.supportedKeywords.filter((keyword, keywordIndex) => {
-      if (keywordIsInBothQuotes(match, keyword)) return true;
+      if (keywordIsSupported(input, match, keyword)) return true;
       repairs.push({
         action: "DROPPED_KEYWORD",
         validationCode: "UNSUPPORTED_MATCHED_KEYWORD",
@@ -958,7 +978,7 @@ export function normalizeJobMatchOutput(
   for (const [matchIndex, match] of output.factualMatches.entries()) {
     validateFactualMatchEvidence(input, match, matchIndex);
     for (const [keywordIndex, keyword] of match.supportedKeywords.entries()) {
-      if (!keywordIsInBothQuotes(match, keyword)) {
+      if (!keywordIsSupported(input, match, keyword)) {
         semanticFailure(
           "UNSUPPORTED_MATCHED_KEYWORD",
           `factualMatches[${matchIndex}].supportedKeywords[${keywordIndex}]`,

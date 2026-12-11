@@ -46,7 +46,9 @@ export function applyProgressFromFacts(facts: ApplyProgressFacts): ApplyProgress
 export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyProgressInput {
   return {
     hasMasterResume: facts.hasMasterResume,
-    hasCurrentMatch: facts.estimateBasis !== null,
+    // An out-of-date score is shown, but step 1 stays current to update it.
+    hasCurrentMatch: facts.estimateBasis !== null && facts.estimateBasis !== "OUT_OF_DATE",
+    matchOutOfDate: facts.estimateBasis === "OUT_OF_DATE",
     reviewSaved: facts.estimateBasis === "REVIEWED_EVIDENCE" && !facts.linesToLink,
     resumeAttached: facts.documents.resume === "ready",
     coverAttached: facts.documents.cover === "ready",

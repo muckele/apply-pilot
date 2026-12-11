@@ -171,13 +171,14 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
         <section className="feed-list" aria-label="Jobs">
           {feed.visible.length ? (
             <ol className="feed-list-items">
-              {feed.visible.map(({ job, score }) => {
+              {feed.visible.map(({ job, score, estimate }) => {
                 const view = buildJobDetailView(job);
                 return (
                   <li key={job.id}>
                     <FeedCard job={{
                       id: view.id, title: view.title, company: view.company, location: view.location, workStyle: view.workStyle,
                       salary: view.salary, postedAge: view.postedAge, source: view.source, score,
+                      scoreOutOfDate: estimate?.basis === "OUT_OF_DATE",
                       href: feedHref(filters, { job: job.id }, { keepJob: true }),
                       selected: selected?.job.id === job.id,
                       trackerStatus: job.applications[0] ? formatApplicationStatus(job.applications[0].status) : null,

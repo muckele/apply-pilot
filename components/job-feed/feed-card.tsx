@@ -8,6 +8,8 @@ import type { JobHeaderView } from "@/lib/jobs/job-view-types";
 
 export type FeedCardView = JobHeaderView & {
   score: number | null;
+  /** The score is from before the lines, résumé or job changed (basis OUT_OF_DATE). */
+  scoreOutOfDate?: boolean;
   href: string;
   selected: boolean;
   trackerStatus: string | null;
@@ -39,7 +41,7 @@ export function FeedCard({ job }: { job: FeedCardView }) {
         </div>
       </div>
       <div className="feed-card-fit">
-        <FitBadge score={job.score} />
+        <FitBadge score={job.score} outOfDate={job.scoreOutOfDate} />
         {job.score === null ? (
           <div className="feed-card-score">
             <ScoreJobButton jobId={job.id} label="Score" variant="secondary" />
