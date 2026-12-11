@@ -2,11 +2,14 @@ import { LogIn } from "lucide-react";
 
 import { GoogleMark } from "@/components/google-mark";
 import { signIn } from "@/lib/auth";
+import { signInRedirectPath } from "@/lib/sign-in-redirect";
 
 export function GoogleSignInButton({
+  callbackUrl,
   disabled = false,
   variant = "product"
 }: {
+  callbackUrl?: string | string[];
   disabled?: boolean;
   variant?: "product" | "public";
 }) {
@@ -14,7 +17,7 @@ export function GoogleSignInButton({
     <form
       action={async () => {
         "use server";
-        await signIn("google", { redirectTo: "/dashboard" });
+        await signIn("google", { redirectTo: signInRedirectPath(callbackUrl) });
       }}
     >
       <button
