@@ -4,7 +4,6 @@ import test from "node:test";
 import React from "react";
 
 import { ExperienceStep, type ExperienceStepProps } from "@/components/apply-page/experience-step";
-import type { DocumentCreationQuote } from "@/lib/jobs/document-creation-plan";
 import { buildEvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-review";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
 import { createDomHarness } from "@/tests/fixtures/dom-harness";
@@ -43,17 +42,13 @@ function review(options: { requirementList?: string[]; gapIndexes?: number[] } =
   });
 }
 
-const quote: DocumentCreationQuote = {
-  provider: "gemini", model: "gemini-3.8-flash", promptVersion: "12", jobMatchMicros: 72_720, resumeMicros: 64_500, coverMicros: 47_250
-};
-
 function props(overrides: Partial<ExperienceStepProps> = {}): ExperienceStepProps {
   return {
     jobId: "job-1",
     review: review(),
     hasValidCurrentSnapshot: false,
     matchBoundToReview: false,
-    quote,
+    beforeRun: async () => true,
     draftKey: DRAFT_KEY,
     generationAvailable: true,
     ...overrides
@@ -76,7 +71,7 @@ function savedResponse(isCurrent = true) {
 }
 
 // The real match route answers an unconfirmed request with 428 and its maximum; nothing runs until
-// the request comes back with x-ai-cost-confirmed.
+// the request comes back with x-ai-cost-confirmed. The Apply page sends it on its one request (D037).
 function apiStub(calls: Call[], options: { save?: () => Response | Promise<Response>; matchMaximum?: number } = {}) {
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -173,7 +168,7 @@ test("a placeholder is flagged under its box before any request", async () => {
     const describedBy = (textarea(harness, "Current Quenby certification").getAttribute("aria-describedby") ?? "").split(" ");
     assert.equal(describedBy.some((id) => id && harness.window.document.getElementById(id)?.contains(problems[0]!)), true, "the box names its problem");
     assert.equal(box(harness, "Working knowledge of SQL").querySelector("[data-problem]") === null, true, "only the box with the problem");
-    assert.equal(harness.button("Update my score · about 8¢").disabled, true);
+    assert.equal(harness.button("Update my score").disabled, true);
     assert.equal(blockedReason(harness), 'Fix the line for "Current Quenby certification" first.');
     assert.equal(calls.length, 0);
   } finally {
@@ -192,16 +187,16 @@ test("a 201-character line shows the limit and blocks Update", async () => {
     assert.match(sql.textContent ?? "", /201\/200/u);
     assert.match(sql.querySelector("[data-problem]")?.textContent ?? "", /200 characters/u);
     await harness.check(tick(harness));
-    assert.equal(harness.button("Update my score · about 8¢").disabled, true);
+    assert.equal(harness.button("Update my score").disabled, true);
     assert.equal(blockedReason(harness), 'Fix the line for "Working knowledge of SQL" first.');
     await harness.type(textarea(harness, "Working knowledge of SQL"), line);
     assert.match(sql.textContent ?? "", /200\/200/u);
     assert.equal(sql.querySelector("[data-problem]") === null, true);
-    assert.equal(harness.button("Update my score · about 8¢").disabled, false);
+    assert.equal(harness.button("Update my score").disabled, false);
     // Only the length counts: two sentences, U.S. and e.g. are fine.
     await harness.type(textarea(harness, "Working knowledge of SQL"), "I wrote SQL reports for U.S. teams, e.g. finance. I tuned queries.");
     assert.equal(sql.querySelector("[data-problem]") === null, true);
-    assert.equal(harness.button("Update my score · about 8¢").disabled, false);
+    assert.equal(harness.button("Update my score").disabled, false);
     assert.equal(calls.length, 0);
   } finally {
     await harness.close();
@@ -220,13 +215,13 @@ test("the truth tick is required for a new line and a changed saved line", async
     await harness.check(tick(harness), false);
     const saved = harness.container.querySelector("fieldset[data-saved-line]")!;
     await harness.click([...saved.querySelectorAll("label")].find((node) => node.textContent === "Change")?.querySelector("input"));
-    assert.equal(harness.button("Update my score · about 8¢").disabled, true);
+    assert.equal(harness.button("Update my score").disabled, true);
     assert.equal(blockedReason(harness), `Fix the line for "${SAVED_FACT}" first.`);
     await harness.type(saved.querySelector("textarea"), "Led the 2025 vendor consolidation for three regions.");
     assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
     await harness.click([...saved.querySelectorAll("label")].find((node) => node.textContent === "Remove")?.querySelector("input"));
     assert.equal(blockedReason(harness), null, "Remove needs no tick");
-    assert.equal(harness.button("Update my score · about 8¢").disabled, false);
+    assert.equal(harness.button("Update my score").disabled, false);
   } finally {
     await harness.close();
   }
@@ -241,16 +236,11 @@ test("Update my score sends exactly save then match", async () => {
     await harness.click([...vendor.querySelectorAll("button")].find((node) => node.textContent === "It's on my résumé"));
     await harness.type(vendor.querySelector("select"), RESUME_LINE);
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.waitForText(/could cost up to \$0\.07272/u);
-    // What the re-score actually sends (lib/ai/job-match.ts), so the question can stand for consent.
-    assert.match(harness.text(), /Sends this job, your résumé, your job preferences from your profile \(such as target roles, locations and salary\) and the lines you added for this job to Google Gemini to update your score\./u);
-    assert.equal(calls.length, 0, "nothing is sent before the in-page Confirm");
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Your lines were saved and your score was updated\./u);
-    // The first match request is the server's cost check (428, nothing runs); the one that scores
-    // carries the header.
-    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", null], ["match", "true"]]);
+    // One click, no in-page question: the match request carries the consent the user gave once.
+    assert.equal(harness.container.querySelector('[role="group"]'), null);
+    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", "true"]]);
     const body = calls[0]!.body as { requestId: string; decisions: Array<Record<string, unknown>>; acceptedFactActions: unknown[] };
     assert.deepEqual(body.decisions, [
       { gapId: "gap:0", kind: "OWNER_ATTESTATION", attestedFact: "Earned the Quenby certification in 2024.", ownerAttested: true, reuseScope: "JOB_ONLY", masterProfileOptIn: false },
@@ -276,8 +266,7 @@ test("a changed saved line is sent as an attested replacement", async () => {
     await harness.click([...saved.querySelectorAll("label")].find((node) => node.textContent === "Change")?.querySelector("input"));
     await harness.type(saved.querySelector("textarea"), "Led the 2025 vendor consolidation for three regions.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/score was updated/u);
     const body = calls[0]!.body as { acceptedFactActions: unknown[] };
     assert.deepEqual(body.acceptedFactActions, [{
@@ -296,9 +285,8 @@ test("with nothing to add the button re-scores, saving the review only when none
       await harness.render(React.createElement(ExperienceStep, props()));
       assert.equal(blockedReason(harness), null);
       await harness.click(harness.button("Nothing to add · update my score"));
-      await harness.click(harness.button("Confirm"));
-      await harness.waitForText(/Your score was updated\./u);
-      assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", null], ["match", "true"]]);
+        await harness.waitForText(/Your score was updated\./u);
+      assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", "true"]]);
     } finally {
       await harness.close();
     }
@@ -309,10 +297,9 @@ test("with nothing to add the button re-scores, saving the review only when none
       // A saved review whose shown score isn't on it (a score from before its lines were linked):
       // pressing updates the score, so it says so rather than "Nothing to add".
       await harness.render(React.createElement(ExperienceStep, props({ hasValidCurrentSnapshot: true })));
-      await harness.click(harness.button("Update my score · about 8¢"));
-      await harness.click(harness.button("Confirm"));
-      await harness.waitForText(/Your score was updated\./u);
-      assert.deepEqual(significant(calls), [["match", null], ["match", "true"]], "the saved review is already in force");
+      await harness.click(harness.button("Update my score"));
+        await harness.waitForText(/Your score was updated\./u);
+      assert.deepEqual(significant(calls), [["match", "true"]], "the saved review is already in force");
     } finally {
       await harness.close();
     }
@@ -327,24 +314,22 @@ test("a match already tied to the saved review shows Done until something change
     assert.equal(harness.maybeButton(/update my score/iu) === undefined, true);
     await harness.type(textarea(harness, "Working knowledge of SQL"), "Wrote SQL reports for the service desk.");
     assert.equal(harness.container.querySelector("[data-experience-done]") === null, true);
-    assert.ok(harness.button("Update my score · about 8¢"));
+    assert.ok(harness.button("Update my score"));
   } finally {
     await harness.close();
   }
 });
 
-test("Cancel sends no match request", async () => {
+test("declining the Gemini notice sends nothing", async () => {
   const { harness, calls } = setup();
   try {
-    await harness.render(React.createElement(ExperienceStep, props()));
+    await harness.render(React.createElement(ExperienceStep, props({ beforeRun: async () => false })));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.waitForText(/could cost up to/u);
-    await harness.click(harness.button("Cancel"));
-    await harness.waitForText(/Canceled\. Nothing was sent and nothing was charged\./u);
+    await harness.click(harness.button("Update my score"));
+    await harness.waitForText(/^Nothing was sent\.$|Nothing was sent\./u);
     assert.equal(calls.length, 0);
-    assert.equal(harness.button("Update my score · about 8¢").disabled, false);
+    assert.equal(harness.button("Update my score").disabled, false);
     assert.equal(textarea(harness, "Current Quenby certification").value, "Earned the Quenby certification in 2024.");
   } finally {
     await harness.close();
@@ -373,8 +358,7 @@ test("drafts survive a remount and are cleared after success", async () => {
     assert.equal(tick(harness).checked, false, "the truth tick is never kept");
 
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/score was updated/u);
     assert.equal(storedDrafts(harness), null);
     assert.equal(textarea(harness, "Current Quenby certification").value, "");
@@ -395,10 +379,9 @@ test("a throwing storage still lets you update", async () => {
     assert.match(box(harness, "Current Quenby certification").textContent ?? "", /Not kept between visits on this browser/u);
     assert.doesNotMatch(harness.text(), /Saved on this computer/u);
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Your lines were saved and your score was updated\./u);
-    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", null], ["match", "true"]]);
+    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", "true"]]);
   } finally {
     await harness.close();
   }
@@ -413,12 +396,9 @@ test("a double click sends one save and one match", async () => {
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    const button = harness.button("Update my score · about 8¢");
+    const button = harness.button("Update my score");
     await harness.click(button);
     await harness.click(button);
-    await harness.waitForText(/could cost up to/u);
-    assert.equal(harness.container.querySelectorAll('[role="group"]').length, 1, "one question");
-    await harness.click(harness.button("Confirm"));
     // A slow network: the save is still in flight.
     await harness.click(button);
     await harness.click(button);
@@ -444,9 +424,8 @@ test("a stale review keeps drafts and asks to reload", async () => {
       await harness.render(React.createElement(ExperienceStep, props()));
       await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
       await harness.check(tick(harness));
-      await harness.click(harness.button("Update my score · about 8¢"));
-      await harness.click(harness.button("Confirm"));
-      await harness.waitForText(/changed in another tab/u);
+      await harness.click(harness.button("Update my score"));
+        await harness.waitForText(/changed in another tab/u);
       assert.match(harness.text(), new RegExp(STALE_TEXT.replace(/[.']/gu, "."), "u"));
       assert.deepEqual(significant(calls), [["evidence-snapshots", null]], "no re-score");
       assert.equal(textarea(harness, "Current Quenby certification").value, "Earned the Quenby certification in 2024.");
@@ -473,13 +452,11 @@ test("a 422 shows the server's message under the step and keeps the request ID f
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Keep each line to 200 characters or fewer\./u);
     assert.equal(calls.length, 1);
     assert.equal(storedDrafts(harness) !== null, true, "drafts are kept");
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/score was updated/u);
     const [first, second] = calls.filter((call) => call.url.endsWith("/evidence-snapshots")).map((call) => (call.body as { requestId: string }).requestId);
     assert.equal(first, second, "the same answers reuse the same request ID");
@@ -512,21 +489,19 @@ test("a draft whose requirement disappeared is dropped with a notice", async () 
   }
 });
 
-test("window.confirm is never called", async () => {
-  // The server's maximum is above the quote, so the match asks again: in the page as well.
+test("window.confirm is never called, and no price shows", async () => {
   const calls: Call[] = [];
   const { harness, windowConfirms } = setup({ calls, fetch: apiStub(calls, { matchMaximum: 100_000 }) });
   try {
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
-    await harness.waitForText(/more than the \$0\.07272 you approved/u);
-    await harness.click(harness.button("Confirm"));
+    assert.doesNotMatch(harness.text(), /¢|\$|\bcost\b|charged/u);
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/score was updated/u);
     assert.deepEqual(windowConfirms, []);
-    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", null], ["match", "true"]]);
+    assert.doesNotMatch(harness.text(), /¢|\$|\bcost\b|charged/u);
+    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", "true"]]);
   } finally {
     await harness.close();
   }
@@ -545,9 +520,8 @@ test("a failed re-score after a save says the lines were saved and clears the dr
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
-    await harness.waitForText(/Your lines were saved, but your score wasn't updated\. Gemini is busy\. You weren't charged for this step\./u);
+    await harness.click(harness.button("Update my score"));
+    await harness.waitForText(/Your lines were saved, but your score wasn't updated\. Gemini is busy\./u);
     assert.equal(storedDrafts(harness), null);
     assert.equal(harness.refreshes, 1);
   } finally {
@@ -556,8 +530,9 @@ test("a failed re-score after a save says the lines were saved and clears the dr
 });
 
 // Production 2026-11-12: a re-score refused by output validation after Gemini was paid. The 502
-// carries the plain message and the recorded charge (lib/ai/job-match.ts rejectedOutputError).
-test("a paid re-score that couldn't be used says so and shows the recorded charge", async () => {
+// carries the plain message and the recorded charge (lib/ai/job-match.ts rejectedOutputError); the
+// Apply page shows the message and never the charge (D037).
+test("a re-score that couldn't be used says so, with no money in it", async () => {
   const calls: Call[] = [];
   const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -578,9 +553,9 @@ test("a paid re-score that couldn't be used says so and shows the recorded charg
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
-    await harness.waitForText(/Your lines were saved, but your score wasn't updated\. Gemini's answer couldn't be checked against your résumé, so it wasn't used\. Recorded cost: \$0\.0215\./u);
+    await harness.click(harness.button("Update my score"));
+    await harness.waitForText(/Your lines were saved, but your score wasn't updated\. Gemini's answer couldn't be checked against your résumé, so it wasn't used\./u);
+    assert.doesNotMatch(harness.text(), /¢|\$|\bcost\b|charged/u);
   } finally {
     await harness.close();
   }
@@ -615,8 +590,7 @@ test("after a save whose re-score failed, the refreshed step keeps the outcome a
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/score wasn't updated/u);
     // What router.refresh() delivers: the save invalidated the match, so nothing is reviewable yet.
     const refreshed = buildEvidenceCorrectionReview({
@@ -628,34 +602,33 @@ test("after a save whose re-score failed, the refreshed step keeps the outcome a
       }]
     });
     await harness.render(React.createElement(ExperienceStep, props({ review: refreshed, hasValidCurrentSnapshot: true })));
-    assert.match(harness.text(), /Your lines were saved, but your score wasn't updated\. Gemini is busy\. You weren't charged for this step\./u);
+    assert.match(harness.text(), /Your lines were saved, but your score wasn't updated\. Gemini is busy\./u);
     assert.match(harness.text(), /Your lines are saved\. Update my score to use them\./u);
     assert.match(harness.text(), /Earned the Quenby certification in 2024\./u);
     assert.doesNotMatch(harness.text(), /before adding lines/u);
-    assert.ok(harness.button("Update my score · about 8¢"), "the step offers the re-score itself");
+    assert.ok(harness.button("Update my score"), "the step offers the re-score itself");
   } finally {
     await harness.close();
   }
 });
 
-test("a saved review with nothing to review re-scores only, and Cancel sends nothing", async () => {
+test("a saved review with nothing to review re-scores only, and declining the notice sends nothing", async () => {
+  let agree = false;
   const { harness, calls } = setup();
   try {
     const saved = buildEvidenceCorrectionReview({
       jobId: "job-1", resumeId: "resume-1", resumeUpdatedAt: "2026-11-01T10:00:00.000Z",
       resume: { rawText: "Service operations leader." }, analysisId: null, analysisOutput: null
     });
-    await harness.render(React.createElement(ExperienceStep, props({ review: saved, hasValidCurrentSnapshot: true })));
+    await harness.render(React.createElement(ExperienceStep, props({ review: saved, hasValidCurrentSnapshot: true, beforeRun: async () => agree })));
     assert.match(harness.text(), /Your review is saved\. Update my score to continue\./u);
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.waitForText(/could cost up to/u);
-    await harness.click(harness.button("Cancel"));
-    await harness.waitForText(/Canceled\. Nothing was sent and nothing was charged\./u);
+    await harness.click(harness.button("Update my score"));
+    await harness.waitForText(/Nothing was sent\./u);
     assert.equal(calls.length, 0);
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    agree = true;
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Your score was updated\./u);
-    assert.deepEqual(significant(calls), [["match", null], ["match", "true"]], "never a save");
+    assert.deepEqual(significant(calls), [["match", "true"]], "never a save");
     assert.equal(harness.refreshes, 1);
   } finally {
     await harness.close();
@@ -667,7 +640,7 @@ test("a saved review with nothing to review re-scores only, and Cancel sends not
       resume: { rawText: "Service operations leader." }, analysisId: null, analysisOutput: null
     });
     await off.harness.render(React.createElement(ExperienceStep, props({ review: saved, hasValidCurrentSnapshot: true, generationAvailable: false })));
-    assert.equal(off.harness.button("Update my score · about 8¢").disabled, true);
+    assert.equal(off.harness.button("Update my score").disabled, true);
     assert.match(blockedReason(off.harness) ?? "", /Scoring is switched off/u);
   } finally {
     await off.harness.close();
@@ -682,7 +655,6 @@ test("Nothing to add keeps a line typed before switching to the résumé picker"
     const sql = box(harness, "Working knowledge of SQL");
     await harness.click([...sql.querySelectorAll("button")].find((node) => node.textContent === "It's on my résumé"));
     await harness.click(harness.button("Nothing to add · update my score"));
-    await harness.click(harness.button("Confirm"));
     await harness.waitForText(/Your score was updated\./u);
     assert.deepEqual(storedDrafts(harness), { "Working knowledge of SQL": { line: "Wrote SQL reports for the service desk.", resumeLine: "" } });
     assert.equal(textarea(harness, "Working knowledge of SQL").value, "Wrote SQL reports for the service desk.");
@@ -735,10 +707,9 @@ test("while the score updates after a save, the button still says Update my scor
     await harness.render(React.createElement(ExperienceStep, props()));
     await harness.type(textarea(harness, "Current Quenby certification"), "Earned the Quenby certification in 2024.");
     await harness.check(tick(harness));
-    await harness.click(harness.button("Update my score · about 8¢"));
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Updating your score…/u);
-    assert.deepEqual(scoreButtons(), ["Update my score · about 8¢"]);
+    assert.deepEqual(scoreButtons(), ["Update my score"]);
     finishMatch(json(200, { cached: false }));
     await harness.waitForText(/Your lines were saved and your score was updated\./u);
   } finally {
@@ -777,11 +748,9 @@ test("older lines waiting for their requirement: Update my score saves them once
     })));
     assert.equal(harness.container.querySelector("[data-experience-done]") === null, true, "not Done while lines wait");
     assert.equal(harness.text().includes(LINES_TO_LINK), true);
-    await harness.click(harness.button("Update my score · about 8¢"));
-    assert.equal(harness.text().includes("Apply Pilot saves your lines for this job first."), true);
-    await harness.click(harness.button("Confirm"));
+    await harness.click(harness.button("Update my score"));
     await harness.waitForText(/Your lines were saved and your score was updated\./u);
-    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", null], ["match", "true"]]);
+    assert.deepEqual(significant(calls), [["evidence-snapshots", null], ["match", "true"]]);
     const save = calls[0]?.body as { acceptedFactActions?: Array<{ factId: string; action: string }> };
     assert.deepEqual(save.acceptedFactActions?.map((item) => [item.factId, item.action]), [["fact:owner-1", "RETAIN"]]);
   } finally {

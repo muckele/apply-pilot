@@ -15,7 +15,7 @@ export { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-que
 // cover letter when the policy asks for one). So drafting needs the user's own prepared run with
 // its tailored résumé bound, and adds no charge of its own: the Gemini call reserves against the
 // hard monthly ledger like every Gemini call, and the caller passes the confirmation the user gave
-// for the job (lib/ai/browser-request.ts#fetchWithApprovedAiCost).
+// for the job (lib/ai/browser-request.ts#fetchWithAiConsent).
 //
 // Nothing is saved here. The answer packet (answer-packet-service.ts) drafts while it publishes a
 // fresh form read from the extension, passing that read's snapshot, and turns the drafts into

@@ -4,10 +4,8 @@ import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } fro
 import { useRouter } from "next/navigation";
 import { Loader2, Sparkles } from "lucide-react";
 
-import { useInPageConfirm } from "@/components/ui/in-page-confirm";
-import { fetchWithApprovedAiCost } from "@/lib/ai/browser-request";
-import { SENT_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
-import { formatCentsCeiling, formatUsdMicros, type DocumentCreationQuote } from "@/lib/jobs/document-creation-plan";
+import { fetchWithAiConsent } from "@/lib/ai/browser-request";
+import { aiErrorText, type AiErrorPayload } from "@/lib/apply-page/ai-error-text";
 import type { EvidenceCorrectionReview, EvidenceReviewGap } from "@/lib/jobs/evidence-correction-review";
 import { evidenceSnapshotSaveResponseSchema } from "@/lib/jobs/evidence-snapshot-contracts";
 import {
@@ -36,7 +34,8 @@ import {
 
 // Step 2 of the Apply page: one box per requirement (blank = skip), drafts kept in this browser
 // as you type, problems shown as you type, one truth tick, and "Update my score", which only
-// saves the lines and re-scores. Nothing reaches the server before Update.
+// saves the lines and re-scores, in one click with no price or cost question (D037). Nothing
+// reaches the server before Update.
 
 export type ExperienceStepProps = {
   jobId: string;
@@ -46,13 +45,14 @@ export type ExperienceStepProps = {
   // The shown estimate was scored on the saved review (basis REVIEWED_EVIDENCE), which is what
   // Prepare requires. Then, with nothing changed, this step is done.
   matchBoundToReview: boolean;
-  quote: DocumentCreationQuote | null;
   draftKey: string;
   // A real AI provider is configured. Without one the re-score can't run (JOB_MATCH refuses
   // local mode), so Update stays off.
   generationAvailable: boolean;
   // Unsaved lines or changes: the documents in step 3 don't include them yet.
   onPendingChanges?: (pending: boolean) => void;
+  // The one-time Gemini notice; false means the user declined, and nothing is sent.
+  beforeRun: () => Promise<boolean>;
 };
 
 const PLACEHOLDER = "If you have this, say what you did.";
@@ -66,7 +66,7 @@ type Item = { key: string; gap: EvidenceReviewGap };
 type Mode = "write" | "resume";
 type Message = { tone: "success" | "error" | "info"; text: string };
 type Phase = "asking" | "saving" | "scoring";
-type ErrorPayload = { error?: unknown; code?: unknown; billingStatus?: unknown; actualCostMicros?: unknown } | null;
+type ErrorPayload = AiErrorPayload;
 
 // Drafts are matched to requirements by their text, so they survive a re-score that renumbers them.
 function requirementKey(text: string) {
@@ -128,16 +128,6 @@ function lineProblems(line: string): string[] {
   ];
 }
 
-function errorText(json: ErrorPayload, fallback: string) {
-  const parts = [typeof json?.error === "string" ? json.error : fallback];
-  if (json?.billingStatus === "not_charged") parts.push("You weren't charged for this step.");
-  if (json?.billingStatus === "uncertain") parts.push("The charge for this step is uncertain; check AI usage before trying again.");
-  if (json?.billingStatus === "known" && typeof json.actualCostMicros === "number" && json.actualCostMicros >= 0) {
-    parts.push(`Recorded cost: ${formatUsdMicros(json.actualCostMicros)}.`);
-  }
-  return parts.join(" ");
-}
-
 // The counter, any problems, and a note when the line says you lack the requirement (it doesn't
 // block) under a box; the box points at all of them with aria-describedby.
 function LineHints({ id, line, problems, lacking = false }: { id: string; line: string; problems: string[]; lacking?: boolean }) {
@@ -155,13 +145,12 @@ export function ExperienceStep({
   review,
   hasValidCurrentSnapshot,
   matchBoundToReview,
-  quote,
   draftKey,
   generationAvailable,
-  onPendingChanges
+  onPendingChanges,
+  beforeRun
 }: ExperienceStepProps) {
   const router = useRouter();
-  const { confirm, confirmFn, dialog } = useInPageConfirm();
   const hydrated = useHydrated();
   const idPrefix = useId();
   const reviewable = Boolean(review.analysisId);
@@ -254,7 +243,7 @@ export function ExperienceStep({
       : needsTick && !attested
         ? `Tick "${TRUTH}" first.`
         : null;
-  const updateLabel = quote ? `Update my score · about ${formatCentsCeiling(quote.jobMatchMicros)}` : "Update my score";
+  const updateLabel = "Update my score";
   // "Nothing to add" only while the shown score is on this review; a saved review whose score
   // predates it (or its lines' links) is an update, not "nothing".
   const scoreBehindReview = hasValidCurrentSnapshot && !matchBoundToReview;
@@ -327,19 +316,8 @@ export function ExperienceStep({
     const sentKeys = new Set(entries.filter((entry) => entry.gapDraft.choice !== "skip").map((entry) => entry.item.key));
     let saved = false;
     try {
-      const approved = await confirm({
-        title: "Update my score?",
-        body: [
-          savesLines ? "Apply Pilot saves your lines for this job first." : null,
-          `Sends ${SENT_TO_GEMINI} to Google Gemini to update your score.`,
-          quote
-            ? `This could cost up to ${formatUsdMicros(quote.jobMatchMicros)}; the final charge is usually lower.`
-            : "Its cost is shown before anything is charged.",
-          "There is no automatic retry; an uncertain provider outcome may still be billed."
-        ].filter(Boolean).join(" ")
-      });
-      if (!approved) {
-        setMessage({ tone: "info", text: "Canceled. Nothing was sent and nothing was charged." });
+      if (!(await beforeRun())) {
+        setMessage({ tone: "info", text: "Nothing was sent." });
         return;
       }
       if (savesReview) {
@@ -357,7 +335,7 @@ export function ExperienceStep({
           }
           // A request ID already used for other answers can't be reused.
           if (response.status === 409) saveRequest.current = null;
-          setMessage({ tone: "error", text: errorText(json, "Your lines couldn't be saved. Nothing was charged.") });
+          setMessage({ tone: "error", text: aiErrorText(json, "Your lines couldn't be saved.") });
           return;
         }
         const result = evidenceSnapshotSaveResponseSchema.safeParse(json);
@@ -374,10 +352,10 @@ export function ExperienceStep({
         forgetSavedDrafts(sentKeys);
       }
       setPhase("scoring");
-      const response = await fetchWithApprovedAiCost(`/api/jobs/${jobId}/match`, { method: "POST" }, quote?.jobMatchMicros ?? 0, { confirm: confirmFn });
+      const response = await fetchWithAiConsent(`/api/jobs/${jobId}/match`, { method: "POST" });
       if (!response.ok) {
         const json = (await response.json().catch(() => null)) as ErrorPayload;
-        throw new Error(errorText(json, "Apply Pilot couldn't update your score."));
+        throw new Error(aiErrorText(json, "Apply Pilot couldn't update your score."));
       }
       setMessage({ tone: "success", text: saved && savesLines ? "Your lines were saved and your score was updated." : "Your score was updated." });
       router.refresh();
@@ -422,7 +400,6 @@ export function ExperienceStep({
               </button>
             </div>
             {blockedReason ? <p className="job-hint" data-blocked-reason>{blockedReason}</p> : null}
-            {dialog}
             {phase === "scoring" ? <p role="status" className="job-hint">Updating your score…</p> : null}
           </>
         ) : null}
@@ -537,7 +514,6 @@ export function ExperienceStep({
         <p className="job-hint" data-lines-to-link>Update your score once more so it counts the lines you saved before.</p>
       ) : null}
       {blockedReason && !done ? <p className="job-hint" data-blocked-reason>{blockedReason}</p> : null}
-      {dialog}
       {phase === "saving" || phase === "scoring" ? (
         <p role="status" className="job-hint">{phase === "saving" ? "Saving your lines…" : "Updating your score…"}</p>
       ) : null}
