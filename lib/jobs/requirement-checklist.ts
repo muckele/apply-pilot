@@ -83,16 +83,26 @@ function citedLines(matches: readonly Match[]) {
 
 const STATUS_ORDER: Record<ChecklistStatus, number> = { shown: 0, not_shown: 0, not_assessed: 1 };
 
+// A requirement that only the owner's lines for this job show; the résumé text doesn't say it.
+export function shownOnlyByYourLines(item: Pick<ChecklistItem, "status" | "resumeLines" | "yourLines">) {
+  return item.status === "shown" && !item.resumeLines.length && item.yourLines.length > 0;
+}
+
 // The match card's headline. It divides only by requirements the analysis actually checked
-// (shown or not shown); unchecked ones are counted separately, never as "missing".
-export function summarizeChecklist(counts: ChecklistCounts): { heading: string; notChecked: string | null } | null {
+// (shown or not shown); unchecked ones are counted separately, never as "missing". When some
+// requirement is shown only by the owner's lines, the headline names the lines too.
+export function summarizeChecklist(
+  counts: ChecklistCounts,
+  { withYourLines = false }: { withYourLines?: boolean } = {}
+): { heading: string; notChecked: string | null } | null {
   if (!counts.total) return null;
   const checked = counts.shown + counts.notShown;
   if (!checked) return { heading: "Apply Pilot didn't check these requirements", notChecked: null };
   const mustHaves = `must-have${checked === 1 ? "" : "s"}`;
-  if (!counts.notAssessed) return { heading: `Your résumé shows ${counts.shown} of ${checked} ${mustHaves}`, notChecked: null };
+  const shows = withYourLines ? "Your résumé and your lines show" : "Your résumé shows";
+  if (!counts.notAssessed) return { heading: `${shows} ${counts.shown} of ${checked} ${mustHaves}`, notChecked: null };
   return {
-    heading: `Your résumé shows ${counts.shown} of ${checked} checked ${mustHaves}`,
+    heading: `${shows} ${counts.shown} of ${checked} checked ${mustHaves}`,
     notChecked: `${counts.notAssessed} not checked yet`
   };
 }

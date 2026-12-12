@@ -2,7 +2,7 @@
 
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 
-import { CHECK_LABEL, CheckIcon } from "@/components/job-workspace/match-card";
+import { CheckIcon, checkLabel } from "@/components/job-workspace/match-card";
 import { countedRoleLabel } from "@/components/requirement-gap-list";
 import type { ChecklistView, EstimateView, JobDetailView, JobTab, SalaryTargetView } from "@/lib/jobs/job-view-types";
 
@@ -132,7 +132,7 @@ export function JobDetailTabs({
                     <CheckIcon status={estimate ? item.status : "not_assessed"} />
                     <div>
                       <p className="job-breakdown-requirement">{item.requirement}</p>
-                      {estimate ? <p className="job-hint">{CHECK_LABEL[item.status]}</p> : null}
+                      {estimate ? <p className="job-hint">{checkLabel(item)}</p> : null}
                       {estimate && item.status === "not_shown" && item.tenure ? (
                         <div className="job-hint" data-tenure>
                           <p>{item.tenure.summary}</p>
