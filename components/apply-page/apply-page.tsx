@@ -98,7 +98,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             <>
               <ScoreJobButton
                 jobId={jobId}
-                label="Check my match"
+                label={detail.estimate?.basis === "OUT_OF_DATE" ? "Update my score" : "Check my match"}
                 confirm={scoreConfirm.confirmFn}
                 maximumMicros={tailorServer.quote?.jobMatchMicros}
               />

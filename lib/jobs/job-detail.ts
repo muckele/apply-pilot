@@ -25,6 +25,9 @@ import { buildEstimateView, buildJobDetailView } from "@/lib/jobs/job-page-view"
 import { buildRequirementChecklist } from "@/lib/jobs/requirement-checklist";
 import { prisma } from "@/lib/prisma";
 
+// How many earlier scores step 2 reads to avoid re-asking a requirement one found on the résumé.
+const EARLIER_SCORES_READ = 5;
+
 function readConfidenceScore(output: unknown): number | null {
   if (typeof output !== "object" || output === null) return null;
   const value = (output as { confidenceScore?: unknown }).confidenceScore;
@@ -33,7 +36,7 @@ function readConfidenceScore(output: unknown): number | null {
 
 export async function loadJobDetail(userId: string, id: string) {
 
-  const [job, masterResume, profile, resumeVersions, coverLetters, application, contacts, matchAnalysis] = await Promise.all([
+  const [job, masterResume, profile, resumeVersions, coverLetters, application, contacts, matchAnalyses] = await Promise.all([
     prisma.jobPosting.findFirst({
       where: { id, userId },
       include: {
@@ -90,12 +93,15 @@ export async function loadJobDetail(userId: string, id: string) {
       take: 10,
       select: { id: true, name: true, email: true, role: true, profileUrl: true, notes: true }
     }),
-    prisma.aIAnalysis.findFirst({
+    // The latest score, and a few earlier ones for step 2 (earlierMatchOutputs).
+    prisma.aIAnalysis.findMany({
       where: { userId, jobPostingId: id, ...CURRENT_JOB_MATCH_ANALYSIS_WHERE },
       orderBy: { createdAt: "desc" },
+      take: EARLIER_SCORES_READ + 1,
       select: { id: true, inputHash: true, model: true, promptVersion: true, evidenceSnapshotId: true, output: true, createdAt: true }
     })
   ]);
+  const matchAnalysis = matchAnalyses[0] ?? null;
 
   if (!job) return null;
   const applyReturn = await loadApplyReturnState(prisma, { userId, application });
@@ -205,7 +211,8 @@ export async function loadJobDetail(userId: string, id: string) {
             : [],
           // The same job fields the save rebuilds this review from (lib/jobs/evidence-snapshots.ts).
           job: { requirements: job.requirements, description: job.description },
-          earlierReviewOutput: earlierReviewOutputFor(job)
+          earlierReviewOutput: earlierReviewOutputFor(job),
+          earlierMatchOutputs: matchAnalyses.slice(1).map((analysis) => analysis.output)
         })
       : null
   };

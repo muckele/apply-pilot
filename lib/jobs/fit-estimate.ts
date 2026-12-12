@@ -26,11 +26,16 @@ import { validFitScore } from "@/lib/jobs/fit-presentation";
 //                             The score predates that, so it is shown, but it isn't current and asks
 //                             for an update. A review may still be saved against it
 //                             (scoredOnUnlinkedLines), so it is reviewable.
+// OUT_OF_DATE                 any other score on the current prompt: the lines, résumé, profile or
+//                             job changed since. It is shown labelled out of date with Update my
+//                             score, instead of "Not scored" (production 2026-12-11: saving one
+//                             more line hid an 84 on every page). Never current, never reviewable.
 export type FitEstimateBasis =
   | "REVIEWED_EVIDENCE"
   | "MASTER_RESUME"
   | "MASTER_RESUME_NO_NEW_FACTS"
-  | "REVIEWED_EVIDENCE_LINES_UNLINKED";
+  | "REVIEWED_EVIDENCE_LINES_UNLINKED"
+  | "OUT_OF_DATE";
 
 type EstimateJob = Parameters<typeof buildCurrentJobMatchContext>[0]["job"];
 type EstimateResume = Parameters<typeof buildCurrentJobMatchContext>[0]["resume"];
@@ -108,5 +113,5 @@ export function resolveFitEstimate<T extends FitEstimateAnalysis>(input: {
     return { analysis, score, basis: "MASTER_RESUME_NO_NEW_FACTS", isCurrent: false, reviewable: false };
   }
 
-  return null;
+  return { analysis, score, basis: "OUT_OF_DATE", isCurrent: false, reviewable: false };
 }

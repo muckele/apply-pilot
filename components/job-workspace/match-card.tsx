@@ -8,13 +8,16 @@ export function fitTier(score: number) {
   return score >= 75 ? "high" : score >= 55 ? "medium" : "low";
 }
 
-export function FitBadge({ score, compact = false }: { score: number | null; compact?: boolean }) {
+export function FitBadge({ score, compact = false, outOfDate = false }: { score: number | null; compact?: boolean; outOfDate?: boolean }) {
   if (score === null) {
     return <span className="job-fit job-fit-none" title="Not scored yet">Not scored</span>;
   }
   return (
-    <span className={`job-fit job-fit-${fitTier(score)}`} title="Apply Pilot's fit estimate, not an employer score">
-      {score}%{compact ? "" : " fit"}<span className="sr-only"> (Apply Pilot&apos;s estimate)</span>
+    <span
+      className={`job-fit job-fit-${fitTier(score)}`}
+      title={outOfDate ? "Out of date: update your score on the job's page" : "Apply Pilot's fit estimate, not an employer score"}
+    >
+      {score}%{compact ? "" : " fit"}{outOfDate ? " · out of date" : ""}<span className="sr-only"> (Apply Pilot&apos;s estimate)</span>
     </span>
   );
 }
@@ -23,7 +26,8 @@ const BASIS_TEXT: Record<EstimateView["basis"], string> = {
   REVIEWED_EVIDENCE: "Includes the lines you added for this job.",
   MASTER_RESUME: "Based on your master résumé.",
   MASTER_RESUME_NO_NEW_FACTS: "Based on your master résumé; your review didn't add any lines.",
-  REVIEWED_EVIDENCE_LINES_UNLINKED: "Your lines weren't fully used in this score. Update your score to use them."
+  REVIEWED_EVIDENCE_LINES_UNLINKED: "Your lines weren't fully used in this score. Update your score to use them.",
+  OUT_OF_DATE: "Out of date: your lines, your résumé or the job changed since this score. Update it to see where you stand."
 };
 
 export function CheckIcon({ status }: { status: ChecklistStatus }) {
@@ -99,6 +103,7 @@ export function MatchCard({
       {summary?.notChecked ? (
         <p className="job-hint" data-not-checked>{summary.notChecked}. Apply Pilot couldn&apos;t judge these either way; see the full breakdown.</p>
       ) : null}
+      {estimate.basis === "OUT_OF_DATE" && showScoreButton ? scoreButton ?? <ScoreJobButton jobId={jobId} label="Update my score" /> : null}
       {onSeeBreakdown ? (
         <button type="button" className="job-link-button" onClick={onSeeBreakdown}>See full breakdown</button>
       ) : null}
