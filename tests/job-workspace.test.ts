@@ -239,3 +239,34 @@ test("an unanswered opened application asks 'Did you apply?' on the job page, an
     assert.equal(card.querySelector("[data-apply-return-yes]")?.tagName, "BUTTON");
   });
 });
+
+test("a requirement only your lines show says From your lines, and the heading counts your lines too", async () => {
+  const line = "Ran incident reviews for the platform team every week.";
+  const linesOutput = {
+    ...output,
+    factualMatches: output.factualMatches.map((match) => match.jobEvidence[0]!.ref === "job.requirements[3]"
+      ? { ...match, applicantEvidence: [{ ref: "reviewedEvidence.facts[0]", excerpt: line, provenance: "OWNER_ATTESTED" }] }
+      : match.jobEvidence[0]!.ref === "job.requirements[4]"
+        ? { ...match, applicantEvidence: [...match.applicantEvidence, { ref: "reviewedEvidence.facts[1]", excerpt: "Coached six analysts.", provenance: "OWNER_ATTESTED" }] }
+        : match)
+  };
+  const built = buildRequirementChecklist(requirements, linesOutput);
+  await withPage({ checklist: { items: built.items, counts: built.counts } }, async (harness) => {
+    const card = harness.container.querySelector("[data-match-card]")!;
+    assert.match(card.textContent ?? "", /Your résumé and your lines show 4 of 6 checked must-haves/u);
+    const rowLabel = (root: Element, requirement: string) => {
+      const row = [...root.querySelectorAll("[data-check]")].find((item) => item.textContent?.includes(requirement));
+      return row?.textContent ?? "";
+    };
+    assert.match(rowLabel(card, "Incident governance"), /From your lines/u);
+    assert.doesNotMatch(rowLabel(card, "Incident governance"), /On your résumé/u);
+    assert.match(rowLabel(card, "Coaching service professionals"), /On your résumé/u, "a requirement your résumé also shows stays On your résumé");
+    assert.match(rowLabel(card, "Enterprise service delivery"), /On your résumé/u);
+    await harness.click(harness.button("See full breakdown"));
+    const panel = harness.container.querySelector("[role=tabpanel]")!;
+    assert.match(rowLabel(panel, "Incident governance"), /From your lines/u);
+    assert.doesNotMatch(rowLabel(panel, "Incident governance"), /On your résumé/u);
+    assert.match(rowLabel(panel, "Coaching service professionals"), /On your résumé/u);
+    assert.match(rowLabel(panel, "Current Quenby certification"), /Not on your résumé/u);
+  });
+});
