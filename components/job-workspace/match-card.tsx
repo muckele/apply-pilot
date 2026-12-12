@@ -2,7 +2,7 @@ import { Check, Minus, X } from "lucide-react";
 
 import { ScoreJobButton } from "@/components/job-workspace/score-job-button";
 import type { ChecklistView, EstimateView } from "@/lib/jobs/job-view-types";
-import { summarizeChecklist, topChecklistItems, type ChecklistStatus } from "@/lib/jobs/requirement-checklist";
+import { shownOnlyByYourLines, summarizeChecklist, topChecklistItems, type ChecklistItem, type ChecklistStatus } from "@/lib/jobs/requirement-checklist";
 
 export function fitTier(score: number) {
   return score >= 75 ? "high" : score >= 55 ? "medium" : "low";
@@ -36,11 +36,16 @@ export function CheckIcon({ status }: { status: ChecklistStatus }) {
   return <Minus size={15} aria-hidden="true" />;
 }
 
-export const CHECK_LABEL: Record<ChecklistStatus, string> = {
+const CHECK_LABEL: Record<ChecklistStatus, string> = {
   shown: "On your résumé",
   not_shown: "Not on your résumé",
   not_assessed: "Not checked"
 };
+
+// A requirement only your lines for this job show isn't on your résumé, so it says where it came from.
+export function checkLabel(item: Pick<ChecklistItem, "status" | "resumeLines" | "yourLines">) {
+  return shownOnlyByYourLines(item) ? "From your lines" : CHECK_LABEL[item.status];
+}
 
 export function MatchCard({
   jobId,
@@ -71,7 +76,7 @@ export function MatchCard({
     );
   }
   const { counts } = checklist;
-  const summary = summarizeChecklist(counts);
+  const summary = summarizeChecklist(counts, { withYourLines: checklist.items.some(shownOnlyByYourLines) });
   // List the checked requirements; unchecked ones are summarised in one line, not as rows.
   const anyChecked = counts.shown + counts.notShown > 0;
   const top = topChecklistItems(anyChecked ? checklist.items.filter((item) => item.status !== "not_assessed") : checklist.items, limit);
@@ -94,7 +99,7 @@ export function MatchCard({
             <li key={`${item.jobRef ?? "item"}-${index}`} data-check={item.status} className={`job-check-${item.status}`}>
               <CheckIcon status={item.status} />
               <span>{item.requirement}</span>
-              <span className="sr-only"> — {CHECK_LABEL[item.status]}</span>
+              <span className="sr-only"> — {checkLabel(item)}</span>
             </li>
           ))}
         </ul>
