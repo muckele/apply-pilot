@@ -86,11 +86,12 @@ test("a repaired letter renders an owner fact's 'At <Org>,' fragment with I and 
   assert.deepEqual(coverLetterRemovals(final), []);
 });
 
-test("an owner fact the letter left out goes back in with the same first-person wording", () => {
+// Owner decision 2026-12-12: a saved line the letter leaves out stays out (it used to be put back).
+test("an owner fact the letter left out stays out", () => {
   const fact = "At Quenby Labs, owned onboarding through go-live.";
   const payload = withOwnerFacts(fact);
   const final = finalize(payload, syntheticCoverLetterOutput(syntheticCorrectionFlowDocumentPayload()));
-  assert.ok(final.coverLetter.includes("At Quenby Labs, I owned onboarding through go-live."), final.coverLetter);
+  assert.ok(!final.coverLetter.includes("Quenby Labs"), final.coverLetter);
 });
 
 test("a passive owner fact reads with I was, never with a bare I (D033)", () => {

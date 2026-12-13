@@ -1014,36 +1014,10 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     }).join("").replace(/\s{2,}/gu, " ").trim();
     return kept ? [kept] : [];
   });
-  let paragraphs = once.join("\n").split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean);
+  const paragraphs = once.join("\n").split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean);
 
-  // Reviewed owner facts the letter would miss go back in, verbatim, each as its own paragraph
-  // after the last paragraph that carries evidence. Live case 2026-11-16: appended to that
-  // paragraph, a put-back line read as part of whatever Gemini wrote there.
-  const reviewed: unknown = payload.reviewedEvidence?.facts;
-  const reviewedFacts = Array.isArray(reviewed) ? reviewed : [];
-  for (const [index, item] of reviewedFacts.entries()) {
-    const text = item && typeof item === "object" && typeof (item as { fact?: unknown }).fact === "string"
-      ? normalizeApplicationDocumentSourceLine((item as { fact: string }).fact) : "";
-    const ref = `reviewedEvidence.facts[${index}].fact`;
-    const parts = facts.filter((fact) => fact.ref === ref);
-    if (!text || !parts.length) continue;
-    const letter = paragraphs.join("\n\n");
-    const present = claims.some((entry) => containsWhole(letter, entry.claim) && entry.citations.some((citation) => citation.ref === ref));
-    if (present) continue;
-    const entries = [...sentenceSegmenter.segment(text)].map(({ segment }) => segment.trim()).filter(Boolean)
-      .flatMap((sentence) => {
-        const whole = bind(sentence);
-        return whole ? [whole] : splitIntoFacts(sentence) ?? [null];
-      });
-    if (!entries.length || !entries.every(Boolean)) continue;
-    const restored = (entries as ApplicationDocumentClaimEvidence[]);
-    const at = paragraphs.reduce((last, paragraph, position) =>
-      claims.some((entry) => containsWhole(paragraph, entry.claim)) ? position : last, -1);
-    if (at < 0) continue;
-    const restoredText = restored.map((entry) => entry.claim).join(" ");
-    paragraphs = [...paragraphs.slice(0, at + 1), restoredText, ...paragraphs.slice(at + 1)];
-    claims.push(...restored);
-  }
+  // Owner decision 2026-12-12: a saved line the letter leaves out stays out. Until then each one
+  // went back in as its own paragraph, and with 13 saved lines the letter read as a list of them.
 
   // Live case 2026-11-15: a letter whose evidence all came from the owner's saved lines was refused
   // three times as "not varied", because it cited no résumé fact. When the letter's evidence cites

@@ -98,7 +98,8 @@ test("a claim that is not in the letter is dropped instead of rejecting the lett
   assert.equal(final.claimsUsed.length, original.claimsUsed.length);
 });
 
-test("a reworded owner fact is replaced by the owner's exact wording", () => {
+// Owner decision 2026-12-12: a saved line the letter leaves out stays out (it used to be put back).
+test("a reworded owner fact that fails the truth check is removed, not put back", () => {
   const original = wire();
   const reworded = "I am certified by Quenby in enterprise service operations.";
   const changed = {
@@ -108,7 +109,7 @@ test("a reworded owner fact is replaced by the owner's exact wording", () => {
   };
   const final = accept(changed);
   assert.ok(!final.coverLetter.includes(reworded));
-  assert.ok(final.coverLetter.includes(SYNTHETIC_CORRECTION_FLOW_FACT));
+  assert.ok(!final.coverLetter.includes(SYNTHETIC_CORRECTION_FLOW_FACT));
   assert.deepEqual(coverLetterRemovals(final).map((entry) => entry.text), [reworded]);
 });
 
@@ -151,7 +152,8 @@ test("an owner fact written as two clauses becomes two sentences, each citing it
   assert.deepEqual(coverLetterRemovals(final), []);
 });
 
-test("an owner fact written as two clauses that the letter left out goes back in as two sentences", () => {
+// Owner decision 2026-12-12: a saved line the letter leaves out stays out (it used to be put back).
+test("an owner fact written as two clauses that the letter left out stays out", () => {
   const twoClauses = "At Quenby Labs, owned onboarding through go-live; at Fabrikam, managed renewals end to end.";
   const base = syntheticCorrectionFlowDocumentPayload();
   const local = structuredClone(base);
@@ -159,12 +161,13 @@ test("an owner fact written as two clauses that the letter left out goes back in
   reviewed.push({ ...reviewed[0]!, gapId: "gap:extra", fact: twoClauses });
   const final = finalizeCoverLetter(local, assembleCoverLetterProviderOutput(local, syntheticCoverLetterOutput(base)));
   validateCoverLetterClaims(local, final);
-  assert.ok(final.coverLetter.includes("At Quenby Labs, I owned onboarding through go-live. At Fabrikam, I managed renewals end to end."), final.coverLetter);
+  assert.ok(!final.coverLetter.includes("Quenby Labs"), final.coverLetter);
+  assert.ok(!final.coverLetter.includes("renewals end to end"), final.coverLetter);
 });
 
 // Owner decision 2026-11-11: a step-2 line may hold several sentences. In the letter each sentence
-// is its own catalog fact, so it reads as two first-person sentences in the owner's words, whether
-// the letter used the line or left it out.
+// is its own catalog fact, so it reads as two first-person sentences in the owner's words when the
+// letter uses the line.
 const TWO_SENTENCE_FACT = "Ran weekly demos for synthetic IT buyers. Wrote the trial checklist for each new account.";
 const TWO_SENTENCES_IN_LETTER = "I ran weekly demos for synthetic IT buyers. I wrote the trial checklist for each new account.";
 
@@ -186,11 +189,13 @@ test("a two-sentence owner line in the letter reads as two first-person sentence
   assert.deepEqual(coverLetterRemovals(final), []);
 });
 
-test("a two-sentence owner line the letter left out goes back in as two first-person sentences", () => {
+// Owner decision 2026-12-12: a saved line the letter leaves out stays out (it used to be put back).
+test("a two-sentence owner line the letter left out stays out", () => {
   const { base, local } = withTwoSentenceFact();
   const final = finalizeCoverLetter(local, assembleCoverLetterProviderOutput(local, syntheticCoverLetterOutput(base)));
   validateCoverLetterClaims(local, final);
-  assert.ok(final.coverLetter.includes(TWO_SENTENCES_IN_LETTER), final.coverLetter);
+  assert.ok(!final.coverLetter.includes("weekly demos"), final.coverLetter);
+  assert.ok(!final.coverLetter.includes("trial checklist"), final.coverLetter);
 });
 
 // Live case 2026-11-06 (second attempt): after the repair the letter was rejected with "Do not

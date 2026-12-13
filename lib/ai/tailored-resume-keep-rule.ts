@@ -24,8 +24,9 @@ import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 // - Always kept: identity/contact header lines, the summary, every work-history record header
 //   (title, company, dates), every education record and every certification/licence record.
 // - May be trimmed: skills, achievements, projects and bullets, down to the floors below.
-// - Protected: résumé items the job match cited, every owner-attested fact saved for this job,
-//   and skills whose words all appear in the job's requirements.
+// - Protected: résumé items the job match cited and skills whose words all appear in the job's
+//   requirements. Owner decision 2026-12-12: an owner-attested fact saved for this job is used
+//   where it fits; one Gemini leaves out stays out and is listed as left out.
 // - Whole items only: a kept bullet, achievement, summary line or skill is its complete source
 //   item (reworded faithfully or verbatim), never part of an item split at a semicolon or comma.
 //   A partial rendering is replaced in place by the complete source line.
@@ -524,8 +525,6 @@ function protectedUnits(model: SourceModel, payload: ApplicationDocumentPayload)
       : ref === "resume.rawText" ? containing.slice(0, 1) : containing;
     for (const unit of chosen) selected.add(unit);
   }
-  // Owner-attested facts saved for this job are deliberate additions: always used.
-  for (const unit of model.units) if (unit.kind === "owner_attested_fact") selected.add(unit);
   // A skill whose words all appear in the job's requirements is kept.
   const requirements = Array.isArray(payload.job?.requirements)
     ? new Set(payload.job.requirements.flatMap((value) => typeof value === "string" ? jobWords(value) : []))
@@ -538,8 +537,8 @@ function protectedUnits(model: SourceModel, payload: ApplicationDocumentPayload)
   return selected;
 }
 
-// Fact IDs Gemini must keep: résumé items the job match cited, owner-attested facts for this job,
-// and skills whose words all appear in the job's requirements.
+// Fact IDs Gemini must keep: résumé items the job match cited and skills whose words all appear
+// in the job's requirements.
 export function tailoredResumeProtectedFactIds(payload: ApplicationDocumentPayload) {
   const model = buildSourceModel(payload);
   const selected = protectedUnits(model, payload);

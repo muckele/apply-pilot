@@ -31,7 +31,9 @@ test("resume tailoring uses prompt/cache v14 fact IDs with faithful rewording un
   assert.match(prompt, /grouped like the source/i);
   assert.match(prompt, /most job-relevant roles the most bullets/i);
   assert.match(prompt, /3 achievements most relevant to the job/i);
-  assert.match(prompt, /Use every owner-attested reviewed fact at least once/i);
+  // Owner decision 2026-12-12: a saved line is used where it fits, never forced in.
+  assert.doesNotMatch(prompt, /Use every owner-attested reviewed fact/i);
+  assert.match(prompt, /Use an owner-attested reviewed fact only where it supports this job and says something no kept line already says/i);
   assert.match(prompt, /professionalSummary.*one standalone applicant fact or an empty string/is);
   assert.match(prompt, /skillsSection.*rolesOrProjectsToEmphasize.*standalone applicant fact/is);
   assert.match(prompt, /supporting factId/is);
@@ -50,6 +52,9 @@ test("resume tailoring uses prompt/cache v14 fact IDs with faithful rewording un
 
 test("cover generation uses an applicant-neutral v14 atomic fact contract", () => {
   const prompt = source("prompts/coverLetterPrompt.ts");
+  // Owner decision 2026-12-12: the letter uses the saved lines that fit, not every one.
+  assert.doesNotMatch(prompt, /Include every current reviewed-evidence fact/i);
+  assert.match(prompt, /Use a reviewed-evidence fact only where it supports one of the role's priorities and says something no other selected fact already says/i);
   const implementation = source("lib/ai/documents.ts");
   const version = source("lib/ai/application-document-version.ts");
   assert.match(prompt, /claimsUsed/);

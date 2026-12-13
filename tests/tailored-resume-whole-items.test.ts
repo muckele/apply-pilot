@@ -168,7 +168,7 @@ function lines(text: string) {
 
 const fullSource = rawText.replace(LICENSE, `${LICENSE}\n\nADDITIONAL INFORMATION\n${OWNER_FACTS.join("\n")}`);
 
-test("the live-shaped source has no priority opportunities, and protects job-matching skills and attested facts", () => {
+test("the live-shaped source has no priority opportunities, and protects job-matching skills, not attested facts", () => {
   const payload = livePayload();
   assert.deepEqual(applicationDocumentPriorityOpportunities(payload), []);
   const catalog = buildApplicationDocumentFactCatalog(payload);
@@ -179,7 +179,8 @@ test("the live-shaped source has no priority opportunities, and protects job-mat
   for (const skill of ["Gong", "Cold calling", "Event planning", "French"]) {
     assert.equal(protectedTexts.includes(skill), false, `unmatched skill stays trimmable: ${skill}`);
   }
-  for (const fact of OWNER_FACTS) assert.ok(protectedTexts.includes(fact), `owner-attested fact is protected: ${fact}`);
+  // Owner decision 2026-12-12: a saved line is used where it fits, so none is protected.
+  for (const fact of OWNER_FACTS) assert.equal(protectedTexts.includes(fact), false, `owner-attested fact is not protected: ${fact}`);
 });
 
 test("regression: a bullet kept as its first clause is restored whole in place, never as a loose fragment", () => {
@@ -195,7 +196,7 @@ test("regression: a bullet kept as its first clause is restored whole in place, 
   assert.equal(rendered.some((line) => /^(?:• )?the playbooks were used by 100 agents\.$/u.test(line)), false, "no loose fragment");
 });
 
-test("the live failure shape: whole items, source headings, grouped skills and every attested fact", () => {
+test("the live failure shape: whole items, source headings and grouped skills; left-out attested facts stay out", () => {
   const payload = livePayload();
   const gemini = [
     "Riley Synthetic", "riley@example.test | Austin, TX", "",
@@ -251,13 +252,14 @@ test("the live failure shape: whole items, source headings, grouped skills and e
     "Selling: Book-of-business ownership, Upsell and cross-sell, Retention, Cold calling, Event planning",
     "Languages: Spanish (conversational)"
   ]);
-  // Every owner-attested fact for this job is used, in résumé voice (live case 2026-11-09: owner
-  // lines were pasted in the first person).
-  for (const fact of OWNER_FACTS) assert.ok(out.includes(ownerLineInResumeVoice(fact)), `attested fact used: ${fact}`);
-  assert.ok(!OWNER_FACTS.some((fact) => out.includes(fact)), "no owner line is left in the first person");
+  // Gemini used none of the owner-attested facts; since 2026-12-12 they stay out (they used to be
+  // restored) and are listed as left out.
+  for (const fact of OWNER_FACTS) {
+    assert.equal(out.includes(fact) || out.includes(ownerLineInResumeVoice(fact)), false, `attested fact left out: ${fact}`);
+  }
   // Left out: whole items only.
   assert.deepEqual(tailoredResumeLeftOut(payload, completed).map((item) => item.text), [
-    "French", ACHIEVEMENTS[2]!, JOBS[0]!.bullets[2]!
+    "French", ACHIEVEMENTS[2]!, JOBS[0]!.bullets[2]!, ...OWNER_FACTS
   ]);
   for (const item of tailoredResumeRestorations(completed)) {
     assert.equal(/^(?:ranked|the playbooks|tracked|stops|mentored|workflow|and built)/u.test(item.text), false, `restored whole: ${item.text}`);

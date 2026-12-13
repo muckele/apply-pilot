@@ -130,7 +130,9 @@ test("a saved line's sentence that only follows a résumé fact still leaves the
 // because it names the company, with the line about the company in its middle.
 const OWNER_TRIALS = "I led trials and built runbooks for 30+ agents, including trials that cut onboarding time by 2 days.";
 
-test("a saved line put back gets its own paragraph, and the line about the company opens the letter alone", () => {
+// Owner decision 2026-12-12: a saved line Gemini left out of the letter stays out (it was put back
+// as its own paragraph, and with 13 saved lines the letter read as a list of them).
+test("a saved line Gemini left out stays out, and the line about the company opens the letter alone", () => {
   const body = finalize([
     `${TRAVEL_LEAD} ${firstPerson(HOTELS)}`,
     `${OWNER_INBOUND} ${OWNER_RESPONSE} ${firstPerson(TICKETS)}`,
@@ -141,7 +143,6 @@ test("a saved line put back gets its own paragraph, and the line about the compa
     `${OWNER_SWITCH} ${OWNER_MOTIVE}`,
     `${TRAVEL_LEAD} ${firstPerson(HOTELS)}`,
     `${OWNER_INBOUND} ${OWNER_RESPONSE} ${firstPerson(TICKETS)}`,
-    `${OWNER_REPORTS} ${OWNER_LOCATION}`,
-    "I led trials. I built runbooks for 30+ agents, including trials that cut onboarding time by 2 days."
+    `${OWNER_REPORTS} ${OWNER_LOCATION}`
   ]);
 });

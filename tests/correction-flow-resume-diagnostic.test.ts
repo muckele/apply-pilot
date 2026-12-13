@@ -80,7 +80,7 @@ test("the one-call manifest binds the complete reviewed payload and exact produc
   assert.equal(value.payloadHash, "5d14da2d3089bddd18ed973ccccf46084e421d019a327ffdc7bab4d0076ed0ae");
   assert.equal(value.reviewedEvidenceHash, "46fb6df5fa80cc28988eddce47d24d1554feeceaf8de8fe04a4210f371ee0708");
   assert.equal(value.schemaHash, "c53a750c75d71c0d9aecb9365548da7bb06cb45d673ea90b1533ddb565cc8639");
-  assert.equal(value.wireRequestHash, "02329818a75ec1ea94891b93584bb4df2ad95ff0ef8bc588ffd180806eace90a");
+  assert.equal(value.wireRequestHash, "c0ad50b68a2e0df3158173f6209a1634dc1733a0befe018002797dadd2fa5e02");
 
   for (const mutate of [
     (changed: ReturnType<typeof syntheticCorrectionFlowDocumentPayload>) => {
