@@ -110,6 +110,8 @@ type SourceModel = {
   ownerFactHomes: ReadonlyMap<string, OwnerFactHome>;
   // The typed owner line (fact index and line) each owner-attested sentence comes from.
   ownerLineOf: ReadonlyMap<Unit, string>;
+  // Its place in that line, counting every sentence of the line.
+  ownerPartOf: ReadonlyMap<Unit, number>;
   // A whole multi-sentence owner line, copied as typed, expresses each of its sentences.
   ownerLineFacts: ReadonlyMap<string, readonly ApplicationDocumentFact[]>;
   sourceHeadingCounts: ReadonlyMap<Section, number>;
@@ -370,6 +372,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
   const applicantCovered = new Set(units.flatMap((unit) => unit.facts.map((fact) => fact.factId)));
   const ownerFactHomes = new Map<string, OwnerFactHome>();
   const ownerLineOf = new Map<Unit, string>();
+  const ownerPartOf = new Map<Unit, number>();
   const ownerLineFacts = new Map<string, readonly ApplicationDocumentFact[]>();
   const reviewedFacts = payload.reviewedEvidence?.facts;
   if (Array.isArray(reviewedFacts)) {
@@ -402,6 +405,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
           if (!unit) return;
           unit.facts.forEach((fact) => applicantCovered.add(fact.factId));
           ownerLineOf.set(unit, typedKey);
+          ownerPartOf.set(unit, part);
         });
       });
     });
@@ -449,6 +453,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
     skillCategories,
     ownerFactHomes,
     ownerLineOf,
+    ownerPartOf,
     ownerLineFacts,
     sourceHeadingCounts,
     inResumeVoice: (text, citations, under) => {
@@ -466,8 +471,9 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
 }
 
 const ownerSentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
-// "It was adopted by …", "… a month there.": says nothing clear without the sentence before it.
-const REFERS_BACK = /^(?:It|Its|This|That|These|Those|They|Their|Then)\b|\bthere[.!]?$/iu;
+// "It was adopted by …", "Then I …", "… a month there.": says nothing clear without the sentence
+// right before it.
+const REFERS_BACK = /^(?:It|Its|This|That|These|Those|They|Their|The|Then|There|Both|Each|After|Before|Later|Since)\b|\bthere[.!]?$/iu;
 
 // Live case 2026-11-14: an owner line under the job it names repeated it ("At Wayfair, worked
 // closely with engineering…" under the Wayfair heading). There the leading "At <that employer>,"
@@ -555,15 +561,27 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
     const lines = refs.map((ref) => model.units.filter((unit) =>
       unit.kind === "owner_attested_fact" && unit.ref === ref && showsExperience(unitText(unit))));
     if (lines.some((units) => units.every(has))) continue;
-    // A line that is partly there is completed rather than adding another.
-    for (const unit of (lines.find((units) => units.some(has)) ?? lines[0] ?? []).filter((candidate) => !has(candidate))) {
-      const before = model.units[model.units.indexOf(unit) - 1];
-      const follows = before && model.ownerLineOf.get(before) === model.ownerLineOf.get(unit) && missing.has(before);
-      if (REFERS_BACK.test(unitText(unit)) && !follows) continue;
-      const names = model.records.flatMap((record) => record.name && containsComparableText(unitText(unit), record.name) ? [record.name] : []);
-      if (saysNothingNew(unitText(unit), shown, { requirement, names })) continue;
-      missing.add(unit);
-      shown.push(unitText(unit));
+    // A line that is partly there is completed rather than adding another; one the truth check
+    // refuses in the owner's words makes way for another credited one.
+    for (const units of lines.sort((left, right) => Number(right.some(has)) - Number(left.some(has)))) {
+      const added: Unit[] = [];
+      for (const unit of units.filter((candidate) => !has(candidate))) {
+        const text = unitText(unit);
+        const typed = model.ownerLineOf.get(unit), part = model.ownerPartOf.get(unit)!;
+        const follows = added.some((other) => model.ownerLineOf.get(other) === typed && model.ownerPartOf.get(other) === part - 1);
+        const names = model.records.flatMap((record) => record.name && containsComparableText(text, record.name) ? [record.name] : []);
+        if ((REFERS_BACK.test(text) && !follows) ||
+          saysNothingNew(text, [...shown, ...added.map(unitText)], { requirement, names })) continue;
+        added.push(unit);
+      }
+      const typedLines = [...new Set(added.map((unit) => model.ownerLineOf.get(unit)))]
+        .map((typed) => added.filter((unit) => model.ownerLineOf.get(unit) === typed));
+      if (typedLines.some((group) => group.length > 1 && !restorable(payload, joinedUnits(group)))) continue;
+      for (const unit of added) {
+        missing.add(unit);
+        shown.push(unitText(unit));
+      }
+      break;
     }
   }
   return missing;
@@ -1357,6 +1375,10 @@ function withTypedFieldsReworded<T extends object>(output: T, changed: ReadonlyM
   return result as T;
 }
 
+function joinedUnits(members: readonly Unit[]) {
+  return { text: members.map(unitText).join(" "), facts: uniqueFacts(members.flatMap((member) => member.facts)) };
+}
+
 function restorable(payload: ApplicationDocumentPayload, { text, facts }: { text: string; facts: readonly ApplicationDocumentFact[] }) {
   try {
     validateRestoredResumeClaimEvidence(payload, [{ claim: text, citations: facts.map(({ ref, excerpt }) => ({ ref, excerpt })) }]);
@@ -1402,15 +1424,13 @@ export function completeTailoredResume<T extends ResumeOutput>(
       // them names it, otherwise outside every job. Which job a sentence that names none is about
       // is never guessed (PR #152 review: "At A I ran …. I volunteer as …").
       const typed = model.ownerLineOf.get(unit);
-      const joined = (members: Unit[]) =>
-        ({ text: members.map(unitText).join(" "), facts: uniqueFacts(members.flatMap((member) => member.facts)) });
       let group = model.units.filter((candidate) => candidate.kind === unit.kind &&
         !done.has(candidate) && plan.get(candidate) === "insert" && model.ownerLineOf.get(candidate) === typed);
-      if (group.length > 1 && !restorable(payload, joined(group))) {
+      if (group.length > 1 && !restorable(payload, joinedUnits(group))) {
         group = unit.attachRef ? [unit] : group.filter((candidate) => !candidate.attachRef);
       }
       group.forEach((member) => done.add(member));
-      const { text, facts } = joined(group);
+      const { text, facts } = joinedUnits(group);
       const attachRef = group.every((member) => member.attachRef === unit.attachRef) ? unit.attachRef : null;
       insertSectionUnit(model, draft, { ...unit, attachRef, lines: [{ text, key: factKey(text), facts }], facts });
       for (const member of group) items.push({ id: member.id, item: unitItem(member) });

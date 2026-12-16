@@ -1028,29 +1028,26 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // went back in as its own paragraph, and with 13 saved lines the letter read as a list of them.
   // Live case 2026-12-16: nothing then stopped a letter from using none, so a letter with fewer than
   // COVER_LETTER_MUST_HAVE_LINES of the lines that alone show a must-have gets the strongest ones.
-  // PR #152 review: a line goes in as typed, when each sentence says I or points back at the one
-  // before it, or with an I in front when it is one sentence that needs nothing else. Splitting one
-  // into clauses or putting the I elsewhere changed what it said.
+  // PR #152 review: only a line of one sentence goes in, as typed when it says I, or with an I in
+  // front when it needs nothing else. Splitting one into clauses or putting the I elsewhere changed
+  // what it said, and the grouping by employer pulls the sentences of a longer line apart.
   const reviewed = (payload.reviewedEvidence?.facts ?? []) as ReadonlyArray<{ fact?: unknown }>;
   const asTyped = (ref: string) => {
     const typed = reviewed[Number(/\d+/u.exec(ref)?.[0])]?.fact;
-    const entries = typedSentences(typeof typed === "string" ? typed : "").map((sentence, at, all) => {
-      const [excerpt, ...more] = applicationDocumentAtomicStrings(sentence);
-      if (!excerpt || more.length || !showsExperience(sentence)) return null;
-      const text = asSentence(excerpt);
-      const asIs = /\bI\b/u.test(text) || (at > 0 && /^(?:It|This|That|These|Those|They)\s/u.test(text));
-      const claim = asIs ? text : all.length === 1 && needsOnlyAnI(text) ? `I ${text[0]!.toLocaleLowerCase()}${text.slice(1)}` : null;
-      const entry = claim === null ? null : { claim, citations: [{ ref, excerpt }] };
-      return entry && coverClaimPasses(payload, entry) ? entry : null;
-    });
-    return entries.length && entries.every((entry) => entry !== null) ? [{ ref, entries }] : [];
+    const [sentence, ...others] = typedSentences(typeof typed === "string" ? typed : "");
+    if (!sentence || others.length || !showsExperience(sentence)) return [];
+    const [excerpt, ...more] = applicationDocumentAtomicStrings(sentence);
+    if (!excerpt || more.length) return [];
+    const text = asSentence(excerpt);
+    const claim = /\bI\b/u.test(text) ? text : needsOnlyAnI(text) ? `I ${text[0]!.toLocaleLowerCase()}${text.slice(1)}` : null;
+    const entry = claim === null ? null : { claim, citations: [{ ref, excerpt }] };
+    return entry && coverClaimPasses(payload, entry) ? [{ ref, entry }] : [];
   };
   // What the applicant did, with a number or for a named employer, goes before a line that only
   // repeats the ad's own words; then the words it shares with the requirements decide.
   const workHistory: unknown = payload.resume?.workHistory;
   const employers = (Array.isArray(workHistory) ? workHistory : []).flatMap((record: { company?: unknown } | null) =>
     typeof record?.company === "string" && record.company.trim() ? [record.company.trim()] : []);
-  const textOf = ({ entries }: { entries: ApplicationDocumentClaimEvidence[] }) => entries.map((entry) => entry.claim).join(" ");
   // Second review: "I have 3+ years …" and "I work well in …" are not something done.
   const tellsWork = (text: string) =>
     !/^I\s+work\s+(?:well|best|hard)\b/iu.test(text) && isActiveCoverVerb(/^I\s+(?:(?:have|also)\s+)?(\p{L}+)/u.exec(text)?.[1]?.toLocaleLowerCase() ?? "") ? 2
@@ -1061,14 +1058,14 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   const used = new Set(shown.flatMap((entry) => entry.citations.map((citation) => citation.ref)));
   const credited = [...new Set(mustHaveLines(payload).flatMap(({ refs }) => refs))];
   const missing = COVER_LETTER_MUST_HAVE_LINES - credited.filter((ref) => used.has(ref)).length;
-  const added: ApplicationDocumentClaimEvidence[][] = [];
+  const added: ApplicationDocumentClaimEvidence[] = [];
   if (addSavedLines && shown.length && missing > 0) {
     const lines = credited.filter((ref) => !used.has(ref)).flatMap(asTyped).sort((left, right) =>
-      tellsWork(textOf(right)) - tellsWork(textOf(left)) || strength(textOf(right)) - strength(textOf(left)));
-    for (const { ref, entries } of lines) {
+      tellsWork(right.entry.claim) - tellsWork(left.entry.claim) || strength(right.entry.claim) - strength(left.entry.claim));
+    for (const { ref, entry } of lines) {
       const requirement = mustHaveLines(payload).flatMap(({ refs, requirement: value }) => refs.includes(ref) ? [value] : []).join(" ");
-      const said = [...shown, ...added.flat()].map((entry) => entry.claim);
-      if (added.length < missing && !entries.some((entry) => saysNothingNew(entry.claim, said, { requirement, names: employers.filter((name) => entry.claim.includes(name)) }))) added.push(entries);
+      const said = [...shown, ...added].map(({ claim }) => claim);
+      if (added.length < missing && !saysNothingNew(entry.claim, said, { requirement, names: employers.filter((name) => entry.claim.includes(name)) })) added.push(entry);
     }
   }
   if (added.length) {
@@ -1077,9 +1074,9 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     const sentences = [...sentenceSegmenter.segment(paragraphs[last]!)].map(({ segment }) => segment);
     let end = sentences.length;
     while (end > 1 && exempt.has(sentenceKey(sentences[end - 1]!.trim())) && !leadIn.test(sentences[end - 1]!.trim())) end -= 1;
-    paragraphs.splice(last, 1, ...[sentences.slice(0, end).join(""), ...added.map((entries) => textOf({ entries })), sentences.slice(end).join("")]
+    paragraphs.splice(last, 1, ...[sentences.slice(0, end).join(""), ...added.map(({ claim }) => claim), sentences.slice(end).join("")]
       .map((paragraph) => paragraph.trim()).filter(Boolean));
-    claims.push(...added.flat());
+    claims.push(...added);
   }
 
   // Live case 2026-11-15: a letter whose evidence all came from the owner's saved lines was refused

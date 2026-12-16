@@ -50,8 +50,8 @@ const SAYS_ELIGIBLE = new RegExp([
 ].join("|"), "iu");
 // "I owned a practice in NY and lived in CA" and "I received my green card" are about the owner's
 // home and papers, whatever they open with.
-const HOME_OR_PAPERS = /\band\s+lived\s+in\b|\bmy\s+(?:\p{L}+\s+){0,2}(?:green\s+card|visa|citizenship|work\s+permit|driver['’]?s?['’]?\s+licen[cs]e)\b/iu;
-const SAYS_GAP = /^\s*(?:I\s+)?(?:have\s+never|(?:have|had)\s+(?:no|not|little)|lack|cannot|can['’]?t)\b|\b(?:limited|little|minimal)\s+(?:\p{L}+\s+)?(?:experience|exposure|knowledge)\b|^\s*I(?:['’]ve\s+(?:never|not|no)|(?:['’]m|\s+am)\s+not)\b/iu;
+const HOME_OR_PAPERS = /\band\s+lived\s+in\b|\b(?:U\.?S\.?|American|Canadian|British|UK|EU|dual)\s+citizen(?:ship)?\b|\bon\s+an?\s+(?:green\s+card|visa|work\s+permit)\b|\bmy\s+(?:\p{L}+\s+){0,2}(?:green\s+card|visa|citizenship|work\s+permit|driver['’]?s?['’]?\s+licen[cs]e)\b/iu;
+const SAYS_GAP = /^\s*(?:I\s+)?(?:have\s+never|(?:have|had)\s+(?:no|not|little)|lack|cannot|can['’]?t)\b|^\s*(?:I(?:\s+have|['’]ve)?\s+|have\s+)?(?:only\s+)?(?:limited|little|minimal)\s+(?:\p{L}+\s+)?(?:experience|exposure|knowledge)\b|^\s*I(?:['’]ve\s+(?:never|not|no)|(?:['’]m|\s+am)\s+not)\b/iu;
 // "No direct title, but I ran …", "No. 1 seller …" and "Never missed a quota" open like a missing
 // skill and are experience.
 const NO_BUT_EXPERIENCE = /^\s*(?:I\s+have\s+)?no(?:\.?\s*\d|[\s-][^.]*\bbut\b|-\p{L})|^\s*(?:I\s+|I['’]ve\s+)?(?:have\s+)?(?:never|haven['’]t|not)\s+(?:missed|lost|failed)\b/iu;

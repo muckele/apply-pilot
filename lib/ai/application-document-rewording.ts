@@ -222,16 +222,19 @@ function listFailure(claim: string, citations: readonly Citation[]): FaithfulRew
 }
 
 // PR #152 review: a saved line of several sentences goes back in the owner's exact words, and the
-// pieces below can't hold a number like "2,000". A claim that is nothing but its cited sources, each
-// whole and in order, joined only where a claim may be split below, says only what they say.
-function quotesWhole(claim: string, citations: readonly Citation[]) {
+// pieces below can't hold a number like "2,000". A claim that is nothing but parts of that line,
+// each whole and in order, joined only where a claim may be split below, says only what they say.
+function quotesSavedLine(claim: string, citations: readonly Citation[]) {
+  if (!citations.every(({ ref }) => ref.startsWith("reviewedEvidence."))) return false;
   let rest = claim.trim();
   for (const { excerpt } of citations) {
     const quoted = excerpt.trim().replace(/[.;]+$/u, "");
-    if (!quoted || !rest.startsWith(quoted)) return false;
+    if (!quoted) return false;
+    if (!rest.startsWith(quoted)) rest = rest.replace(/^(?:and|but|while|then)\s+/iu, "");
+    if (!rest.startsWith(quoted)) return false;
     rest = rest.slice(quoted.length);
     if (rest && !/^(?:[.;,:]|\s+(?:and|but|while|then)\s)/iu.test(rest)) return false;
-    rest = rest.replace(/^[.;,:\s]+/u, "").replace(/^(?:and|but|while|then)\s+/iu, "");
+    rest = rest.replace(/^[.;,:\s]+/u, "");
   }
   return rest === "";
 }
@@ -243,7 +246,7 @@ export function faithfulRewordingFailure(claim: string, citations: readonly Cita
   if (!citations.every((citation) => citation.kind === "narrative") ||
     new Set(citations.map((citation) => citation.ref)).size > 1) return "cross_record";
 
-  if (quotesWhole(claim, citations)) return null;
+  if (quotesSavedLine(claim, citations)) return null;
 
   const claimTokens = tokens(claim);
   const clauses: Clause[] = citations.flatMap((citation, index) =>

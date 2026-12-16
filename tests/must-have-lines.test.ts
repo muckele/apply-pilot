@@ -343,7 +343,9 @@ test("a saved line the letter could only use by splitting or rewording it stays 
     "Used daily by 80 agents and 12 managers.",
     "Built in 2020, the booking tool saved five hours a week.",
     "Recognized for closing 25 deals a month.",
-    "Increased booked demos by 30%. Coached six new reps."
+    "Increased booked demos by 30%. Coached six new reps.",
+    // The letter groups sentences by employer, so it could pull these two apart.
+    "At Northwind Software I built a call playbook. It was adopted by 80 agents."
   ]) {
     assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
   }
@@ -355,7 +357,7 @@ test("a saved line goes into the letter whole, with at most an I in front", () =
     ["I built an AI agent that books appointments for dental offices.", "I built an AI agent that books appointments for dental offices."],
     ["Built an AI agent that books appointments for dental offices.", "I built an AI agent that books appointments for dental offices."],
     ["At Northwind Software I ran 4-5 demos a day for clinic owners.", "At Northwind Software I ran 4-5 demos a day for clinic owners."],
-    ["I built an AI agent for dental offices. It books 40 appointments a week.", "I built an AI agent for dental offices. It books 40 appointments a week."]
+    ["Closed ~25 deals a month for three years.", "I closed ~25 deals a month for three years."]
   ] as const) {
     assert.ok(letterWith(typed).includes(written), typed);
   }
@@ -465,7 +467,7 @@ test("more ways to say where, when or whether the owner can work, or what they l
     "I can come into the office 3 days a week.", "I have the right to work in the UK.", "I have an active TN visa.",
     "I will relocate to Austin in January.", "I work weekends.", "I have my own car.", "Comfortable working on-site.", "Open to hybrid roles.",
     "I can also travel for trade shows.", "I can easily commute to Denver.", "I'm open to a hybrid schedule.", "I received my green card in 2021.",
-    "I earned my driver's license in 2015.", "I have limited experience with Gong.", "I have never used Gong.", "I have no experience with Gong.", "I lack a CS degree.", "I cannot code in Java.", "I can't code in Java."
+    "I earned my driver's license in 2015.", "I received US citizenship in 2020.", "I work in the US on a green card.", "I have limited experience with Gong.", "I have never used Gong.", "I have no experience with Gong.", "I lack a CS degree.", "I cannot code in Java.", "I can't code in Java."
   ];
   assert.deepEqual(mustHaveRefs(crediting(optional)).map((ref) => optional[Number(ref.match(/\d+/u)![0])]), []);
 });
@@ -476,7 +478,7 @@ test("work that only uses the same words as those lines is still experience", ()
     "Managed green card and H-1B cases for 60 employees.", "Built a driver's license scanner used by 40 bars.", "I located 12 security gaps in the onboarding portal.",
     "Based in part on my analysis, the team cut churn by 9%.", "Reduced travel 25% by moving demos online.",
     "Never missed a quota in 12 quarters.", "I haven't missed a deadline in four years.", "I have never lost a renewal.",
-    "I have no direct title, but I ran 40 demos for clinic owners."
+    "I have no direct title, but I ran 40 demos for clinic owners.", "I trained staff with little experience in sales."
   ];
   assert.deepEqual(mustHaveRefs(crediting(lines)).map((ref) => lines[Number(ref.match(/\d+/u)![0])]), lines);
 });
@@ -489,7 +491,7 @@ test("an employer whose name starts with Yes is not a Yes or No answer", () => {
 test("a saved line never gets an I that changes who did it", () => {
   for (const typed of ["Founded in 2015, Contoso hired me as employee 12.", "Founded in 2015, Contoso grew to 40 people.", "Managed care coordinator for four years.",
     "Wrote the onboarding guide. Used to train 40 reps.", "Designed the intake form. Served 2,000 patients.", "Organized and detail-oriented.",
-    "Motivated self-starter.", "Raised in Denver."]) {
+    "Motivated self-starter.", "Raised in Denver.", "Founded 2015 and sold 2019.", "Used 4,000 times a month."]) {
     assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
   }
 });
@@ -545,4 +547,19 @@ test("a saved line of several sentences Gemini copied in pieces never gets the r
       assert.match(resumeText, /10,000 sq\. ft\. warehouse|\$1,500,000 in new deals/u);
     }
   }
+});
+
+test("a sentence that leans on the one before it is never joined to another one", () => {
+  const bullet = JOBS[0]!.bullets[1]!;
+  const gap = tailor(crediting([`At Northwind Software I ran weekly demos. ${bullet} It saved 5 hours a week.`]), rawText).resumeText;
+  assert.match(gap, /ran weekly demos\./iu);
+  assert.ok(!gap.includes("It saved 5 hours"), gap);
+  const then = tailor(crediting(["I worked at Contoso for six years.", "At Northwind Software I ran demos for clinics. Then I supported 2,000 users."]), rawText).resumeText;
+  assert.match(then, /\nWorked at Contoso for six years\.\n/u);
+  assert.match(then, /ran demos for clinics\. Then I supported 2,000 users\./iu);
+});
+
+test("sentences of a résumé's own bullets are not joined across one that was skipped", () => {
+  const cite = (excerpt: string) => ({ ref: "resume.workHistory[0]", excerpt, kind: "narrative" as const });
+  assert.ok(faithfulRewordingFailure("Built a churn dashboard. It was used by 1,200 patients.", [cite("Built a churn dashboard."), cite("It was used by 1,200 patients.")]));
 });
