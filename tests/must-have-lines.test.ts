@@ -237,11 +237,12 @@ test("a saved line that reads like a résumé bullet once in résumé voice does
   assert.match(result.resumeText, /Build AI automation for local bakeries\./u);
 });
 
-test("lines typed as a Yes or No answer stay out of both documents, whatever follows the word", () => {
+test("a Yes or No answer that shows no experience stays out of both documents, whatever follows the word", () => {
   for (const typed of [
     "Yes I can travel up to 25% of the time.", "Yes - I live in the Denver area.", "Yep, I can travel up to 25%.",
-    "Yes; authorized to work in the US.", "Yes: I ran demos for two years.", "Yeah, I ran demos for two years.", "No I have not used Gong.",
-    "No - I have only used Outreach.", "Nope, never sold to hospitals."
+    "Yes; authorized to work in the US.", "No I have not used Gong.", "No - I have only used Outreach.", "Nope, never sold to hospitals.",
+    "Yes.", "Yes, I do.", "Yes, absolutely!", "Yes, I've done this for 5 years.", "Yes, 5 years.", "Yes, I have never used Gong.",
+    "Yes, but only in school projects.", "Yes, I'm willing to learn.", "Yes, I'm based in Riverton."
   ]) {
     const payload = crediting([typed]);
     assert.deepEqual([typed, factsOf(payload), mustHaveRefs(payload)], [typed, [""], []]);
@@ -666,4 +667,83 @@ test("a sentence that leans on the one before it is never joined to another one"
 test("sentences of a résumé's own bullets are not joined across one that was skipped", () => {
   const cite = (excerpt: string) => ({ ref: "resume.workHistory[0]", excerpt, kind: "narrative" as const });
   assert.ok(faithfulRewordingFailure("Built a churn dashboard. It was used by 1,200 patients.", [cite("Built a churn dashboard."), cite("It was used by 1,200 patients.")]));
+});
+
+// Pre-merge review, 2026-12-16: testers type in a box under each requirement, so a saved line can
+// answer the question without being something to print.
+const forced = (requirement: string, line: string) => mustHaveRefs(crediting([line], [requirement])).length > 0;
+
+test("a line typed for a requirement about visas, place, schedule or pay is never forced in, however it is worded", () => {
+  for (const [requirement, line] of [
+    ["Must be authorized to work in the United States", "I'm on H-1B."], ["Must be authorized to work in the United States", "On OPT until 2027."],
+    ["US work authorization required; no visa sponsorship", "GC holder"], ["U.S. citizenship is required", "Citizen"], ["Active security clearance", "Secret, renewed in 2023."],
+    ["Must live within commuting distance of Denver", "I'm 45 minutes from the office."], ["This role is based in our Austin office", "My family is already there in Austin."],
+    ["Ability to travel up to 50%", "I drove 30,000 miles last year."], ["Available to work weekends and holidays", "Worked every Christmas since 2019."],
+    ["Salary range: $110,000 to $130,000", "Expected salary is $120,000."], ["Valid driver's license", "Clean record since 2010."],
+    ["Based in or near Chicago", "Ten minutes by train."], ["Available to start in January", "Two weeks after an offer."], ["On-call rotation required", "Carried a pager at Contoso."],
+    ["Hybrid role, 3 days a week in person", "Done that at Contoso for years."], ["Must be able to lift 50 pounds", "Loaded trucks for two summers."], ["Reliable transportation", "2019 Honda."],
+    ["Comfortable working in Pacific time zone hours", "Covered a West Coast desk."], ["Remote (US only)", "Home studio in Ohio."]
+  ] as const) {
+    const payload = crediting([line], [requirement]);
+    assert.deepEqual([line, mustHaveRefs(payload)], [line, []]);
+    assert.equal(tailor(payload, rawText).resumeText, rawText);
+    assert.equal(letter(payload, [UNCREDITED]).coverLetter, letterWith());
+  }
+});
+
+test("a visa status or an expected salary is never forced in, whatever the requirement", () => {
+  for (const line of ["I'm on H-1B.", "On OPT until 2027.", "I have an EAD.", "GC holder", "Citizen", "Expected salary is $120,000.", "I'm 45 minutes from the office."]) {
+    assert.deepEqual([line, forced("Experience with software sales", line)], [line, false]);
+  }
+});
+
+test("a requirement about work that only mentions travel, pay or schedules still shows its line", () => {
+  for (const [requirement, line] of [
+    ["Experience managing corporate travel programs", "I booked travel for a team of 12."], ["Experience leading remote teams", "I led a remote team of 9 designers."],
+    ["Knowledge of compensation planning", "I built pay bands for 300 staff."], ["Experience building shift schedules", "I scheduled 45 nurses across three units."],
+    ["Experience with H-1B and green card cases", "I filed 60 H-1B petitions."],
+    ["Proficient in Microsoft Office", "I built Excel models for 30 stores."], ["Microsoft Office", "I built Excel models for 30 stores."], ["5+ years leading remote teams", "I led a remote team of 9 designers."],
+    ["Coordinate travel for executives", "I booked travel for a team of 12."], ["Run payroll for hourly staff", "Ran payroll for 200 hourly staff."], ["Build our hybrid cloud platform", "Built a hybrid cloud on AWS for 3 banks."],
+    ["Lead on-site installations for clients", "I led 40 installations at hospitals."]
+  ] as const) assert.deepEqual([line, forced(requirement, line)], [line, true]);
+});
+
+test("an answer that only makes sense beside its question is never forced in", () => {
+  for (const line of [
+    "I've done this for 5 years.", "I used it daily for 3 years at Contoso.", "In my last role I did that every week.", "For 5 years I used it daily.", "I have used both at Contoso.",
+    "Did this at Contoso.", "It was my main tool.", "I know them well.", "5 years", "About 3 years at Contoso.", "10+ years of experience", "Expert", "Very comfortable.", "Daily",
+    "Since 2019", "See resume", "See my résumé.", "N/A", "Same as above", "I have a lot of experience.", "Absolutely.", "Same thing at Fabrikam", "Two years in my last role", "A few years", "In my current role", "Covered in my resume", "Happy to discuss",
+    "But only in school projects.", "And I trained others on it.", "I learn quickly.", "Both at Contoso.", "That's my specialty.", "That is what I do at Contoso.", "More than enough", "My whole career"
+  ]) assert.deepEqual([line, forced("5+ years of Python", line)], [line, false]);
+});
+
+test("a line that says what it is about is still shown, even with a word like it or there later on", () => {
+  for (const line of [
+    "I ran IT support for 40 staff.", "I built a booking app and it saved 5 hours a week.", "I wrote onboarding guides and shared them with 12 teams.", "5 years of Python.", "Fluent in Spanish.",
+    "I've used Python daily for 5 years.", "I built an AI agent that books appointments.", "I closed 40 deals this year.", "At Contoso I led the support team there for 3 years.", "Certified Scrum Master",
+    "10+ years of experience in sales.", "I worked with Salesforce every day for 5 years.",
+    "I supported both iOS and Android releases.", "Kubernetes in production since 2019", "Our team hit 120% of quota and I closed half of it.", "I know Salesforce well and train others on it.", "I reduced churn, and that saved $200k a year.",
+    "Five years as a line cook", "At my last job I trained all new cashiers.", "Worked the front desk of a dental office.", "I was the first PM hired at a fintech startup.",
+    "I worked at Contoso for four years.", "I built a tool that is used by 40 agents.", "L2 support for 40 bank branches.", "GC on 12 home remodels.", "We beat the target rate by 10% every quarter."
+  ]) assert.deepEqual([line, forced("5+ years of Python", line)], [line, true]);
+});
+
+test("experience typed after a Yes is kept without the Yes, and can show its must-have", () => {
+  for (const [typed, kept] of [
+    ["Yes, I used Python at Contoso for 4 years.", "I used Python at Contoso for 4 years."], ["Yes I used Python at Contoso for 4 years.", "I used Python at Contoso for 4 years."],
+    ["Yes - 4 years of Python at Contoso.", "4 years of Python at Contoso."], ["Yep, built 3 dashboards in Tableau.", "Built 3 dashboards in Tableau."],
+    ["Yes. I ran demos for two years.", "I ran demos for two years."], ["Yes, I do. I ran demos for two years.", "I ran demos for two years."]
+  ] as const) {
+    const payload = crediting([typed]);
+    assert.deepEqual([typed, factsOf(payload), mustHaveRefs(payload)], [typed, [kept], ["reviewedEvidence.facts[0].fact"]]);
+    assert.notEqual(tailor(payload, rawText).resumeText, rawText);
+  }
+});
+
+// The live case behind the 2026-12-12 decision: work history typed as the answer to a travel question.
+test("a Yes to a travel, place or visa requirement stays out, even when it tells of work", () => {
+  for (const [requirement, typed] of [
+    ["Ability to travel up to 25%", "Yes, I owned a dental practice in NY and lived in CA."], ["Ability to travel up to 25%", "Yes, I ran trade shows in 12 states."],
+    ["Must be located in the Denver area", "Yes, I managed the Denver office for 4 years."]
+  ] as const) assert.deepEqual([typed, factsOf(crediting([typed], [requirement]))], [typed, [""]]);
 });

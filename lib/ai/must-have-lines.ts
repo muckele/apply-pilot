@@ -46,6 +46,9 @@ const SAYS_ELIGIBLE = new RegExp([
   "(?:^|\\bI\\s+|\\bI(?:['’](?:m|ve)|\\s+(?:am|have))\\s+)(?:also\\s+|\\p{L}+ly\\s+)?(?:liv(?:e|ed|ing)|resid(?:e|ed|ing)|based|located)\\s+(?:(?:in|near|within|close|about|around|outside|just|less|only)\\b(?!-|\\s+part\\b)|\\d+\\s*-?\\s*(?:min|mile|hour|block|km))",
   "\\b(?:authori[sz]ed|eligible|permitted|legally\\s+able|right)\\s+to\\s+work\\b|\\bwork\\s+(?:authori[sz]ation|permit)\\b|\\bpermanent\\s+resident\\b|\\b(?:U\\.?S\\.?|American|Canadian|UK|EU|dual)\\s+citizen(?:ship)?\\b|\\b(?:need|require|without|no)\\b[^.]{0,20}\\b(?:visa|sponsorship)\\b",
   `${OWN_PAPERS}(?:green\\s+card|visa|EAD)\\b|^green\\s+card\\b|\\bdriver['’]?s?['’]?\\s+licen[cs]e\\b|\\breliable\\s+(?:transport\\p{L}*|car|vehicle)\\b|\\bmy\\s+own\\s+(?:transport\\p{L}*|car|vehicle)\\b`,
+  // Pre-merge review: a visa named by its code, a commute and a price.
+  "^(?:I(?:['’]m|\\s+am|\\s+have|\\s+hold)\\s+|currently\\s+)*(?:(?:on|an?|my)\\s+)*(?:(?:STEM\\s+)?OPT|CPT|EAD|H-?1B|H-?4|TN|GC(?=\\s*(?:holder|[.,;]|$))|[EJFLO]-[1-3])\\b(?!\\s+(?:cases?|petitions?|visas?\\s+for))|^citizen\\b",
+  "^(?:I(?:['’]m|\\s+am|\\s+live)\\s+)?(?:about\\s+|only\\s+|just\\s+)*\\d+\\s*-?\\s*(?:min(?:ute)?s?|miles?|hours?|blocks?|km)\\s+(?:away|from)\\b|\\b(?:expected|desired|target|current)\\s+(?:salary|pay|compensation)\\b|\\b(?:salary|pay)\\s+(?:expectations?|requirements?)\\b",
   "\\b(?:18|21)\\s+(?:years\\s+(?:old|of\\s+age)|or\\s+older)\\b|\\b(?:available|can|ready|able)\\s+(?:to\\s+)?start\\b|\\bnotice\\s+period\\b"
 ].join("|"), "iu");
 // "I owned a practice in NY and lived in CA" and "I received my green card" are about the owner's
@@ -61,6 +64,53 @@ export function saysEligible(sentence: string) {
 export function showsExperience(sentence: string) {
   if (saysEligible(sentence)) return false;
   return NO_BUT_EXPERIENCE.test(sentence) || !(ownerFactSaysLacking(sentence) || SAYS_GAP.test(sentence));
+}
+
+// Pre-merge review, 2026-12-16: "I'm on H-1B." went into both documents, because only its wording was
+// checked. What a line is for is in its requirement: one about visas, place, schedule or pay is
+// answered, not shown, so nothing typed for it is forced in. A requirement for work with such things
+// ("Experience managing travel programs") is like any other. A wrong guess only leaves a line
+// optional, as every saved line was before.
+const ASKS_ELIGIBILITY = new RegExp([
+  "\\b(?:authori[sz]\\p{L}*|eligible|permitted)\\s+to\\s+work\\b|\\bwork\\s+(?:authori[sz]ation|permit)|\\blegally\\b|\\bvisas?\\b|\\bsponsorship\\b|\\bcitizen|\\bgreen\\s+card|\\bpermanent\\s+resident|\\bclearance\\b|\\bbackground\\s+check|\\bdrug\\s+(?:test|screen)",
+  "\\b(?:able|ability|willing\\p{L}*|must|open|requires?|can|comfortable|some|occasional|frequent|light|overnight|domestic|international|regular)\\b[^.;]{0,25}\\btravel|\\btravel\\p{L}*\\b[^.;]{0,25}(?:\\d\\s*%|\\b(?:required|needed|expected)\\b)|%\\s+(?:\\p{L}+\\s+)?travel|^\\W*travel\\s*[:(]",
+  "\\brelocat|\\bcommut|\\b(?:located|based|living|live|resid(?:e|es|ing))\\s+(?:in|near|within)\\b|\\bwithin\\s+\\d+\\s+(?:miles|minutes)|\\b(?:our|the)\\s+(?:\\p{L}+\\s+){0,2}office\\s*(?:[.,;(]|$)",
+  "\\b(?:work\\p{L}*|days?|roles?|position|fully|required|must)\\b[^.;]{0,25}\\b(?:on-?site|in[- ]office|in[- ]person|remotely|from\\s+home)\\b|\\b(?:on-?site|in[- ]office|in[- ]person|remote|hybrid)\\s+(?:roles?|position|work|schedule|days?|required)\\b|^\\W*(?:fully\\s+)?remote\\s*(?:[(,;:]|$)",
+  "\\b(?:work|available|availability|willing\\p{L}*|able|ability|flexib\\p{L}*|comfortable|must|required)\\b[^.;]{0,40}\\b(?:shifts?|weekends?|nights?|evenings?|overtime|holidays?|hours|on[- ]?call|time\\s*zones?|(?:full|part)[- ]time)\\b|\\b(?:shift|on[- ]?call)\\b[^.;]{0,20}\\b(?:required|rotation)\\b",
+  "\\bavailab\\p{L}*\\s+to\\s+start|\\bstart\\s+(?:date|immediately)|\\b(?:salary|compensation|pay)\\s*(?:range|expectations?|requirements?|rate|:)|\\bhourly\\s+rate",
+  "\\bdriver['’]?s?['’]?\\s+licen[cs]e|\\b(?:own|reliable|personal)\\s+(?:\\p{L}+\\s+){0,2}(?:vehicle|car|transport\\p{L}*)\\b|\\byears\\s+(?:old|of\\s+age)\\b|\\bor\\s+older\\b|\\blift\\p{L}*\\s+(?:up\\s+to\\s+)?\\d|\\d\\s*(?:lbs?|pounds)\\b"
+].join("|"), "iu");
+const ASKS_SKILL = /\b(?:experienced?|proficien\p{L}*|knowledge|expertise|background\s+in|track\s+record|skills?|skilled|familiar\p{L}*)\b/iu;
+export function asksEligibility(requirement: string) {
+  return ASKS_ELIGIBILITY.test(requirement) && !ASKS_SKILL.test(requirement);
+}
+
+// The same review: testers type in a box under each requirement, and "I've done this for 5 years."
+// or "5 years" means nothing without it. Such a line has a word that points back to something it
+// never named, or no word of its own.
+const FRAMES = /\b(?:[Aa]t\s+(?:\p{Lu}[\p{L}\p{N}&.'’-]*\s*)+|(?:[Aa]t|[Ii]n|[Ff]or|[Dd]uring|[Ww]ith|[Oo]n)\s+(?:an?|the|my|our)\s+(?:\p{L}+\s+){0,2}?(?:role|job|position|company|employer|career|work|team|firm|agency)\b)/gu;
+const THIS = /\b(?:[Tt]his|[Tt]hese|[Tt]hose)\b(?!\s+(?:past\s+)?(?:year|quarter|month|week|spring|summer|fall|winter)\b)|^\W*That\b|\b[Tt]hat(?=\s*(?:[.,;]|$)|\s+(?:for|at|in|on|with|since|daily|every|weekly|when|while|before|too|also|as)\b)/u;
+const IT = /\b(?:[Ii]t|[Tt]hem|[Tt]hey|[Tt]here|[Bb]oth(?!\s+\S+\s+and\b))\b/u;
+const NAMED = /\b(?:(?:an?|the|my|our|each|every)\s+\p{L}|\d\S*\s+(?!(?:years?|yrs?|months?|weeks?|days?|hours?|times)\b)\p{L}|(?!(?:years|months|weeks|hours|always|sometimes|besides)\b)\p{L}{4,}s\b)/iu;
+const NOTHING_OF_ITS_OWN = new Set((
+  "i ve m my me we our have had has having am is are was were been be do did does done doing use used using work working got " +
+  "a an the and or but of in at for with from on to as by since than plus about around over under nearly almost approximately approx more most less " +
+  "it that this these those them they there both all some any many several lot lots much same such here above below so too also " +
+  "year years yr yrs month months week weeks day days hour hours time times daily weekly monthly yearly every each once twice often regularly always " +
+  "currently previously recently now today ago last past first very highly extremely fully quite really pretty well " +
+  "expert advanced intermediate beginner fluent proficient strong solid good great excellent basic extensive significant direct hands comfortable familiar experienced confident skilled capable " +
+  "experience exp experiences skill skills level knowledge role roles job jobs position company team career main " +
+  "one two three four five six seven eight nine ten twelve fifteen twenty few couple thing things current " +
+  "can could will would willing plenty enough whole strength specialty definitely happy eager learn learning learner quick quickly fast discuss interview meet requirement " +
+  "see refer please attached listed covered mentioned resume résumé cv linkedin profile question answer n na none ditto yes no yep sure absolutely definitely course correct true certainly " +
+  "january february march april may june july august september october november december present"
+).split(" "));
+export function standsAlone(sentence: string) {
+  const text = sentence.replace(FRAMES, " ");
+  if (/^\W*(?:and|but|or|though|although|because)\b/iu.test(text) || THIS.test(text)) return false;
+  const back = IT.exec(text);
+  if (back && !NAMED.test(text.slice(0, back.index))) return false;
+  return text.toLocaleLowerCase().split(/[^\p{L}\p{N}+#]+/u).some((word) => word && !/^\d/u.test(word) && !NOTHING_OF_ITS_OWN.has(word));
 }
 
 const GENERIC = new Set(
