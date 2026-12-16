@@ -1028,16 +1028,18 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // went back in as its own paragraph, and with 13 saved lines the letter read as a list of them.
   // Live case 2026-12-16: nothing then stopped a letter from using none, so a letter with fewer than
   // COVER_LETTER_MUST_HAVE_LINES of the lines that alone show a must-have gets the strongest ones.
-  // PR #152 review: only a line the letter can use as typed goes in, with at most an I in front of
-  // a sentence. Splitting one into clauses or putting the I elsewhere changed what it said.
+  // PR #152 review: a line goes in as typed, when each sentence says I or points back at the one
+  // before it, or with an I in front when it is one sentence that needs nothing else. Splitting one
+  // into clauses or putting the I elsewhere changed what it said.
   const reviewed = (payload.reviewedEvidence?.facts ?? []) as ReadonlyArray<{ fact?: unknown }>;
   const asTyped = (ref: string) => {
     const typed = reviewed[Number(/\d+/u.exec(ref)?.[0])]?.fact;
-    const entries = typedSentences(typeof typed === "string" ? typed : "").map((sentence) => {
+    const entries = typedSentences(typeof typed === "string" ? typed : "").map((sentence, at, all) => {
       const [excerpt, ...more] = applicationDocumentAtomicStrings(sentence);
       if (!excerpt || more.length || !showsExperience(sentence)) return null;
       const text = asSentence(excerpt);
-      const claim = /^I\s/u.test(text) ? text : needsOnlyAnI(text) ? `I ${text[0]!.toLocaleLowerCase()}${text.slice(1)}` : null;
+      const asIs = /\bI\b/u.test(text) || (at > 0 && /^(?:It|This|That|These|Those|They)\s/u.test(text));
+      const claim = asIs ? text : all.length === 1 && needsOnlyAnI(text) ? `I ${text[0]!.toLocaleLowerCase()}${text.slice(1)}` : null;
       const entry = claim === null ? null : { claim, citations: [{ ref, excerpt }] };
       return entry && coverClaimPasses(payload, entry) ? entry : null;
     });

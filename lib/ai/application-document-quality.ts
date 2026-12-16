@@ -98,11 +98,15 @@ export function finalizeTailoredResume<T extends TailoredResumeClaimsOutput>(
     let checked = withLines([]);
     let kept: MustHaveLine[] = [];
     for (const line of lines) {
-      try {
-        checked = withLines([...kept, line]);
-        kept = [...kept, line];
-      } catch (refusal) {
-        if (!(refusal instanceof PublicApiError)) throw refusal;
+      // When the line that would show a must-have can't go in, another credited one may.
+      for (const option of [line, ...line.refs.slice(1).map((ref) => ({ ...line, refs: [ref] }))]) {
+        try {
+          checked = withLines([...kept, option]);
+          kept = [...kept, option];
+          break;
+        } catch (refusal) {
+          if (!(refusal instanceof PublicApiError)) throw refusal;
+        }
       }
     }
     return checked;

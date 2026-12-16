@@ -5,6 +5,7 @@ import { assembleCoverLetterProviderOutput, assembleTailoredResumeProviderOutput
 import { validateCoverLetterClaims, type ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { finalizeCoverLetter, finalizeTailoredResume } from "@/lib/ai/application-document-quality";
 import { buildCoverLetterSystemPrompt } from "@/lib/ai/documents";
+import { faithfulRewordingFailure } from "@/lib/ai/application-document-rewording";
 import { buildTailoredResumeSystemPrompt } from "@/lib/ai/resume";
 import { buildApplicationDocumentPayload } from "@/lib/ai/resume-tailoring-payload";
 import { assertTailoredResumeKeepRule, tailoredResumeLeftOut, tailoredResumeRestorations } from "@/lib/ai/tailored-resume-keep-rule";
@@ -294,25 +295,26 @@ test("only the experience sentence of a mixed saved line is put back in the rés
   assert.ok(!listed.includes(factIdOf(payload, "I also live close to the Denver office.")), listed);
 });
 
-test("the sentences after the one that names an employer are put back under that employer with it", () => {
+test("a saved line of several sentences goes back whole, under an employer only when each sentence names it", () => {
   const playbook = "I built the Fabrikam Analytics call playbook. It was adopted by 80 agents and cut ramp time in half.";
   const demos = "At Northwind Software I ran 4-5 demos a day for clinic owners. I closed ~25 deals a month there.";
-  const payload = crediting([playbook, demos]);
-  const result = tailor(payload, rawText);
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2),
-    ["• Built the Fabrikam Analytics call playbook. It was adopted by 80 agents and cut ramp time in half."]);
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2),
-    ["• Ran 4-5 demos a day for clinic owners. Closed ~25 deals a month there."]);
-  assert.ok(!result.resumeText.includes("ADDITIONAL INFORMATION"), result.resumeText);
+  const renewals = "I trained six reps at Northwind Software. I wrote the Northwind Software renewal guide.";
+  const result = tailor(crediting([playbook, demos, renewals]), rawText);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2), []);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), ["• Trained six reps at Northwind Software. Wrote the Northwind Software renewal guide."]);
+  assert.match(result.resumeText, /\nBuilt the Fabrikam Analytics call playbook\. It was adopted by 80 agents and cut ramp time in half\./u);
+  assert.match(result.resumeText, /\nAt Northwind Software, ran 4-5 demos a day for clinic owners\. Closed ~25 deals a month there\./u);
 });
 
-test("a second sentence Gemini put under the employer its saved line names stays there", () => {
-  const payload = crediting(["At Northwind Software I ran 4-5 demos a day for clinic owners. I closed ~25 deals a month there."]);
-  const last = `• ${JOBS[0]!.bullets[1]}`;
-  const once = tailor(payload, rawText.replace(last, [last, "• At Northwind Software I ran 4-5 demos a day for clinic owners.", "• I closed ~25 deals a month there."].join("\n")));
-  assert.deepEqual(linesUnder(once.resumeText, JOBS[0]!.header).slice(2),
-    ["• Ran 4-5 demos a day for clinic owners. Closed ~25 deals a month there."]);
+
+test("a sentence that points back at the one before it never goes back alone", () => {
+  for (const later of ["It was adopted by 80 agents.", "This cut churn by 9%.", "I closed ~25 deals a month there."]) {
+    const { resumeText } = tailor(crediting([`At Northwind Software I ran weekly demos for clinic owners. ${later}`]),
+      bulletOf("At Northwind Software I ran weekly demos for clinic owners.", JOBS[0]!.bullets[1]!));
+    assert.ok(!resumeText.includes(later.slice(2)), resumeText);
+  }
 });
+
 
 test("two unrelated lines that share its words between them do not hide a must-have line", () => {
   const hidden = "I coach new reps on live product demos.";
@@ -335,28 +337,30 @@ test("the final résumé check refuses a résumé missing a must-have line", () 
 test("a saved line the letter could only use by splitting or rewording it stays out", () => {
   for (const typed of [
     "Owned renewals for mid-market accounts and improved retention by 12%.",
-    "Supported by one sales engineer, I ran 20 technical demos a month.",
     "I built the clinic onboarding program, which reduced churn by 8% and increased NPS.",
     "Built, launched, and managed a partner portal used by 40 resellers.",
     "I led 3 reps, then managed 5 and then scaled to 8.",
-    "Used daily by 80 agents, the playbook I wrote cut ramp time in half.",
     "Used daily by 80 agents and 12 managers.",
     "Built in 2020, the booking tool saved five hours a week.",
-    "Recognized for closing 25 deals a month."
+    "Recognized for closing 25 deals a month.",
+    "Increased booked demos by 30%. Coached six new reps."
   ]) {
     assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
   }
 });
 
+
 test("a saved line goes into the letter whole, with at most an I in front", () => {
   for (const [typed, written] of [
     ["I built an AI agent that books appointments for dental offices.", "I built an AI agent that books appointments for dental offices."],
     ["Built an AI agent that books appointments for dental offices.", "I built an AI agent that books appointments for dental offices."],
-    ["Increased booked demos by 30%. Coached six new reps.", "I increased booked demos by 30%. I coached six new reps."]
+    ["At Northwind Software I ran 4-5 demos a day for clinic owners.", "At Northwind Software I ran 4-5 demos a day for clinic owners."],
+    ["I built an AI agent for dental offices. It books 40 appointments a week.", "I built an AI agent for dental offices. It books 40 appointments a week."]
   ] as const) {
-    assert.ok(letterWith(typed).split("\n\n").includes(written), typed);
+    assert.ok(letterWith(typed).includes(written), typed);
   }
 });
+
 
 test("a saved line whose first sentence the letter already says is not added", () => {
   assert.equal(letterWith("I owned renewals for mid-market accounts. I improved retention by 12%."), letterWith());
@@ -430,19 +434,38 @@ test("saved lines that would get the résumé refused are left out and listed, a
   assert.deepEqual(tailoredResumeLeftOut(payload, result).map((item) => item.text).filter((text) => pair.includes(text)), pair);
 });
 
-test("a later sentence goes under the employer its line names only when it refers back to it", () => {
-  for (const later of ["I volunteer as a crisis-line counselor.", "Before that I sold phones at a kiosk for three years."]) {
+test("a later sentence about other work never reads under the employer its line starts with", () => {
+  for (const later of [
+    "I volunteer as a crisis-line counselor.", "This year I volunteer as a crisis-line counselor.", "Then I moved to Contoso and managed 12 reps there.",
+    "At Contoso I built a dashboard. It was used by 30 managers.", "I built a booking app for dentists. It served 2,000 patients."
+  ]) {
     const { resumeText } = tailor(crediting([`At Northwind Software I ran outage reviews. ${later}`]), rawText);
-    assert.deepEqual(linesUnder(resumeText, JOBS[0]!.header).slice(2), ["• Ran outage reviews."]);
-    assert.match(resumeText, /ADDITIONAL INFORMATION\n.*(?:crisis-line|kiosk)/u);
+    assert.deepEqual(linesUnder(resumeText, JOBS[0]!.header).slice(2), [], later);
+    assert.match(resumeText, /ADDITIONAL INFORMATION\nAt Northwind Software,? (?:I )?ran outage reviews\. ./u);
   }
 });
+
+test("a number with a comma can't move to another clause of its source", () => {
+  const source = (excerpt: string) => [{ ref: "resume.workHistory[0]", excerpt, kind: "narrative" as const }];
+  assert.ok(faithfulRewordingFailure("Trained 2,000 patients.", source("Served 2,000 patients and trained 12 nurses.")));
+  assert.ok(faithfulRewordingFailure("Closed $1,500,000 in deals.", source("Wrote the playbook 80 agents used to close $1,500,000 in deals.")));
+});
+
+test("when the first of two saved lines for a must-have can't go in, the second does", () => {
+  const pair = ["I coached new reps and increased activation by 12%.", "I created onboarding videos and increased activation by 12%."];
+  const payload = crediting([...pair, AUTOMATION], ["Onboarding", "Onboarding", "Onboarding"]);
+  const refs = mustHaveRefs(payload);
+  (payload.protectedEvidence as { mustHaveLines: unknown }).mustHaveLines = [{ requirement: "Onboarding", refs }];
+  assert.match(tailor(payload, rawText).resumeText, /Build agentic automation workflows/u);
+});
+
 
 test("more ways to say where, when or whether the owner can work, or what they lack, stay optional", () => {
   const optional = [
     "I can come into the office 3 days a week.", "I have the right to work in the UK.", "I have an active TN visa.",
     "I will relocate to Austin in January.", "I work weekends.", "I have my own car.", "Comfortable working on-site.", "Open to hybrid roles.",
-    "I have never used Gong.", "I have no experience with Gong.", "I lack a CS degree.", "I cannot code in Java.", "I can't code in Java."
+    "I can also travel for trade shows.", "I can easily commute to Denver.", "I'm open to a hybrid schedule.", "I received my green card in 2021.",
+    "I earned my driver's license in 2015.", "I have limited experience with Gong.", "I have never used Gong.", "I have no experience with Gong.", "I lack a CS degree.", "I cannot code in Java.", "I can't code in Java."
   ];
   assert.deepEqual(mustHaveRefs(crediting(optional)).map((ref) => optional[Number(ref.match(/\d+/u)![0])]), []);
 });
@@ -452,7 +475,8 @@ test("work that only uses the same words as those lines is still experience", ()
     "Prepared shift schedules for 45 nurses.", "Able to support remote users across 12 sites.", "Comfortable leading on-site installations for hospital clients.",
     "Managed green card and H-1B cases for 60 employees.", "Built a driver's license scanner used by 40 bars.", "I located 12 security gaps in the onboarding portal.",
     "Based in part on my analysis, the team cut churn by 9%.", "Reduced travel 25% by moving demos online.",
-    "Never missed a quota in 12 quarters.", "I haven't missed a deadline in four years.", "I have never lost a renewal."
+    "Never missed a quota in 12 quarters.", "I haven't missed a deadline in four years.", "I have never lost a renewal.",
+    "I have no direct title, but I ran 40 demos for clinic owners."
   ];
   assert.deepEqual(mustHaveRefs(crediting(lines)).map((ref) => lines[Number(ref.match(/\d+/u)![0])]), lines);
 });
@@ -463,7 +487,9 @@ test("an employer whose name starts with Yes is not a Yes or No answer", () => {
 });
 
 test("a saved line never gets an I that changes who did it", () => {
-  for (const typed of ["Founded in 2015, Contoso hired me as employee 12.", "Founded in 2015, Contoso grew to 40 people.", "Managed care coordinator for four years."]) {
+  for (const typed of ["Founded in 2015, Contoso hired me as employee 12.", "Founded in 2015, Contoso grew to 40 people.", "Managed care coordinator for four years.",
+    "Wrote the onboarding guide. Used to train 40 reps.", "Designed the intake form. Served 2,000 patients.", "Organized and detail-oriented.",
+    "Motivated self-starter.", "Raised in Denver."]) {
     assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
   }
 });
@@ -505,4 +531,18 @@ test("a saved line never lands between the letter's closing and the name", () =>
   }));
   assert.match(coverLetter, /AI agent/u);
   assert.ok(coverLetter.indexOf("AI agent") < coverLetter.indexOf("Thank you"), coverLetter);
+});
+
+test("a saved line of several sentences Gemini copied in pieces never gets the résumé refused, credited or not", () => {
+  for (const typed of [
+    "I coached new reps and increased activation by 12% at Northwind Software. I managed a 10,000 sq. ft. warehouse.",
+    "At Fabrikam Analytics, I closed $1,500,000 in new deals. I also wrote setup guides and increased activation by 12% there."
+  ]) {
+    const payload = crediting([typed]);
+    const pieces = typed.split(/(?<=\.)\s+(?=I)/u).join("\n• ");
+    for (const protectedEvidence of [payload.protectedEvidence, { citations: [] }]) {
+      const { resumeText } = tailor({ ...payload, protectedEvidence }, bulletOf(pieces, JOBS[0]!.bullets[1]!));
+      assert.match(resumeText, /10,000 sq\. ft\. warehouse|\$1,500,000 in new deals/u);
+    }
+  }
 });

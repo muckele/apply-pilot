@@ -383,15 +383,10 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
         const typedKey = `${index}:${lineIndex}`;
         const sentences = [...ownerSentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
         if (sentences.length > 1) ownerLineFacts.set(factKey(normalizeApplicationDocumentSourceLine(typed)), factsOf(typed));
-        // PR #152 review: in a typed line that names one employer, a later sentence that refers back
-        // ("It was adopted by …", "… a month there.") is about it too; any other may be about
-        // different work ("I volunteer as …"), so it goes under no employer.
-        const lineNames = namesIn(records, typed);
         sentences.forEach((sentence, part) => {
           const line = sourceLine(sentence);
           if (line.facts.every((fact) => applicantCovered.has(fact.factId))) return;
-          const refersBack = lineNames.length === 1 && REFERS_BACK.test(sentence);
-          const sentenceNames = namesIn(records, refersBack ? sentences.slice(0, part + 1).join(" ") : sentence);
+          const sentenceNames = namesIn(records, sentence);
           const named = sentenceNames.length === 1 ? recordsNamed(records, sentenceNames) : [];
           for (const fact of line.facts) {
             // A clause naming no employer belongs where its sentence does ("At A I did X and did Y").
@@ -471,7 +466,8 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
 }
 
 const ownerSentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
-const REFERS_BACK = /^(?:It|Its|This|That|These|Those|They|Their)\b|\bthere[.!]?$/iu;
+// "It was adopted by …", "… a month there.": says nothing clear without the sentence before it.
+const REFERS_BACK = /^(?:It|Its|This|That|These|Those|They|Their|Then)\b|\bthere[.!]?$/iu;
 
 // Live case 2026-11-14: an owner line under the job it names repeated it ("At Wayfair, worked
 // closely with engineering…" under the Wayfair heading). There the leading "At <that employer>,"
@@ -561,6 +557,9 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
     if (lines.some((units) => units.every(has))) continue;
     // A line that is partly there is completed rather than adding another.
     for (const unit of (lines.find((units) => units.some(has)) ?? lines[0] ?? []).filter((candidate) => !has(candidate))) {
+      const before = model.units[model.units.indexOf(unit) - 1];
+      const follows = before && model.ownerLineOf.get(before) === model.ownerLineOf.get(unit) && missing.has(before);
+      if (REFERS_BACK.test(unitText(unit)) && !follows) continue;
       const names = model.records.flatMap((record) => record.name && containsComparableText(unitText(unit), record.name) ? [record.name] : []);
       if (saysNothingNew(unitText(unit), shown, { requirement, names })) continue;
       missing.add(unit);
@@ -1358,6 +1357,15 @@ function withTypedFieldsReworded<T extends object>(output: T, changed: ReadonlyM
   return result as T;
 }
 
+function restorable(payload: ApplicationDocumentPayload, { text, facts }: { text: string; facts: readonly ApplicationDocumentFact[] }) {
+  try {
+    validateRestoredResumeClaimEvidence(payload, [{ claim: text, citations: facts.map(({ ref, excerpt }) => ({ ref, excerpt })) }]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function completeTailoredResume<T extends ResumeOutput>(
   payload: ApplicationDocumentPayload,
   output: T,
@@ -1390,14 +1398,21 @@ export function completeTailoredResume<T extends ResumeOutput>(
       continue;
     }
     if (unit.kind === "owner_attested_fact" && action === "insert") {
-      // Sentences of one typed owner line that belong to one job, or to none, return together, as typed.
+      // Sentences of one typed owner line return together, as typed: under a job when every one of
+      // them names it, otherwise outside every job. Which job a sentence that names none is about
+      // is never guessed (PR #152 review: "At A I ran …. I volunteer as …").
       const typed = model.ownerLineOf.get(unit);
-      const group = model.units.filter((candidate) => candidate.kind === unit.kind && candidate.attachRef === unit.attachRef &&
+      const joined = (members: Unit[]) =>
+        ({ text: members.map(unitText).join(" "), facts: uniqueFacts(members.flatMap((member) => member.facts)) });
+      let group = model.units.filter((candidate) => candidate.kind === unit.kind &&
         !done.has(candidate) && plan.get(candidate) === "insert" && model.ownerLineOf.get(candidate) === typed);
+      if (group.length > 1 && !restorable(payload, joined(group))) {
+        group = unit.attachRef ? [unit] : group.filter((candidate) => !candidate.attachRef);
+      }
       group.forEach((member) => done.add(member));
-      const facts = uniqueFacts(group.flatMap((member) => member.facts));
-      const text = group.map(unitText).join(" ");
-      insertSectionUnit(model, draft, { ...unit, lines: [{ text, key: factKey(text), facts }], facts });
+      const { text, facts } = joined(group);
+      const attachRef = group.every((member) => member.attachRef === unit.attachRef) ? unit.attachRef : null;
+      insertSectionUnit(model, draft, { ...unit, attachRef, lines: [{ text, key: factKey(text), facts }], facts });
       for (const member of group) items.push({ id: member.id, item: unitItem(member) });
       continue;
     }
