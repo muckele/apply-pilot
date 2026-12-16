@@ -1,4 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
+import { comparableEvidenceText } from "@/lib/ai/evidence-text";
+import type { MustHaveLine } from "@/lib/ai/must-have-lines";
 
 // PDF text extraction can glue a bullet glyph to its text ("•Started in sales"). Every résumé check
 // recognizes a list marker only when a space follows, so a glued glyph made each bullet a second,
@@ -124,19 +126,47 @@ export function buildApplicationDocumentPayload(
     ]),
     reviewedEvidence: projectedEvidence
   };
-  // Only tailoring passes match protection; other documents keep their previous payload shape.
-  const protectedCitations = pick(protectedEvidence, ["citations"]);
-  if (protectedCitations) {
+  // Only tailoring passes match protection; other documents keep their previous payload shape, and
+  // so does a job whose score credits no saved line.
+  const protection = protectedEvidence as { citations?: unknown; mustHaveLines?: readonly CreditedLines[] } | null;
+  const shownByLines = mustHaveLinesFor(protection?.mustHaveLines ?? [], reviewedEvidence, projectedEvidence);
+  if (protection && ("citations" in protection || shownByLines.length)) {
     payload.protectedEvidence = {
-      citations: protectedResumeCitations(protectedCitations.citations)
-        .map((citation) => ({ ...citation, excerpt: spaceGluedBulletMarkers(citation.excerpt) }))
+      ...("citations" in protection ? {
+        citations: protectedResumeCitations(protection.citations)
+          .map((citation) => ({ ...citation, excerpt: spaceGluedBulletMarkers(citation.excerpt) }))
+      } : {}),
+      ...(shownByLines.length ? { mustHaveLines: shownByLines } : {})
     };
   }
   return payload;
 }
 
-// Résumé items cited as applicant evidence by the job match. Owner-attested facts and job
-// references are never protected: they stay optional for tailoring.
+// A must-have the job match credits only to saved lines, with those lines as the owner saved them.
+export type CreditedLines = Readonly<{ requirement: string; lines: readonly string[] }>;
+
+// The same must-haves with each line as its reference in this payload. A line the documents leave
+// out (a Yes or No answer) has no words left to show, so it counts for nothing here.
+function mustHaveLinesFor(
+  credited: readonly CreditedLines[],
+  saved: unknown,
+  projected: Record<string, unknown> | null
+): MustHaveLine[] {
+  const factsOf = (value: unknown) => {
+    const facts = value && typeof value === "object" ? (value as { facts?: unknown }).facts : null;
+    return Array.isArray(facts) ? facts.map((item: { fact?: unknown } | null) => typeof item?.fact === "string" ? item.fact : "") : [];
+  };
+  const typed = factsOf(saved).map(comparableEvidenceText);
+  const shown = factsOf(projected);
+  return credited.flatMap(({ requirement, lines }) => {
+    const refs = lines.map((line) => typed.indexOf(comparableEvidenceText(line)))
+      .flatMap((index) => shown[index]?.trim() ? [`reviewedEvidence.facts[${index}].fact`] : []);
+    return refs.length ? [{ requirement, refs }] : [];
+  });
+}
+
+// Résumé items cited as applicant evidence by the job match. Job references and owner-attested
+// facts are never protected here; mustHaveLines above says which must-haves need one of those facts.
 export function protectedResumeCitations(value: unknown) {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();

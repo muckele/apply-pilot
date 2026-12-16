@@ -26,6 +26,7 @@ import { CopyButton } from "@/components/apply-kit/copy-button";
 import { DocumentReviewPanel } from "@/components/document-review-panel";
 import { Panel, PanelHeader, PrimaryButton, SecondaryButton } from "@/components/ui";
 import { useInPageConfirm } from "@/components/ui/in-page-confirm";
+import { useFollowedDefault } from "@/components/ui/use-followed-default";
 import { fetchWithAiCostConfirmation } from "@/lib/ai/browser-request";
 import { prefillEffortMinutes } from "@/lib/applications/apply-return";
 import { MAX_EFFORT_MINUTES, parseEffortMinutesInput } from "@/lib/applications/self-reported-effort";
@@ -228,9 +229,9 @@ type ReturnMoment = { openedAt: number; returnedAt: number };
 
 export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; answeredYes?: boolean }) {
   const router = useRouter();
-  const [resumeId, setResumeId] = useState(view.selectedResumeId);
-  const [coverId, setCoverId] = useState(view.selectedCoverLetterId ?? view.coverLetters[0]?.id ?? null);
-  const [includeCover, setIncludeCover] = useState(view.selectedCoverLetterId !== null);
+  const [resumeId, setResumeId] = useFollowedDefault(view.selectedResumeId);
+  const [coverId, setCoverId] = useFollowedDefault(view.selectedCoverLetterId ?? view.coverLetters[0]?.id ?? null);
+  const [includeCover, setIncludeCover] = useFollowedDefault(view.selectedCoverLetterId !== null);
   const [busy, setBusy] = useState<Busy>(null);
   const [message, setMessage] = useState<string | null>(null);
   const generateConfirm = useInPageConfirm();

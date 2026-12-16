@@ -17,6 +17,7 @@ import {
   type ApplicationDocumentSection
 } from "@/lib/ai/application-document-facts";
 import { applicationDocumentPriorityOpportunities } from "@/lib/ai/application-document-priorities";
+import { jobWords, mustHaveLines, saysNothingNew } from "@/lib/ai/must-have-lines";
 import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 
 // Owner-approved tailoring rule (2026-11-05): a tailored résumé may trim extras but always keeps
@@ -26,7 +27,9 @@ import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 // - May be trimmed: skills, achievements, projects and bullets, down to the floors below.
 // - Protected: résumé items the job match cited and skills whose words all appear in the job's
 //   requirements. Owner decision 2026-12-12: an owner-attested fact saved for this job is used
-//   where it fits; one Gemini leaves out stays out and is listed as left out.
+//   where it fits; one Gemini leaves out stays out and is listed as left out. Fits means what the
+//   score says (2026-12-16): a must-have the score credits only to saved lines is always shown, by
+//   one of those lines, unless kept lines already say it (lib/ai/must-have-lines.ts).
 // - Whole items only: a kept bullet, achievement, summary line or skill is its complete source
 //   item (reworded faithfully or verbatim), never part of an item split at a semicolon or comma.
 //   A partial rendering is replaced in place by the complete source line.
@@ -502,14 +505,6 @@ function globallyIncluded(output: ResumeOutput) {
   };
 }
 
-const JOB_GENERIC = new Set(
-  "a an the and or of to in for on at by with from as is are be experience experienced proven strong skill skills ability knowledge working years year plus preferred required".split(" ")
-);
-function jobWords(value: string) {
-  return value.toLocaleLowerCase().split(/[^\p{L}\p{N}+#]+/u).filter((word) => word && !JOB_GENERIC.has(word))
-    .map((word) => word.length > 4 ? word.replace(/(?:ing|ed|es|s)$/u, "") : word);
-}
-
 function protectedUnits(model: SourceModel, payload: ApplicationDocumentPayload) {
   const citations = protectedResumeCitations(isRecord(payload.protectedEvidence) ? payload.protectedEvidence.citations : null);
   const resumeUnits = model.units.filter((unit) => unit.ref.startsWith("resume."));
@@ -544,6 +539,23 @@ export function tailoredResumeProtectedFactIds(payload: ApplicationDocumentPaylo
   const selected = protectedUnits(model, payload);
   return uniqueFacts(model.units.filter((unit) => selected.has(unit)).flatMap((unit) => unit.facts))
     .map((fact) => fact.factId);
+}
+
+// The owner-attested sentences still missing from a résumé that must show them: for each must-have
+// the score credits only to saved lines, its first line, when none of its lines is there.
+function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPayload, isKept: (unit: Unit) => boolean) {
+  const missing = new Set<Unit>();
+  const shown = model.units.filter(isKept).map(unitText);
+  for (const { refs } of mustHaveLines(payload)) {
+    const lines = refs.map((ref) => model.units.filter((unit) => unit.kind === "owner_attested_fact" && unit.ref === ref));
+    if (lines.some((units) => !units.length || units.some((unit) => isKept(unit) || missing.has(unit)))) continue;
+    for (const unit of lines[0] ?? []) {
+      if (saysNothingNew(unitText(unit), shown)) continue;
+      missing.add(unit);
+      shown.push(unitText(unit));
+    }
+  }
+  return missing;
 }
 
 function itemKind(unit: Unit): TailoredResumeItemKind {
@@ -996,6 +1008,7 @@ function planRestoration(
   for (const unit of model.units) if (protectedSet.has(unit) && !unit.record) restore(unit);
   fillFloor(model.units.filter((unit) => unit.kind === "skill"), TAILORED_RESUME_FLOORS.skills);
   fillFloor(model.units.filter((unit) => unit.kind === "achievement"), TAILORED_RESUME_FLOORS.achievements);
+  for (const unit of missingMustHaveUnits(model, payload, willHave)) restore(unit);
   return { plan, wholeRecords, leadingRestores };
 }
 
@@ -1630,6 +1643,9 @@ export function assertTailoredResumeKeepRule(payload: ApplicationDocumentPayload
     if (protectedSet.has(unit) && !kept(unit)) {
       incomplete(unit.ref, "Tailored resume omitted a protected résumé item.");
     }
+  }
+  for (const unit of missingMustHaveUnits(model, payload, kept)) {
+    incomplete(unit.ref, "Tailored resume omitted a saved line that alone shows a must-have.");
   }
   for (const record of model.records) {
     const all = [...record.headers, ...record.bullets];

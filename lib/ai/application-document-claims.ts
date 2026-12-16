@@ -14,6 +14,7 @@ import {
   isPassiveParticiple,
   pastPassiveCoverSentence
 } from "@/lib/ai/cover-letter-first-person";
+import { COVER_LETTER_MUST_HAVE_LINES, mustHaveLines, saysNothingNew } from "@/lib/ai/must-have-lines";
 import { getCoverLetterLeadLines, isCurrentWorkRecord, withoutPlacedLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
 export type ApplicationDocumentCitation = {
@@ -31,7 +32,8 @@ export type ApplicationDocumentPayload = {
   resume?: Record<string, unknown> | null;
   profile?: Record<string, unknown> | null;
   reviewedEvidence?: Record<string, unknown> | null;
-  // Résumé items cited by the job's current match analysis; tailoring must not trim them.
+  // From the job's current match analysis: citations are the résumé items it cited, which tailoring
+  // must not trim; mustHaveLines are the must-haves only the owner's saved lines show.
   protectedEvidence?: Record<string, unknown> | null;
 };
 
@@ -845,6 +847,10 @@ function coverClaimWordingFailure(payload: ApplicationDocumentPayload, entry: Ap
   }
 }
 
+function asSentence(text: string) {
+  return `${text[0]!.toLocaleUpperCase()}${text.slice(1)}${/[.!?]$/u.test(text) ? "" : "."}`;
+}
+
 function wordsOf(value: string) {
   return value.toLocaleLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
@@ -888,8 +894,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     for (const citation of entry.citations.filter((value) => !value.ref.startsWith("job."))) {
       const source = normalizeApplicationDocumentSourceLine(citation.excerpt);
       const wholeSentence = /[.!?]$/u.test(source);
-      const sentence = `${source[0]!.toLocaleUpperCase()}${source.slice(1)}${wholeSentence ? "" : "."}`;
-      const own = { claim: sentence, citations: [citation] };
+      const own = { claim: asSentence(source), citations: [citation] };
       const reworded = firstPerson(own);
       if (reworded !== own) return reworded;
       if (wholeSentence && coverClaimPasses(payload, own)) return own;
@@ -1018,6 +1023,27 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
 
   // Owner decision 2026-12-12: a saved line the letter leaves out stays out. Until then each one
   // went back in as its own paragraph, and with 13 saved lines the letter read as a list of them.
+  // Live case 2026-12-16: nothing then stopped a letter from using none, so a letter with fewer than
+  // COVER_LETTER_MUST_HAVE_LINES of the lines that alone show a must-have gets the strongest ones
+  // whose every fact reads as a first-person sentence the truth check accepts.
+  const inLetter = (entry: ApplicationDocumentClaimEvidence) =>
+    paragraphs.some((paragraph) => containsWhole(paragraph, entry.claim));
+  const strength = applicationDocumentPriorityScorer(payload);
+  const savedLines = [...new Set(mustHaveLines(payload).flatMap(({ refs }) => refs))]
+    .map((ref) => ({ ref, excerpts: facts.filter((fact) => fact.ref === ref).map((fact) => fact.excerpt) }))
+    .sort((left, right) => strength(right.excerpts.join(" ")) - strength(left.excerpts.join(" ")));
+  const used = new Set(claims.filter(inLetter).flatMap((entry) => entry.citations.map((citation) => citation.ref)));
+  let missing = COVER_LETTER_MUST_HAVE_LINES - savedLines.filter(({ ref }) => used.has(ref)).length;
+  for (const { ref, excerpts } of savedLines) {
+    const last = paragraphs.reduce((found, paragraph, at) => claims.some((entry) => containsWhole(paragraph, entry.claim)) ? at : found, -1);
+    if (missing <= 0 || last < 0) break;
+    if (used.has(ref) || saysNothingNew(excerpts.join(" "), claims.filter(inLetter).map((entry) => entry.claim))) continue;
+    const entries = excerpts.map((excerpt) => firstPerson({ claim: asSentence(excerpt), citations: [{ ref, excerpt }] }));
+    if (!entries.length || !entries.every((entry) => /\bI\b/u.test(entry.claim) && coverClaimPasses(payload, entry))) continue;
+    paragraphs.splice(last + 1, 0, entries.map((entry) => entry.claim).join(" "));
+    claims.push(...entries);
+    missing -= 1;
+  }
 
   // Live case 2026-11-15: a letter whose evidence all came from the owner's saved lines was refused
   // three times as "not varied", because it cited no résumé fact. When the letter's evidence cites
@@ -1039,8 +1065,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
         const excerpt = typeof bullet === "string" ? normalizeApplicationDocumentSourceLine(bullet) : "";
         if (!excerpt || !facts.some((fact) => fact.ref === ref && fact.excerpt === excerpt)) return [];
         // Only a fact the first-person rules can reword: a bare fragment never goes in.
-        const own = { claim: `${excerpt[0]!.toLocaleUpperCase()}${excerpt.slice(1)}${/[.!?]$/u.test(excerpt) ? "" : "."}`,
-          citations: [{ ref, excerpt }] };
+        const own = { claim: asSentence(excerpt), citations: [{ ref, excerpt }] };
         const entry = firstPerson(own);
         return entry === own ? [] : [{ entry, score: scoreOf(excerpt) }];
       }).sort((left, right) => right.score - left.score).slice(0, 2);
