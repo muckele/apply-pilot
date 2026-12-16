@@ -1,5 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { buildApplicationDocumentFactCatalog } from "@/lib/ai/application-document-facts";
+import { opensWithPastAction } from "@/lib/ai/cover-letter-first-person";
 import { ownerFactSaysLacking } from "@/lib/jobs/owner-fact-cleanup";
 
 // Live case 2026-12-16: the score credited 13 must-haves only to the owner's saved lines, and the
@@ -35,17 +36,27 @@ export function typedSentences(text: string) {
 // PR #152 review: a sentence that says whether the owner can take the job (travel, where they live,
 // work authorization, start date) or that they lack something proves no experience. It can meet a
 // requirement in the score, but it stays optional in both documents.
+const WHERE_OR_WHEN = "(?:travel(?:l?ing)?|relocat\\p{L}*|commut\\p{L}*|on[- ]?site|in[- ](?:office|person)|(?:the|an?|your)\\s+office|remote(?:ly)?|hybrid|weekends?|nights?|evenings?|shifts?|overtime)\\b";
+const OWN_PAPERS = "\\b(?:have|hold)\\s+(?:an?|my|the)\\s+(?:\\p{L}+\\s+){0,3}";
 const SAYS_ELIGIBLE = new RegExp([
-  "^(?:I\\s+|I(?:['’]m|\\s+am)\\s+)?(?:(?:also|fully|always)\\s+)?(?:can|could|able|willing|available|open|happy|ready|prepared|comfortable)\\b[^.]{0,40}\\b(?:travel(?:l?ing)?|relocat\\p{L}*|commut\\p{L}*|on[- ]?site|in[- ](?:office|person)|remote(?:ly)?|hybrid|weekends?|nights?|evenings?|shifts?|overtime)\\b",
+  // "can travel", "willing to work weekends", "can come into the office"; not "able to support remote users".
+  `^(?:I\\s+|I(?:['’](?:m|ll|d)|\\s+(?:am|will|would))\\s+)?(?:(?:also|fully|always)\\s+)?(?:(?:can|could|will|would|able|willing|available|open|happy|comfortable)|(?:ready|prepared)\\s+(?:to|for))\\s+(?:(?:to|with|for|on|in)\\s+)?(?:(?:work|com|be|do|commut|travel|relocat|attend|take|cover)\\p{L}*\\b[^.]{0,30}?\\s)?${WHERE_OR_WHEN}`,
+  "^I(?:['’]ll|\\s+will|\\s+plan\\s+to|\\s+am\\s+(?:moving|relocating))\\b[^.]{0,20}\\b(?:relocat\\p{L}*|commut\\p{L}*|mov(?:e|ing)\\s+to|travel)\\b|^I\\s+(?:am\\s+|['’]m\\s+)?(?:relocating|moving)\\s+to\\b|^I\\s+(?:can\\s+)?work\\s+(?:weekends?|nights?|evenings?|remotely|on[- ]?site|from\\s+home)\\b",
   "\\btravel\\p{L}*\\s+(?:up\\s+to\\s+)?\\d+\\s*%|\\d+\\s*%\\s+travel(?=\\s*(?:[.,;]|$|is\\b|works\\b))",
-  "(?:^|\\bI\\s+|\\bI(?:['’](?:m|ve)|\\s+(?:am|have))\\s+)(?:also\\s+|\\p{L}+ly\\s+)?(?:liv(?:e|ed|ing)|resid(?:e|ed|ing)|based|located)\\s+(?:in|near|within|close|about|around|outside|just|less|only|\\d+)\\b(?!-)|\\band\\s+lived\\s+in\\b",
-  "\\b(?:authori[sz]ed|eligible|permitted|legally\\s+able)\\s+to\\s+work\\b|\\bwork\\s+(?:authori[sz]ation|permit)\\b|\\bgreen\\s+card\\b|\\bpermanent\\s+resident\\b|\\b(?:U\\.?S\\.?|American|Canadian|UK|EU|dual)\\s+citizen(?:ship)?\\b|\\b(?:need|require|without|no)\\b[^.]{0,20}\\b(?:visa|sponsorship)\\b",
-  "\\bdriver['’]?s?['’]?\\s+licen[cs]e\\b|\\breliable\\s+(?:transport\\p{L}*|car|vehicle)\\b|\\b(?:18|21)\\s+(?:years\\s+(?:old|of\\s+age)|or\\s+older)\\b|\\b(?:available|can|ready|able)\\s+(?:to\\s+)?start\\b|\\bnotice\\s+period\\b"
+  "(?:^|\\bI\\s+|\\bI(?:['’](?:m|ve)|\\s+(?:am|have))\\s+)(?:also\\s+|\\p{L}+ly\\s+)?(?:liv(?:e|ed|ing)|resid(?:e|ed|ing)|based|located)\\s+(?:(?:in|near|within|close|about|around|outside|just|less|only)\\b(?!-|\\s+part\\b)|\\d+\\s*-?\\s*(?:min|mile|hour|block|km))",
+  "\\b(?:authori[sz]ed|eligible|permitted|legally\\s+able|right)\\s+to\\s+work\\b|\\bwork\\s+(?:authori[sz]ation|permit)\\b|\\bpermanent\\s+resident\\b|\\b(?:U\\.?S\\.?|American|Canadian|UK|EU|dual)\\s+citizen(?:ship)?\\b|\\b(?:need|require|without|no)\\b[^.]{0,20}\\b(?:visa|sponsorship)\\b",
+  `${OWN_PAPERS}(?:green\\s+card|visa|EAD)\\b|^green\\s+card\\b|\\bdriver['’]?s?['’]?\\s+licen[cs]e\\b|\\breliable\\s+(?:transport\\p{L}*|car|vehicle)\\b|\\bmy\\s+own\\s+(?:transport\\p{L}*|car|vehicle)\\b`,
+  "\\b(?:18|21)\\s+(?:years\\s+(?:old|of\\s+age)|or\\s+older)\\b|\\b(?:available|can|ready|able)\\s+(?:to\\s+)?start\\b|\\bnotice\\s+period\\b"
 ].join("|"), "iu");
-// "No direct title, but I ran …" and "No. 1 seller …" open like a missing skill and are experience.
-const NO_BUT_EXPERIENCE = /^\s*no(?:\.?\s*\d|[\s-][^.]*\bbut\b|-\p{L})/iu;
+// "I owned a practice in NY and lived in CA" answers a question about a place, whatever it opens with.
+const NAMES_A_HOME = /\band\s+lived\s+in\b/iu;
+const SAYS_GAP = /^\s*(?:I\s+)?(?:have\s+never|(?:have|had)\s+(?:no|not|little)|lack|cannot|can['’]?t)\b|^\s*I(?:['’]ve\s+(?:never|not|no)|(?:['’]m|\s+am)\s+not)\b/iu;
+// "No direct title, but I ran …", "No. 1 seller …" and "Never missed a quota" open like a missing
+// skill and are experience.
+const NO_BUT_EXPERIENCE = /^\s*no(?:\.?\s*\d|[\s-][^.]*\bbut\b|-\p{L})|^\s*(?:I\s+|I['’]ve\s+)?(?:have\s+)?(?:never|haven['’]t|not)\s+(?:missed|lost|failed)\b/iu;
 export function showsExperience(sentence: string) {
-  return !SAYS_ELIGIBLE.test(sentence) && (NO_BUT_EXPERIENCE.test(sentence) || !ownerFactSaysLacking(sentence));
+  if (NAMES_A_HOME.test(sentence) || (!opensWithPastAction(sentence) && SAYS_ELIGIBLE.test(sentence))) return false;
+  return NO_BUT_EXPERIENCE.test(sentence) || !(ownerFactSaysLacking(sentence) || SAYS_GAP.test(sentence));
 }
 
 const GENERIC = new Set(
@@ -59,12 +70,16 @@ export function jobWords(value: string) {
 // Two saved lines often say the same thing ("ran 4 demos a day", "delivered 4 live demos a day").
 // A line says nothing new when one shown line holds every number in it and nearly all of its words.
 // It is never judged against two lines together: unrelated lines can share its words between them.
+// Its employer's name and "I have" add nothing; a word of the requirement it is there to show does.
 const REPEATED_SHARE = 0.85;
-export function saysNothingNew(text: string, shown: readonly string[]) {
-  const words = [...new Set(jobWords(text))].filter((word) => word !== "i");
+const OWN_WORDS = new Set(["i", "ve", "have"]);
+export function saysNothingNew(text: string, shown: readonly string[], { requirement = "", names = [] }: { requirement?: string; names?: readonly string[] } = {}) {
+  const ignored = new Set([...OWN_WORDS, ...names.flatMap(jobWords)]);
+  const required = new Set(jobWords(requirement));
+  const words = [...new Set(jobWords(text))].filter((word) => !ignored.has(word));
   return shown.some((line) => {
     const held = new Set(jobWords(line));
-    const found = words.filter((word) => held.has(word));
-    return found.length >= words.length * REPEATED_SHARE && words.every((word) => !/\p{N}/u.test(word) || held.has(word));
+    const absent = words.filter((word) => !held.has(word));
+    return absent.length <= words.length * (1 - REPEATED_SHARE) && !absent.some((word) => /\p{N}/u.test(word) || required.has(word));
   });
 }

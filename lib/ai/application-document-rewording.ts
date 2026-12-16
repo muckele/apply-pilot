@@ -139,7 +139,8 @@ function clausesOf(text: string) {
     .map((clause) => clause.trim())
     .filter(Boolean);
 }
-const segmentBoundary = /\s*[;,:]\s*|\s+(?:and|but|while|then)\s+|\s+[–—]\s+/iu;
+// A comma inside a number ("2,000 patients") is not a boundary.
+const segmentBoundary = /\s*(?:[;:]|(?<!\d),|,(?!\d))\s*|\s+(?:and|but|while|then)\s+|\s+[–—]\s+/iu;
 
 function synonymous(left: string, right: string) {
   return SYNONYM_GROUPS.some((group) => group.includes(left) && group.includes(right));

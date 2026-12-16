@@ -25,6 +25,7 @@ import {
   type TailoredResumeClaimsOutput
 } from "@/lib/ai/application-document-claims";
 import { arrangeCoverLetterByRecord } from "@/lib/ai/cover-letter-arrangement";
+import { mustHaveLines, type MustHaveLine } from "@/lib/ai/must-have-lines";
 import { leadLineOccurrences, placeLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
 type ResumeQualityOutput = {
@@ -80,10 +81,35 @@ function isStructuralCoverParagraph(payload: ApplicationDocumentPayload, paragra
 // The whole tailored-résumé check, as tailorResume runs it: lines whose wording fails the truth
 // check are reverted to source wording, then the unchanged truth checks, the keep rule and the
 // truth checks again run on the completed résumé before it is cached or saved.
+// Saved lines that alone show a must-have are added when the résumé can take them, and never cost a
+// paid résumé that passes without them (PR #152 review): when it is refused, it is checked again
+// without them, then each one that still passes goes back in. The rest are listed as left out.
 export function finalizeTailoredResume<T extends TailoredResumeClaimsOutput>(
   payload: ApplicationDocumentPayload,
   output: T
 ): T {
+  const lines = mustHaveLines(payload);
+  const withLines = (kept: readonly MustHaveLine[]) =>
+    checkTailoredResume({ ...payload, protectedEvidence: { ...payload.protectedEvidence, mustHaveLines: kept } }, output);
+  try {
+    return checkTailoredResume(payload, output);
+  } catch (error) {
+    if (!(error instanceof PublicApiError) || !lines.length) throw error;
+    let checked = withLines([]);
+    let kept: MustHaveLine[] = [];
+    for (const line of lines) {
+      try {
+        checked = withLines([...kept, line]);
+        kept = [...kept, line];
+      } catch (refusal) {
+        if (!(refusal instanceof PublicApiError)) throw refusal;
+      }
+    }
+    return checked;
+  }
+}
+
+function checkTailoredResume<T extends TailoredResumeClaimsOutput>(payload: ApplicationDocumentPayload, output: T): T {
   const reverted = completeSplitFactParts(payload, revertUnverifiedResumeLines(payload, output));
   const final = validateTailoredResumeClaims(
     payload,

@@ -383,13 +383,15 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
         const typedKey = `${index}:${lineIndex}`;
         const sentences = [...ownerSentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
         if (sentences.length > 1) ownerLineFacts.set(factKey(normalizeApplicationDocumentSourceLine(typed)), factsOf(typed));
-        // PR #152 review: in a typed line that names one employer, the sentences after the one that
-        // names it are about it too ("I built the A playbook. It was …"); one before it may not be.
+        // PR #152 review: in a typed line that names one employer, a later sentence that refers back
+        // ("It was adopted by …", "… a month there.") is about it too; any other may be about
+        // different work ("I volunteer as …"), so it goes under no employer.
         const lineNames = namesIn(records, typed);
         sentences.forEach((sentence, part) => {
           const line = sourceLine(sentence);
           if (line.facts.every((fact) => applicantCovered.has(fact.factId))) return;
-          const sentenceNames = namesIn(records, lineNames.length === 1 ? sentences.slice(0, part + 1).join(" ") : sentence);
+          const refersBack = lineNames.length === 1 && REFERS_BACK.test(sentence);
+          const sentenceNames = namesIn(records, refersBack ? sentences.slice(0, part + 1).join(" ") : sentence);
           const named = sentenceNames.length === 1 ? recordsNamed(records, sentenceNames) : [];
           for (const fact of line.facts) {
             // A clause naming no employer belongs where its sentence does ("At A I did X and did Y").
@@ -469,6 +471,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
 }
 
 const ownerSentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
+const REFERS_BACK = /^(?:It|Its|This|That|These|Those|They|Their)\b|\bthere[.!]?$/iu;
 
 // Live case 2026-11-14: an owner line under the job it names repeated it ("At Wayfair, worked
 // closely with engineering…" under the Wayfair heading). There the leading "At <that employer>,"
@@ -552,13 +555,14 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
   const missing = new Set<Unit>();
   const shown = model.units.filter(isKept).map(unitText);
   const has = (unit: Unit) => isKept(unit) || missing.has(unit);
-  for (const { refs } of mustHaveLines(payload)) {
+  for (const { requirement, refs } of mustHaveLines(payload)) {
     const lines = refs.map((ref) => model.units.filter((unit) =>
       unit.kind === "owner_attested_fact" && unit.ref === ref && showsExperience(unitText(unit))));
     if (lines.some((units) => units.every(has))) continue;
     // A line that is partly there is completed rather than adding another.
     for (const unit of (lines.find((units) => units.some(has)) ?? lines[0] ?? []).filter((candidate) => !has(candidate))) {
-      if (saysNothingNew(unitText(unit), shown)) continue;
+      const names = model.records.flatMap((record) => record.name && containsComparableText(unitText(unit), record.name) ? [record.name] : []);
+      if (saysNothingNew(unitText(unit), shown, { requirement, names })) continue;
       missing.add(unit);
       shown.push(unitText(unit));
     }

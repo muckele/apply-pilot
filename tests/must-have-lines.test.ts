@@ -392,3 +392,117 @@ test("a saved line naming an employer with two jobs does not say which one it wa
   assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), []);
   assert.ok(result.resumeText.endsWith("ADDITIONAL INFORMATION\nAt Northwind Software, ran 4-5 demos a day for clinic owners."), result.resumeText);
 });
+
+// Second PR #152 review, 2026-12-16: a saved line the résumé can't take must never cost a paid
+// résumé that passes without it, and the other lines still go in.
+const bulletOf = (text: string, after: string) => rawText.replace(`• ${after}`, `• ${after}\n• ${text}`);
+
+test("a saved line with a comma inside a number goes into the résumé", () => {
+  for (const typed of [
+    "At Fabrikam Analytics I designed the intake form. It served 2,000 patients.", "I closed $1,500,000 in new deals. I trained 12 nurses."
+  ]) {
+    assert.match(tailor(crediting([typed]), rawText).resumeText, /2,000 patients|\$1,500,000 in new deals/u);
+  }
+  const typed = "At Fabrikam Analytics I designed the intake form. It served 2,000 patients.";
+  assert.match(tailor(crediting([typed]), bulletOf(typed, JOBS[1]!.bullets[1]!)).resumeText, /served 2,000 patients/u);
+});
+
+test("a saved line that repeats a résumé bullet with its employer or a have in front does not get the résumé refused", () => {
+  for (const typed of [
+    "At Northwind Software I owned renewals for mid-market accounts.", "I have owned renewals for mid-market accounts.",
+    "I've owned renewals for mid-market accounts."
+  ]) {
+    const payload = crediting([typed, AUTOMATION]);
+    const { resumeText } = tailor(payload, rawText);
+    assert.equal(resumeText.match(/owned renewals for mid-market accounts/giu)?.length, 1, resumeText);
+    for (const text of [resumeText, tailor(payload, bulletOf(typed, JOBS[0]!.bullets[1]!)).resumeText]) {
+      assert.match(text, /Build agentic automation workflows/u);
+    }
+  }
+});
+
+test("saved lines that would get the résumé refused are left out and listed, and the others still go in", () => {
+  // The truth check can't tell which of these two lines the shared ending came from.
+  const pair = ["I coached new reps and increased activation by 12%.", "I created onboarding videos and increased activation by 12%."];
+  const payload = crediting([...pair, AUTOMATION]);
+  const result = tailor(payload, rawText);
+  assert.match(result.resumeText, /Build agentic automation workflows/u);
+  assert.deepEqual(tailoredResumeLeftOut(payload, result).map((item) => item.text).filter((text) => pair.includes(text)), pair);
+});
+
+test("a later sentence goes under the employer its line names only when it refers back to it", () => {
+  for (const later of ["I volunteer as a crisis-line counselor.", "Before that I sold phones at a kiosk for three years."]) {
+    const { resumeText } = tailor(crediting([`At Northwind Software I ran outage reviews. ${later}`]), rawText);
+    assert.deepEqual(linesUnder(resumeText, JOBS[0]!.header).slice(2), ["• Ran outage reviews."]);
+    assert.match(resumeText, /ADDITIONAL INFORMATION\n.*(?:crisis-line|kiosk)/u);
+  }
+});
+
+test("more ways to say where, when or whether the owner can work, or what they lack, stay optional", () => {
+  const optional = [
+    "I can come into the office 3 days a week.", "I have the right to work in the UK.", "I have an active TN visa.",
+    "I will relocate to Austin in January.", "I work weekends.", "I have my own car.", "Comfortable working on-site.", "Open to hybrid roles.",
+    "I have never used Gong.", "I have no experience with Gong.", "I lack a CS degree.", "I cannot code in Java.", "I can't code in Java."
+  ];
+  assert.deepEqual(mustHaveRefs(crediting(optional)).map((ref) => optional[Number(ref.match(/\d+/u)![0])]), []);
+});
+
+test("work that only uses the same words as those lines is still experience", () => {
+  const lines = [
+    "Prepared shift schedules for 45 nurses.", "Able to support remote users across 12 sites.", "Comfortable leading on-site installations for hospital clients.",
+    "Managed green card and H-1B cases for 60 employees.", "Built a driver's license scanner used by 40 bars.", "I located 12 security gaps in the onboarding portal.",
+    "Based in part on my analysis, the team cut churn by 9%.", "Reduced travel 25% by moving demos online.",
+    "Never missed a quota in 12 quarters.", "I haven't missed a deadline in four years.", "I have never lost a renewal."
+  ];
+  assert.deepEqual(mustHaveRefs(crediting(lines)).map((ref) => lines[Number(ref.match(/\d+/u)![0])]), lines);
+});
+
+test("an employer whose name starts with Yes is not a Yes or No answer", () => {
+  const typed = "YES Prep Public Schools: taught algebra to 120 students.";
+  assert.deepEqual(factsOf(crediting([typed])), [typed]);
+});
+
+test("a saved line never gets an I that changes who did it", () => {
+  for (const typed of ["Founded in 2015, Contoso hired me as employee 12.", "Founded in 2015, Contoso grew to 40 people.", "Managed care coordinator for four years."]) {
+    assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
+  }
+});
+
+test("the letter takes something the owner did before years of experience or traits", () => {
+  const dashboard = "I built a churn dashboard used by 30 managers.", automation = "I automated lead routing for a support team.";
+  const payload = crediting(
+    ["I have 3+ years of experience in customer success software.", "I work well in a fast-paced environment with minimal supervision.", dashboard, automation],
+    ["3+ years of experience in customer success software", "Works well in a fast-paced environment with minimal supervision", "Reporting", "Operations"]
+  );
+  assert.deepEqual(usedLines(letter(payload, [UNCREDITED])).sort(), [UNCREDITED, dashboard, automation].sort());
+});
+
+test("a saved line is not a repeat when its one new word is the requirement", () => {
+  const typed = "I updated Salesforce records after each email, chat and phone call.";
+  const shown = "Updated Salesforce records after each email and chat call.";
+  const payload = crediting([typed], ["Phone support experience"], {
+    ...RESUME, rawText: rawText.replace(JOBS[0]!.bullets[1]!, shown),
+    workHistory: RESUME.workHistory.map((job, index) => index ? job : { ...job, sourceText: job.sourceText.replace(JOBS[0]!.bullets[1]!, shown), bullets: [job.bullets[0]!, shown] })
+  });
+  assert.match(tailor(payload, rawText.replace(JOBS[0]!.bullets[1]!, shown)).resumeText, /chat and phone call/u);
+});
+
+test("a saved line that only adds its employer to one the résumé shows is not repeated", () => {
+  const payload = crediting(["I wrote onboarding guides for new hires.", "I wrote onboarding guides for new hires at Northwind Software."]);
+  assert.equal(tailor(payload, rawText).resumeText.match(/onboarding guides for new hires/giu)?.length, 1);
+});
+
+test("a saved line never lands between the letter's closing and the name", () => {
+  const payload = crediting(["I built an AI agent that books appointments for dental offices."]);
+  const facts = JOBS.flatMap((job) => job.bullets), sentence = (fact: string) => `I ${fact[0]!.toLowerCase()}${fact.slice(1)}`;
+  const { coverLetter } = finalizeCoverLetter(payload, assembleCoverLetterProviderOutput(payload, {
+    title: "Cover letter", angle: "",
+    coverLetter: ["Jordan Sample\njordan.sample@example.test | Denver, CO", "Dear Example Buyer Co Hiring Team,",
+      "I am applying for the Associate Solutions Engineer position at Example Buyer Co.",
+      facts.slice(0, 2).map(sentence).join(" "), [...facts.slice(2).map(sentence), UNCREDITED].join(" "),
+      "Thank you for your time and consideration.", "Sincerely,\n\nJordan Sample"].join("\n\n"),
+    claimsUsed: [...facts.map((fact) => ({ claim: sentence(fact), factId: factIdOf(payload, fact) })), { claim: "Jordan Sample", factId: factIdOf(payload, "Jordan Sample") }]
+  }));
+  assert.match(coverLetter, /AI agent/u);
+  assert.ok(coverLetter.indexOf("AI agent") < coverLetter.indexOf("Thank you"), coverLetter);
+});

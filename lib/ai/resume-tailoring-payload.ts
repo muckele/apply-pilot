@@ -33,8 +33,10 @@ export function ownerFactForDocuments(fact: string) {
 // PR #152 review: the answer counts whatever follows the word ("Yes I can…", "Yes - I live…",
 // "Yep, …"), while "No direct title, but …", "No. 1 seller" and "No-code apps" are not answers.
 const ANSWER_LINE = /^\s*(?:(?:yes|yep|yeah|yup)\b|(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
+// A name that starts with the word ("YES Prep Public Schools: taught …") is not an answer either.
+const NAME_WITH_YES = /^\s*(?:YES|Yes)\s+(?!I\b)\p{Lu}/u;
 export function ownerFactWithoutAnswers(fact: string) {
-  return fact.split(/\r?\n/u).filter((line) => !ANSWER_LINE.test(line)).map(withoutAnswerWords).join("\n").trim();
+  return fact.split(/\r?\n/u).filter((line) => NAME_WITH_YES.test(line) || !ANSWER_LINE.test(line)).map(withoutAnswerWords).join("\n").trim();
 }
 
 function spaceGluedBulletsDeep<T>(value: T): T {

@@ -1049,20 +1049,24 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   const employers = (Array.isArray(workHistory) ? workHistory : []).flatMap((record: { company?: unknown } | null) =>
     typeof record?.company === "string" && record.company.trim() ? [record.company.trim()] : []);
   const textOf = ({ entries }: { entries: ApplicationDocumentClaimEvidence[] }) => entries.map((entry) => entry.claim).join(" ");
-  const tellsWork = (text: string) => /\p{N}/u.test(text) || employers.some((name) => text.includes(name)) ||
-    isActiveCoverVerb(/^I\s+(?:(?:have|also)\s+)?(\p{L}+)/u.exec(text)?.[1]?.toLocaleLowerCase() ?? "");
+  // Second review: "I have 3+ years …" and "I work well in …" are not something done.
+  const tellsWork = (text: string) =>
+    !/^I\s+work\s+(?:well|best|hard)\b/iu.test(text) && isActiveCoverVerb(/^I\s+(?:(?:have|also)\s+)?(\p{L}+)/u.exec(text)?.[1]?.toLocaleLowerCase() ?? "") ? 2
+      : /\p{N}/u.test(text.replace(/\p{N}[\p{N}–-]*\+?\s*years?\b/giu, "")) || employers.some((name) => text.includes(name)) ? 1 : 0;
   const strength = applicationDocumentPriorityScorer(payload);
-  const shown = claims.filter((entry) => paragraphs.some((paragraph) => containsWhole(paragraph, entry.claim)));
+  // A name or other allowed line Gemini listed as a claim is not evidence, so nothing goes after it.
+  const shown = claims.filter((entry) => !exempt.has(sentenceKey(entry.claim)) && paragraphs.some((paragraph) => containsWhole(paragraph, entry.claim)));
   const used = new Set(shown.flatMap((entry) => entry.citations.map((citation) => citation.ref)));
   const credited = [...new Set(mustHaveLines(payload).flatMap(({ refs }) => refs))];
   const missing = COVER_LETTER_MUST_HAVE_LINES - credited.filter((ref) => used.has(ref)).length;
   const added: ApplicationDocumentClaimEvidence[][] = [];
   if (addSavedLines && shown.length && missing > 0) {
     const lines = credited.filter((ref) => !used.has(ref)).flatMap(asTyped).sort((left, right) =>
-      Number(tellsWork(textOf(right))) - Number(tellsWork(textOf(left))) || strength(textOf(right)) - strength(textOf(left)));
-    for (const { entries } of lines) {
+      tellsWork(textOf(right)) - tellsWork(textOf(left)) || strength(textOf(right)) - strength(textOf(left)));
+    for (const { ref, entries } of lines) {
+      const requirement = mustHaveLines(payload).flatMap(({ refs, requirement: value }) => refs.includes(ref) ? [value] : []).join(" ");
       const said = [...shown, ...added.flat()].map((entry) => entry.claim);
-      if (added.length < missing && !entries.some((entry) => saysNothingNew(entry.claim, said))) added.push(entries);
+      if (added.length < missing && !entries.some((entry) => saysNothingNew(entry.claim, said, { requirement, names: employers.filter((name) => entry.claim.includes(name)) }))) added.push(entries);
     }
   }
   if (added.length) {

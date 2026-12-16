@@ -134,9 +134,16 @@ export function firstPersonCoverSentence(text: string): string | null {
 }
 
 // Whether a typed sentence needs only an I in front: it opens with a past action the applicant did
-// and has no subject of its own ("Used daily by 80 agents, the playbook I wrote cut …" has one).
+// and has no subject of its own ("Used daily by 80 agents, the playbook I wrote cut …" has one, and
+// so does "Founded in 2015, Contoso hired me"). "Managed care coordinator for …" is a job title.
+const OPENS_WITH_PHRASE = /^\S+\s+(?:in|on|at|from|since|during|with|as)\b[^.]*,/iu;
+const OPENS_WITH_TITLE = /^\S+\s+(?!(?:an?|the|my|our|their|one|each|every)\s)(?:\p{Ll}[\p{L}-]*\s+){0,2}(?:\p{Ll}+(?:er|or|ist|ant|ian)|representative|nurse|lead)\s+(?:for|since|with|at|of)\b/u;
+export function opensWithPastAction(text: string) {
+  return ACTIVE_PAST_VERBS.has(bare(text.trim().replace(/^I\s+(?:also\s+)?/u, "").split(/\s+/u)[0] ?? ""));
+}
 export function needsOnlyAnI(text: string) {
-  return ACTIVE_PAST_VERBS.has(bare(text.trim().split(/\s+/u)[0]!)) && !/^\S+\s+(?:\p{L}+ly\s+)?by\b/iu.test(text.trim()) &&
+  return !OPENS_WITH_PHRASE.test(text.trim()) && !OPENS_WITH_TITLE.test(text.trim()) && !/\bme\b/iu.test(text) &&
+    ACTIVE_PAST_VERBS.has(bare(text.trim().split(/\s+/u)[0]!)) && !/^\S+\s+(?:\p{L}+ly\s+)?by\b/iu.test(text.trim()) &&
     !/\bI\b|,\s+(?:the|an?|my|our|it|this|that|they|we)\b/u.test(text);
 }
 
