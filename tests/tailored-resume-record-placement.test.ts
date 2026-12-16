@@ -312,13 +312,14 @@ test("an owner line naming no employer, or several, never reads under a job", ()
   assert.equal(under(result.resumeText, PINECONE_LINE), "ADDITIONAL INFORMATION");
 });
 
-test("owner lines Gemini left out return sentence by sentence: an employer's sentence under that job, the rest labelled", () => {
+// Owner decision 2026-12-12: owner lines Gemini left out stay out (they used to return sentence by
+// sentence); a partly used line is still completed (below).
+test("owner lines Gemini left out stay out", () => {
   const source = payload();
   const result = tailor(source, sourceText(CAPS));
   assertEveryJobInPlace(result.resumeText, CAPS);
-  assert.equal(under(result.resumeText, UNDER_PINECONE), header(PINECONE));
-  assert.equal(under(result.resumeText, GENERAL), "ADDITIONAL INFORMATION");
-  assert.equal(under(result.resumeText, TWO_EMPLOYERS), "ADDITIONAL INFORMATION");
+  for (const sentence of [UNDER_PINECONE, GENERAL, TWO_EMPLOYERS]) assert.equal(count(result.resumeText, sentence), 0, sentence);
+  assert.equal(result.resumeText.includes("ADDITIONAL INFORMATION"), false);
 });
 
 test("a partly used owner line is completed sentence by sentence, never pasted whole under one job or twice", () => {

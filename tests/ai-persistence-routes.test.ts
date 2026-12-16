@@ -89,7 +89,7 @@ test("application document routes use one explicit projection and never persist 
   const resumeRoute = route("app/api/jobs/[id]/tailored-resume/route.ts");
   const coverRoute = route("app/api/jobs/[id]/cover-letter/route.ts");
   const handlers = route("lib/jobs/application-document-generation-routes.ts");
-  assert.match(handlers, /dependencies\.readApplicationDocumentEvidence\(dependencies\.prismaClient, userId, id\)/);
+  assert.match(handlers, /dependencies\.readApplicationDocumentEvidence\(dependencies\.prismaClient, userId, id(?:, \{[^}]*\})?\)/);
   assert.match(resumeRoute, /createTailoredResumeRouteHandler\(\{/);
   assert.match(coverRoute, /createCoverLetterRouteHandler\(\{/);
   assert.match(resumeRoute, /createTailoredResumeRouteHandler\(\{[\s\S]*prismaClient: prisma,[\s\S]*readApplicationDocumentEvidence/);

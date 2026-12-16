@@ -39,7 +39,7 @@ export function createTailoredResumeRouteHandler(dependencies: TailoredResumeRou
       await dependencies.checkRateLimit(`tailor-resume:${userId}`, 12, 60_000);
       const { id } = await params;
       // Tailoring binds the résumé items the current job match cited, so they are never trimmed.
-      const sources = await dependencies.readApplicationDocumentEvidence(dependencies.prismaClient, userId, id, { protectMatchEvidence: true });
+      const sources = await dependencies.readApplicationDocumentEvidence(dependencies.prismaClient, userId, id, { protectMatchEvidence: true, leaveOutAnswers: true });
 
       const tailored = await dependencies.tailorResume(
         sources.payload,
@@ -51,7 +51,7 @@ export function createTailoredResumeRouteHandler(dependencies: TailoredResumeRou
       try {
         version = await dependencies.prismaClient.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT "id" FROM "JobPosting" WHERE "id" = ${id} AND "userId" = ${userId} FOR UPDATE`;
-          const fresh = await dependencies.readApplicationDocumentEvidence(tx, userId, id, { protectMatchEvidence: true });
+          const fresh = await dependencies.readApplicationDocumentEvidence(tx, userId, id, { protectMatchEvidence: true, leaveOutAnswers: true });
           if (hashAiInput("resumeTailorPrompt", tailored.promptVersion, fresh.payload) !== tailored.inputHash) {
             throw new PublicApiError("Evidence changed while the resume was being generated. Generate it again.", 409, {
               code: "APPLICATION_DOCUMENT_INPUT_STALE"
@@ -124,7 +124,7 @@ export function createCoverLetterRouteHandler(dependencies: CoverLetterRouteDepe
       const userId = await dependencies.requireUserId();
       await dependencies.checkRateLimit(`cover-letter:${userId}`, 12, 60_000);
       const { id } = await params;
-      const sources = await dependencies.readApplicationDocumentEvidence(dependencies.prismaClient, userId, id);
+      const sources = await dependencies.readApplicationDocumentEvidence(dependencies.prismaClient, userId, id, { leaveOutAnswers: true });
       const drafted = await dependencies.draftCoverLetter(
         sources.payload,
         userId,
@@ -134,7 +134,7 @@ export function createCoverLetterRouteHandler(dependencies: CoverLetterRouteDepe
       try {
         document = await dependencies.prismaClient.$transaction(async (tx) => {
           await tx.$queryRaw`SELECT "id" FROM "JobPosting" WHERE "id" = ${id} AND "userId" = ${userId} FOR UPDATE`;
-          const fresh = await dependencies.readApplicationDocumentEvidence(tx, userId, id);
+          const fresh = await dependencies.readApplicationDocumentEvidence(tx, userId, id, { leaveOutAnswers: true });
           if (hashAiInput("coverLetterPrompt", drafted.promptVersion, fresh.payload) !== drafted.inputHash) {
             throw new PublicApiError("Evidence changed while the cover letter was being generated. Generate it again.", 409, {
               code: "APPLICATION_DOCUMENT_INPUT_STALE"

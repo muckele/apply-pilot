@@ -70,7 +70,8 @@ function payload(owner = [OWNER_REPORTS, OWNER_WEBHOOKS, OWNER_LOCATION, OWNER_R
       facts: owner.map((fact, index) => ({ gapId: `gap-${index}`, provenance: "OWNER_ATTESTED", sourceRef: null, fact }))
     }
   };
-  return buildApplicationDocumentPayload(raw.job, raw.resume, raw.profile, raw.reviewedEvidence);
+  // The résumé and cover letter routes leave out lines typed as a Yes or No answer.
+  return buildApplicationDocumentPayload(raw.job, raw.resume, raw.profile, raw.reviewedEvidence, null, { leaveOutAnswers: true });
 }
 
 // Gemini's wire answer: each content line cites the catalog facts named in CITES (or the fact with
@@ -79,7 +80,6 @@ const HEADINGS = new Set(["SKILLS", "EXPERIENCE", "ADDITIONAL INFORMATION"]);
 const CITES = new Map<string, string[]>([
   ["Customer work: Discovery calls, account reviews, renewals", ["Discovery calls", "Account reviews", "Renewals"]],
   ["At Northwind Rentals, worked closely with engineering on site fixes.", ["At Northwind Rentals I worked closely with engineering on site fixes."]],
-  ["Yes. Based in Riverton, on Pacific Time.", ["I’m based in Riverton, on Pacific Time."]],
   ["I write bug reports with clear repro steps and logs.", ["I write bug reports with clear repro steps and logs."]]
 ]);
 function wire(source: ApplicationDocumentPayload, resumeText: string): TailoredResumeProviderOutput {
@@ -102,7 +102,8 @@ function wire(source: ApplicationDocumentPayload, resumeText: string): TailoredR
   };
 }
 
-// The résumé Gemini wrote in the live case, in this fixture's words.
+// The résumé Gemini wrote in the live case, in this fixture's words. Its "Yes. Based in Riverton, on
+// Pacific Time." line is gone: since 2026-12-12 that answer never reaches Gemini (see below).
 const GEMINI = [
   "Sam Sample",
   "sam@example.test | +1 555 010 0199 | Riverton",
@@ -120,7 +121,6 @@ const GEMINI = [
   ...TRAVEL_BULLETS.map((value) => `• ${value}`),
   "",
   "ADDITIONAL INFORMATION",
-  "Yes. Based in Riverton, on Pacific Time.",
   OWNER_WEBHOOKS,
   "I write bug reports with clear repro steps and logs.",
   OWNER_RESPONSE
@@ -136,13 +136,22 @@ function lines(text: string) {
 
 test("a saved answer's Yes or No never reaches either document", () => {
   const excerpts = buildApplicationDocumentFactCatalog(payload()).map((fact) => fact.excerpt);
-  assert.ok(excerpts.includes("I’m based in Riverton, on Pacific Time."));
+  assert.equal(excerpts.some((excerpt) => excerpt.includes("based in Riverton")), false, "the location answer stays out");
   assert.equal(excerpts.some((excerpt) => /^(?:yes|no)\b/iu.test(excerpt)), false);
-  const answers = payload(["Yes, I’m based in Riverton.", "No.", "Yes. I write weekly notes.\nNo, I need no visa."]);
+  // Owner decision 2026-12-12: a line typed as a Yes or No answer (travel, location, visa) still
+  // counts for the score, but stays out of the documents entirely; other lines of the same saved
+  // answer stay.
+  const answers = payload(["Yes, I’m based in Riverton.", "No.", "Yes. I write weekly notes.\nNo, I need no visa.", "Yes, I can travel.\nI ran discovery calls daily."]);
   assert.deepEqual((answers.reviewedEvidence!.facts as Array<{ fact: string }>).map((fact) => fact.fact),
-    ["I’m based in Riverton.", "", "I write weekly notes.\nI need no visa."]);
+    ["", "", "", "I ran discovery calls daily."]);
   const owned = buildApplicationDocumentFactCatalog(answers).filter((fact) => fact.ref.startsWith("reviewedEvidence."));
-  assert.deepEqual(owned.map((fact) => fact.excerpt), ["I’m based in Riverton.", "I write weekly notes.", "I need no visa."]);
+  assert.deepEqual(owned.map((fact) => fact.excerpt), ["I ran discovery calls daily."]);
+  // Written answers read the same saved lines without that option: only the answer word goes.
+  const written = buildApplicationDocumentPayload(null, null, null, {
+    schema: "synthetic", snapshotId: "snapshot", snapshotHash: "hash", unresolvedGapIds: [],
+    facts: [{ gapId: "gap-0", provenance: "OWNER_ATTESTED", sourceRef: null, fact: "Yes, I’m based in Riverton.\nNo." }]
+  });
+  assert.deepEqual((written.reviewedEvidence!.facts as Array<{ fact: string }>).map((fact) => fact.fact), ["I’m based in Riverton."]);
   // Only an answer word goes: a sentence that merely starts with No, or "No. 1", stays as typed.
   for (const typed of ["No customer waited more than a day.", "No. 1 in regional sales in 2020.", "No, but I have used Jira daily."]) {
     assert.equal(ownerFactForDocuments(typed), typed);
@@ -165,8 +174,8 @@ test("the tailored résumé reads like a résumé: no answer words, no leading I
   const all = lines(result.resumeText);
   assert.equal(all.some((line) => /\bYes\b/u.test(line)), false, "no Yes");
   assert.equal(all.some((line) => /^I\s/u.test(line)), false, "no leading I");
+  assert.equal(all.some((line) => line.includes("Riverton, on Pacific Time")), false, "the location answer stays out");
   for (const line of [
-    "Based in Riverton, on Pacific Time.",
     "Build and debug webhook integrations for my own apps.",
     "Write bug reports with clear repro steps and logs.",
     "Respond quickly and own each issue until it’s resolved.",

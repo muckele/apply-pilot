@@ -4,7 +4,7 @@ import test from "node:test";
 import { SYNTHETIC_CORRECTION_FLOW_FACT } from "@/evaluation/correction-flow-qualification-fixture";
 import { syntheticCorrectionFlowDocumentPayload, syntheticCoverLetterOutput } from "@/evaluation/correction-flow-provider-stub";
 import { validateCoverLetterClaims, type ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
-import { assembleCoverLetterProviderOutput, type CoverLetterProviderOutput } from "@/lib/ai/application-document-facts";
+import { assembleCoverLetterProviderOutput, buildApplicationDocumentFactCatalog, type CoverLetterProviderOutput } from "@/lib/ai/application-document-facts";
 import { coverLetterRemovals, finalizeCoverLetter } from "@/lib/ai/application-document-quality";
 import { getCoverLetterLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 import { buildCoverLetterSystemPrompt } from "@/lib/ai/documents";
@@ -98,8 +98,15 @@ test("a paragraph that also holds another source's fact gets no lead line", () =
   const payload = base();
   const reviewed = (payload.reviewedEvidence as { facts: Array<Record<string, unknown>> }).facts;
   reviewed.push({ ...reviewed[0]!, gapId: "gap:contoso", fact });
-  const final = finalizeCoverLetter(payload, assembleCoverLetterProviderOutput(payload, wire(payload)));
+  // Gemini wrote the saved line as its own paragraph; grouping moves it into Contoso's paragraph.
+  const factId = buildApplicationDocumentFactCatalog(payload).find((entry) => entry.excerpt === fact)!.factId;
+  const provider = wire(payload);
+  const coverLetter = provider.coverLetter.replace("Thank you for your time and consideration.", `${fact}\n\nThank you for your time and consideration.`);
+  const final = finalizeCoverLetter(payload, assembleCoverLetterProviderOutput(payload, {
+    ...provider, coverLetter, claimsUsed: [...provider.claimsUsed, { claim: fact, factId }]
+  }));
   validateCoverLetterClaims(payload, final);
+  assert.ok(final.coverLetter.includes("At Contoso Service Systems, after an incident closed, I owned the corrective-action review through sign-off."), final.coverLetter);
   assert.ok(!final.coverLetter.includes(CONTOSO), final.coverLetter);
   assert.ok(paragraphsOf(final.coverLetter).some((paragraph) => paragraph.startsWith(FABRIKAM)), final.coverLetter);
 });

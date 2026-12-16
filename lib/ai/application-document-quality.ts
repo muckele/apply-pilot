@@ -50,26 +50,6 @@ function incomplete(fieldPath: string, message: string): never {
   });
 }
 
-function claimRefsPresentInText(text: string, evidence: ApplicationDocumentClaimEvidence[]) {
-  return new Set(evidence.flatMap((entry) =>
-    containsComparable(text, entry.claim)
-      ? entry.citations.map((citation) => citation.ref)
-      : []
-  ));
-}
-
-function requiredReviewedRefs(payload: ApplicationDocumentPayload, catalogRefs: ReadonlySet<string>) {
-  return Array.isArray(payload.reviewedEvidence?.facts)
-    ? payload.reviewedEvidence.facts.flatMap((fact, index) =>
-        fact && typeof fact === "object" && !Array.isArray(fact) &&
-          typeof (fact as { fact?: unknown }).fact === "string" &&
-          (fact as { fact: string }).fact.trim() &&
-          catalogRefs.has(`reviewedEvidence.facts[${index}].fact`)
-          ? [`reviewedEvidence.facts[${index}].fact`]
-          : [])
-    : [];
-}
-
 function sourceHeaderLines(payload: ApplicationDocumentPayload) {
   if (typeof payload.resume?.rawText !== "string") return [];
   const lines: string[] = [];
@@ -216,12 +196,6 @@ export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
   const distinctClaims = new Set(substantiveClaims.map((entry) => comparable(entry.claim)));
   if (distinctClaims.size < requiredClaimCount) {
     incomplete("claimsUsed", "Cover letter does not use enough distinct available applicant evidence.");
-  }
-
-  const coveredRefs = claimRefsPresentInText(output.coverLetter, output.claimsUsed);
-  const catalogRefs = new Set(facts.map((fact) => fact.ref));
-  for (const ref of requiredReviewedRefs(payload, catalogRefs)) {
-    if (!coveredRefs.has(ref)) incomplete(ref, "Cover letter omitted current reviewed evidence.");
   }
 
   const availableFamilies = new Set(availableSubstantiveFacts.map((fact) => referenceFamily(fact.ref)));

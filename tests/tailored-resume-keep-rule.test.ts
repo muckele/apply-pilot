@@ -299,10 +299,10 @@ test("a protected match-cited skill and bullet that Gemini dropped are restored 
   ]);
   const catalog = buildApplicationDocumentFactCatalog(payload);
   const factId = (excerpt: string) => catalog.find((fact) => fact.excerpt === excerpt)!.factId;
-  // Résumé match citations (not job or owner-attested refs) plus, since the live review, every
-  // owner-attested fact for this job and every skill whose words all appear in the requirements.
+  // Résumé match citations (not job or owner-attested refs) plus every skill whose words all appear
+  // in the requirements. Owner decision 2026-12-12: owner-attested facts are no longer protected.
   assert.deepEqual(tailoredResumeProtectedFactIds(payload), [
-    factId("Salesforce"), factId("Pipeline forecasting"), factId("Woodworking"), factId(JOBS[0]!.bullets[2]!), factId(OWNER_FACT)
+    factId("Salesforce"), factId("Pipeline forecasting"), factId("Woodworking"), factId(JOBS[0]!.bullets[2]!)
   ]);
 
   const trimmed = withoutLines(completeText,
@@ -313,9 +313,10 @@ test("a protected match-cited skill and bullet that Gemini dropped are restored 
   assert.ok(lineIndex(text, "Woodworking") < lineIndex(text, "EXPERIENCE"));
   assert.ok(lineIndex(text, JOBS[0]!.bullets[2]!) > lineIndex(text, JOBS[0]!.bullets[1]!));
   assert.ok(lineIndex(text, JOBS[0]!.bullets[2]!) < lineIndex(text, JOBS[1]!.header));
-  assert.ok(lineIndex(text, OWNER_FACT) > lineIndex(text, "ADDITIONAL INFORMATION"), "an omitted attested fact is restored");
+  // The match cited the owner's line, but a saved line is used where it fits (2026-12-12): left out.
+  assert.equal(text.includes(OWNER_FACT), false, "an omitted attested fact stays out");
   assert.deepEqual(tailoredResumeLeftOut(payload, completed).map((item) => item.text), [
-    "Public speaking", "Event planning", "Photography"
+    "Public speaking", "Event planning", "Photography", OWNER_FACT
   ]);
 });
 
@@ -359,17 +360,17 @@ test("restoration never launders an unsupported claim into accepted evidence", (
   );
 });
 
-test("an omitted owner-attested fact for this job is restored, never left out", () => {
+// Owner decision 2026-12-12 (live case: 13 saved lines pasted into one résumé, near-duplicates and
+// a travel answer included): a saved line is used where it fits; one Gemini leaves out stays out
+// and is listed as left out, like any other trimmed item.
+test("an owner-attested fact Gemini left out stays out and is listed as left out", () => {
   const payload = syntheticPayload();
   const { completed } = tailor(payload, withoutLines(completeText, OWNER_FACT));
-  assert.ok(completed.resumeText.endsWith(`\n\nADDITIONAL INFORMATION\n${OWNER_FACT}`));
-  assert.deepEqual(tailoredResumeRestorations(completed), [{
-    ref: "reviewedEvidence.facts[0].fact",
-    kind: "owner_attested_fact",
-    context: null,
-    text: OWNER_FACT
-  }]);
-  assert.deepEqual(tailoredResumeLeftOut(payload, completed), []);
+  assert.equal(completed.resumeText.includes(OWNER_FACT), false);
+  assert.equal(completed.resumeText.includes("ADDITIONAL INFORMATION"), false);
+  assert.deepEqual(tailoredResumeRestorations(completed), []);
+  assert.ok(tailoredResumeLeftOut(payload, completed).some((item) =>
+    item.ref === "reviewedEvidence.facts[0].fact" && item.kind === "owner_attested_fact" && item.text === OWNER_FACT));
 });
 
 test("a used owner-attested fact keeps its OWNER_ATTESTED provenance in the evidence", () => {
@@ -399,7 +400,8 @@ test("the left-out list matches exactly what was trimmed, in source order, with 
       kind: "record",
       context: null,
       text: [PROJECT.header, ...PROJECT.bullets.map((bullet) => `• ${bullet}`)].join("\n")
-    }
+    },
+    { ref: "reviewedEvidence.facts[0].fact", kind: "owner_attested_fact", context: null, text: OWNER_FACT }
   ]);
 });
 
@@ -440,7 +442,7 @@ test("source heading variants and combined skill lines are not reported as left 
   const assembled = assembleTailoredResumeProviderOutput(payload, providerWire(payload, trimmed));
   const completed = validateTailoredResumeQuality(payload, validateTailoredResumeClaims(payload, assembled));
   assert.deepEqual(tailoredResumeLeftOut(payload, completed).map((item) => item.text), [
-    "Public speaking", "Event planning", "Photography", "Woodworking"
+    "Public speaking", "Event planning", "Photography", "Woodworking", OWNER_FACT
   ]);
   // The source's own (recognized) heading is kept rather than Gemini's rename.
   assert.ok(completed.resumeText.includes("\nPROFESSIONAL EXPERIENCE\n"));
@@ -574,30 +576,44 @@ test("with glued glyphs, a failed line still reverts once, in place, without dup
   assert.deepEqual(tailoredResumeReversions(final).map((entry) => entry.original.map((item) => item.text)), [[source]]);
 });
 
-// Live case 2026-11-06: owner-attested facts are often several sentences. Restored when Gemini
-// left one out, the fact rendered as one line, but its evidence named each sentence separately,
-// so the whole line was "missing source evidence" and the paid résumé was rejected.
-// Live case 2026-11-09: restored owner lines read in résumé voice, not the first person.
-test("an omitted multi-sentence owner-attested fact is restored as one accepted line, in résumé voice", () => {
+// Live case 2026-11-06: owner-attested facts are often several sentences. Restored as one line,
+// the fact's evidence named each sentence separately, so the whole line was "missing source
+// evidence" and the paid résumé was rejected. Live case 2026-11-09: restored owner lines read in
+// résumé voice, not the first person. Since 2026-12-12 an owner line comes back only when Gemini's
+// rewording of it fails the truth check (a left-out line stays out).
+const MERCHANTS_FACT = "I managed a book of 60 merchants. I ran quarterly reviews with each owner.";
+const MERCHANTS_VOICED = "Managed a book of 60 merchants. Ran quarterly reviews with each owner.";
+
+function revertMerchantsLine() {
   const payload = syntheticPayload();
-  const fact = "I managed a book of 60 merchants. I ran quarterly reviews with each owner.";
-  const voiced = "Managed a book of 60 merchants. Ran quarterly reviews with each owner.";
-  (payload.reviewedEvidence!.facts as Array<{ fact: string }>)[0]!.fact = fact;
-  const { final } = finalize(payload, withoutLines(completeText, OWNER_FACT));
-  assert.ok(final.resumeText.endsWith(`\n\nADDITIONAL INFORMATION\n${voiced}`), final.resumeText);
-  assert.ok(final.claimEvidence.some((entry) => entry.claim === voiced &&
+  (payload.reviewedEvidence!.facts as Array<{ fact: string }>)[0]!.fact = MERCHANTS_FACT;
+  const catalog = buildApplicationDocumentFactCatalog(payload);
+  const idOf = (excerpt: string) => catalog.find((item) => item.excerpt === excerpt)!.factId;
+  const invented = "Managed a book of 90 merchants. Ran quarterly reviews with each owner.";
+  const base = providerWire(payload, rawText);
+  const assembled = assembleTailoredResumeProviderOutput(payload, {
+    ...base,
+    resumeText: rawText.replace(CERTIFICATION, [CERTIFICATION, invented].join("\n")),
+    resumeTextClaims: [...base.resumeTextClaims, {
+      claim: invented, factIds: ["I managed a book of 60 merchants.", "I ran quarterly reviews with each owner."].map(idOf)
+    }]
+  });
+  return { payload, final: finalizeTailoredResume(payload, assembled) };
+}
+
+test("a reverted multi-sentence owner-attested fact comes back as one accepted line, in résumé voice", () => {
+  const { payload, final } = revertMerchantsLine();
+  assert.equal(final.resumeText.split("\n").filter((line) => line === MERCHANTS_VOICED).length, 1, final.resumeText);
+  assert.equal(final.resumeText.includes("90 merchants"), false);
+  assert.ok(final.claimEvidence.some((entry) => entry.claim === MERCHANTS_VOICED &&
     entry.citations.length === 2 && entry.citations.every((citation) => citation.ref === "reviewedEvidence.facts[0].fact")));
   validateTailoredResumeClaims(payload, final);
 });
 
 test("a line is accepted as an owner fact only when it is exactly that fact", () => {
-  const payload = syntheticPayload();
-  const fact = "I managed a book of 60 merchants. I ran quarterly reviews with each owner.";
-  (payload.reviewedEvidence!.facts as Array<{ fact: string }>)[0]!.fact = fact;
-  const { final } = finalize(payload, withoutLines(completeText, OWNER_FACT));
-  const voiced = "Managed a book of 60 merchants. Ran quarterly reviews with each owner.";
-  assert.ok(final.resumeText.includes(voiced));
-  const altered = final.resumeText.replace(voiced, "I managed a book of 90 merchants. I ran quarterly reviews with each owner.");
+  const { payload, final } = revertMerchantsLine();
+  assert.ok(final.resumeText.includes(MERCHANTS_VOICED));
+  const altered = final.resumeText.replace(MERCHANTS_VOICED, "I managed a book of 90 merchants. I ran quarterly reviews with each owner.");
   assert.throws(
     () => validateTailoredResumeClaims(payload, { ...final, resumeText: altered }),
     (error: unknown) => error instanceof PublicApiError && error.details?.code === "APPLICATION_DOCUMENT_EVIDENCE_REQUIRED"

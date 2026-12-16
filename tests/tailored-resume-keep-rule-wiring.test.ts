@@ -46,7 +46,8 @@ test("the tailoring prompt tells Gemini what is required, what may be trimmed, t
   assert.match(prompt, /min\(2, its bullet count\) bullets/u);
   assert.match(prompt, /min\(10, total\) skills/u);
   assert.match(prompt, /min\(2, total\) achievements/u);
-  assert.match(prompt, /Use every owner-attested reviewed fact at least once/isu);
+  assert.doesNotMatch(prompt, /Use every owner-attested reviewed fact/isu);
+  assert.match(prompt, /leave out one that repeats another line/isu);
   assert.match(prompt, /never trim[^.]*protected/isu);
   assert.doesNotMatch(prompt, /Represent every available skills item/u);
   const mentored = buildApplicationDocumentFactCatalog(payload).find((fact) =>
@@ -141,6 +142,11 @@ test("the tailored-resume route binds protection into both evidence reads and st
   const handlers = readFileSync(new URL("../lib/jobs/application-document-generation-routes.ts", import.meta.url), "utf8");
   const reads = handlers.match(/readApplicationDocumentEvidence\([^)]*protectMatchEvidence: true[^)]*\)/gu) ?? [];
   assert.equal(reads.length, 2);
+  // Owner decision 2026-12-12: both documents leave out saved lines typed as a Yes or No answer,
+  // in the read that drafts and in the read that checks nothing changed before saving.
+  const allReads = handlers.match(/readApplicationDocumentEvidence\([^)]*\)/gu) ?? [];
+  assert.equal(allReads.length, 4);
+  for (const read of allReads) assert.match(read, /leaveOutAnswers: true/u);
   assert.match(handlers, /metadata: \{[^}]*claimEvidence: tailored\.claimEvidence[^}]*leftOut/u);
   assert.match(handlers, /metadata: \{[^}]*reverted: tailored\.reverted \?\? \[\]/u);
 });

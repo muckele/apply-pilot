@@ -9,16 +9,34 @@ export function spaceGluedBulletMarkers(value: string) {
 }
 
 // Live case 2026-11-14: owner lines are typed as answers to the job's must-haves ("Yes. I'm based
-// in …"). The question never appears in a résumé or cover letter, so for the documents a bare Yes
-// or No sentence is dropped, and a "Yes," or "No," lead-in comes off the sentence it opens. Words
-// are only removed; "No. 1 in regional sales" and "No customer waited" stay as typed. The saved line
-// and the job match keep the owner's own text.
+// in …"). The question never appears in a document, so a bare Yes or No sentence is dropped, and a
+// "Yes," or "No," lead-in comes off the sentence it opens. Words are only removed; "No. 1 in
+// regional sales", "No customer waited" and "No, but I have used Jira" stay as typed. The saved
+// line and the job match keep the owner's own text.
 const ownerAnswerSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
+const ANSWER_LEAD = /^(?:yes|no)\s*[,.!]\s*(?=\p{L})(?!(?:and|but|or|so|though|although)\b)/iu;
+const BARE_ANSWER = /^(?:yes|no)\s*[.!]?$/iu;
+function sentencesOf(line: string) {
+  return [...ownerAnswerSegmenter.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean);
+}
+function withoutAnswerWords(line: string) {
+  return sentencesOf(line).map((sentence) => sentence.replace(ANSWER_LEAD, ""))
+    .filter((sentence) => sentence && !BARE_ANSWER.test(sentence)).join(" ");
+}
 export function ownerFactForDocuments(fact: string) {
-  return fact.split(/\r?\n/u).map((line) => [...ownerAnswerSegmenter.segment(line)]
-    .map(({ segment }) => segment.trim().replace(/^(?:yes|no)\s*[,.!]\s*(?=\p{L})(?!(?:and|but|or|so|though|although)\b)/iu, ""))
-    .filter((sentence) => sentence && !/^(?:yes|no)\s*[.!]?$/iu.test(sentence))
-    .join(" ")).join("\n").trim();
+  return fact.split(/\r?\n/u).map(withoutAnswerWords).join("\n").trim();
+}
+
+// Owner decision 2026-12-12 (live case: "Yes, I owned a … practice in NY and lived in CA", typed for
+// a travel requirement, landed in both the résumé and the cover letter): for those two documents a
+// line that opens with a Yes or No answer is about the question (travel, location, a visa), so it
+// stays out entirely; the owner's other lines of the same saved answer stay. It still counts for
+// the job match. Written answers keep the line without its answer word (ownerFactForDocuments).
+export function ownerFactWithoutAnswers(fact: string) {
+  return fact.split(/\r?\n/u).filter((line) => {
+    const first = sentencesOf(line)[0] ?? "";
+    return !ANSWER_LEAD.test(first) && !BARE_ANSWER.test(first);
+  }).map(withoutAnswerWords).join("\n").trim();
 }
 
 function spaceGluedBulletsDeep<T>(value: T): T {
@@ -35,7 +53,9 @@ export function buildApplicationDocumentPayload(
   resume: unknown,
   profile: unknown,
   reviewedEvidence: unknown = null,
-  protectedEvidence: unknown = null
+  protectedEvidence: unknown = null,
+  // The résumé and cover letter leave out lines typed as a Yes or No answer (ownerFactWithoutAnswers).
+  { leaveOutAnswers = false }: { leaveOutAnswers?: boolean } = {}
 ): ApplicationDocumentPayload {
   const pick = (value: unknown, keys: string[]) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -87,7 +107,9 @@ export function buildApplicationDocumentPayload(
     projectedEvidence.unresolvedGapIds = strings(projectedEvidence.unresolvedGapIds);
     projectedEvidence.facts = pickRecords(source.facts, [
       "gapId", "fact", "provenance", "sourceRef"
-    ], []).map((record) => typeof record.fact === "string" ? { ...record, fact: ownerFactForDocuments(record.fact) } : record);
+    ], []).map((record) => typeof record.fact === "string"
+      ? { ...record, fact: leaveOutAnswers ? ownerFactWithoutAnswers(record.fact) : ownerFactForDocuments(record.fact) }
+      : record);
   }
 
   const payload: ApplicationDocumentPayload = {

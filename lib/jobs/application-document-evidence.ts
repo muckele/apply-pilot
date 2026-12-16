@@ -13,6 +13,8 @@ type SourceClient = PrismaClient | Prisma.TransactionClient;
 export type ApplicationDocumentEvidenceOptions = Readonly<{
   // Tailoring keeps every résumé item the job's current match analysis cited as evidence.
   protectMatchEvidence?: boolean;
+  // The résumé and cover letter leave out saved lines typed as a Yes or No answer.
+  leaveOutAnswers?: boolean;
 }>;
 
 function matchCitations(output: unknown) {
@@ -80,7 +82,8 @@ export async function readApplicationDocumentEvidence(
       resume,
       profile,
       evidence.reviewedEvidence,
-      options.protectMatchEvidence ? { citations: matchCitations(match?.output) } : null
+      options.protectMatchEvidence ? { citations: matchCitations(match?.output) } : null,
+      { leaveOutAnswers: options.leaveOutAnswers === true }
     )
   };
 }
