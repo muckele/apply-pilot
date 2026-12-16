@@ -110,7 +110,7 @@ type SourceModel = {
   ownerFactHomes: ReadonlyMap<string, OwnerFactHome>;
   // The typed owner line (fact index and line) each owner-attested sentence comes from.
   ownerLineOf: ReadonlyMap<Unit, string>;
-  // Its place in that line, counting every sentence of the line.
+  // Its place in the owner's answer, counting every sentence of the answer.
   ownerPartOf: ReadonlyMap<Unit, number>;
   // A whole multi-sentence owner line, copied as typed, expresses each of its sentences.
   ownerLineFacts: ReadonlyMap<string, readonly ApplicationDocumentFact[]>;
@@ -382,11 +382,13 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
       // Live case 2026-11-09: one owner line naming several employers was a single item, so a line
       // that kept part of it was replaced by the whole first-person paragraph under one job. Each
       // sentence is now its own item, and each of its facts reads under the employer it names.
+      let place = 0;
       nonblankLines(value.fact).forEach((typed, lineIndex) => {
         const typedKey = `${index}:${lineIndex}`;
         const sentences = [...ownerSentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
         if (sentences.length > 1) ownerLineFacts.set(factKey(normalizeApplicationDocumentSourceLine(typed)), factsOf(typed));
         sentences.forEach((sentence, part) => {
+          const at = place++;
           const line = sourceLine(sentence);
           if (line.facts.every((fact) => applicantCovered.has(fact.factId))) return;
           const sentenceNames = namesIn(records, sentence);
@@ -405,7 +407,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
           if (!unit) return;
           unit.facts.forEach((fact) => applicantCovered.add(fact.factId));
           ownerLineOf.set(unit, typedKey);
-          ownerPartOf.set(unit, part);
+          ownerPartOf.set(unit, at);
         });
       });
     });
@@ -558,27 +560,26 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
     const lines = refs.map((ref) => model.units.filter((unit) =>
       unit.kind === "owner_attested_fact" && unit.ref === ref && showsExperience(unitText(unit))));
     if (lines.some((units) => units.every(has))) continue;
-    // A line that is partly there is completed rather than adding another; one the truth check
-    // refuses in the owner's words makes way for another credited one.
+    const nothingNew = (unit: Unit, before: readonly Unit[]) => {
+      const text = unitText(unit);
+      const names = model.records.flatMap((record) => record.name && containsComparableText(text, record.name) ? [record.name] : []);
+      return saysNothingNew(text, [...shown, ...before.map(unitText)], { requirement, names });
+    };
+    // A line that is partly there comes before another; one the truth check refuses in the owner's
+    // words makes way for another credited one.
     for (const units of lines.sort((left, right) => Number(right.some(has)) - Number(left.some(has)))) {
+      // Any later sentence may lean on the one before it ("I trained 12 reps on it."), so an answer
+      // goes in from its first sentence on, up to the first one that can't.
       const added: Unit[] = [];
-      let apart = false;
-      for (const unit of units.filter((candidate) => !has(candidate))) {
-        const text = unitText(unit);
-        const typed = model.ownerLineOf.get(unit), part = model.ownerPartOf.get(unit)!;
-        // A later sentence may lean on the one right before it ("I trained 12 reps on it."), so it
-        // goes in only together with that one.
-        if (part > 0 && !added.some((other) => model.ownerLineOf.get(other) === typed && model.ownerPartOf.get(other) === part - 1)) {
-          apart = true;
-          continue;
-        }
-        const names = model.records.flatMap((record) => record.name && containsComparableText(text, record.name) ? [record.name] : []);
-        if (!saysNothingNew(text, [...shown, ...added.map(unitText)], { requirement, names })) added.push(unit);
+      for (const unit of units) {
+        if (has(unit) || model.ownerPartOf.get(unit) !== added.length || nothingNew(unit, added)) break;
+        added.push(unit);
       }
-      if (!added.length && apart && !units.some(has)) continue;
-      const typedLines = [...new Set(added.map((unit) => model.ownerLineOf.get(unit)))]
-        .map((typed) => added.filter((unit) => model.ownerLineOf.get(unit) === typed));
-      if (typedLines.some((group) => group.length > 1 && !restorable(payload, joinedUnits(group)))) continue;
+      if (!added.length) {
+        if (units.some(has) || units.every((unit) => nothingNew(unit, []))) break;
+        continue;
+      }
+      if (typedLines(model, added).some((group) => group.length > 1 && !restorable(payload, joinedUnits(group)))) continue;
       for (const unit of added) {
         missing.add(unit);
         shown.push(unitText(unit));
@@ -1378,10 +1379,8 @@ function withTypedFieldsReworded<T extends object>(output: T, changed: ReadonlyM
   return result as T;
 }
 
-function opensAtRecord(model: SourceModel, unit: Unit) {
-  const name = model.records.find((record) => record.ref === unit.attachRef)?.name;
-  const opening = unitText(unit).match(/^(?:while\s+)?at\s+(.+)$/iu)?.[1];
-  return Boolean(name && opening && `${comparable(opening)} `.startsWith(`${comparable(name)} `));
+function typedLines(model: SourceModel, units: readonly Unit[]) {
+  return [...new Set(units.map((unit) => model.ownerLineOf.get(unit)))].map((typed) => units.filter((unit) => model.ownerLineOf.get(unit) === typed));
 }
 
 function joinedUnits(members: readonly Unit[]) {
@@ -1429,22 +1428,25 @@ export function completeTailoredResume<T extends ResumeOutput>(
       continue;
     }
     if (unit.kind === "owner_attested_fact" && action === "insert") {
-      // Sentences of one typed owner line return together, as typed: under a job when every one of
-      // them names it, otherwise outside every job. Which job a sentence that names none is about
-      // is never guessed ("At A I ran …. I volunteer as …").
-      const typed = model.ownerLineOf.get(unit);
-      let group = model.units.filter((candidate) => candidate.kind === unit.kind &&
-        !done.has(candidate) && plan.get(candidate) === "insert" && model.ownerLineOf.get(candidate) === typed);
-      if (group.length > 1 && !restorable(payload, joinedUnits(group))) {
-        group = unit.attachRef ? [unit] : group.filter((candidate) => !candidate.attachRef);
+      // Sentences that follow each other in one typed owner line return together, as typed: under a
+      // job when every one of them names it, otherwise outside every job. Which job a sentence that
+      // names none is about is never guessed ("At A I ran …. I volunteer as …"). The lines of an
+      // answer Gemini left out stay next to each other too.
+      const first = model.ownerPartOf.get(unit)!;
+      let group: Unit[] = [];
+      for (const candidate of model.units) {
+        if (candidate.kind === unit.kind && !done.has(candidate) && plan.get(candidate) === "insert" &&
+          (model.ownerLineOf.get(candidate) === model.ownerLineOf.get(unit) ||
+            (candidate.ref === unit.ref && mustHave.has(unit) && mustHave.has(candidate))) &&
+          model.ownerPartOf.get(candidate) === first + group.length) group.push(candidate);
       }
+      if (group.length > 1 && !mustHave.has(unit) && !restorable(payload, joinedUnits(group))) group = [unit];
       group.forEach((member) => done.add(member));
-      const { text, facts } = joinedUnits(group);
-      // A line Gemini didn't place goes under a job only when it opens by saying it was there: "I left
-      // <employer> and built …" names it too.
-      const attachRef = group.every((member) => member.attachRef === unit.attachRef &&
-        (!mustHave.has(member) || opensAtRecord(model, member))) ? unit.attachRef : null;
-      insertSectionUnit(model, draft, { ...unit, attachRef, lines: [{ text, key: factKey(text), facts }], facts });
+      const lines = typedLines(model, group).map(joinedUnits).map(({ text, facts }) => ({ text, key: factKey(text), facts }));
+      // A line Gemini left out goes under no job: the app can't tell which one it is about ("At A I
+      // was laid off, so I built …").
+      const attachRef = group.every((member) => member.attachRef === unit.attachRef && !mustHave.has(member)) ? unit.attachRef : null;
+      insertSectionUnit(model, draft, { ...unit, attachRef, lines, facts: uniqueFacts(lines.flatMap(({ facts }) => facts)) });
       for (const member of group) items.push({ id: member.id, item: unitItem(member) });
       continue;
     }

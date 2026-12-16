@@ -120,10 +120,10 @@ test("a job whose score credits no saved line keeps its previous payload", async
   assert.deepEqual((await read(RESUME_READ, none)).protectedEvidence, { citations: [] });
 });
 
-function tailor(payload: ApplicationDocumentPayload, resumeText: string) {
+function tailor(payload: ApplicationDocumentPayload, resumeText: string, resumeTextClaims: Array<{ claim: string; factIds: string[] }> = []) {
   return finalizeTailoredResume(payload, assembleTailoredResumeProviderOutput(payload, {
     professionalSummary: "", professionalSummaryFactId: "__NO_APPLICANT_FACT__", skillsSection: [], bulletRewrites: [],
-    rolesOrProjectsToEmphasize: [], unsupportedKeywords: [], formattingWarnings: [], resumeText, resumeTextClaims: []
+    rolesOrProjectsToEmphasize: [], unsupportedKeywords: [], formattingWarnings: [], resumeText, resumeTextClaims
   }));
 }
 const linesUnder = (text: string, header: string) => {
@@ -132,12 +132,12 @@ const linesUnder = (text: string, header: string) => {
   return lines.slice(start, end);
 };
 
-test("a résumé Gemini wrote without any saved line still shows each must-have, under the right employer", async () => {
+test("a résumé Gemini wrote without any saved line still shows each must-have, outside every job", async () => {
   const payload = await read(RESUME_READ);
   const result = tailor(payload, rawText);
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), ["• Ran 4-5 demos a day for clinic owners and closed ~25 deals a month."]);
-  // "Built the Fabrikam Analytics call playbook" does not say it was done while working there.
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2), []);
+  // Which job a saved line is about is for Gemini to say; the app never decides it.
+  for (const job of JOBS) assert.deepEqual(linesUnder(result.resumeText, job.header).slice(2), []);
+  assert.match(result.resumeText, /\nAt Northwind Software, ran 4-5 demos a day for clinic owners and closed ~25 deals a month\.\n/u);
   assert.ok(result.resumeText.split("\n").includes(PLAYBOOK), result.resumeText);
   assert.match(result.resumeText, /Build agentic automation workflows for local bakeries\./u);
   assert.deepEqual(tailoredResumeRestorations(result).map((item) => item.text), [DEMOS, PLAYBOOK, AUTOMATION]);
@@ -297,13 +297,14 @@ test("only the experience sentence of a mixed saved line is put back in the rés
   assert.ok(!listed.includes(factIdOf(payload, "I also live close to the Denver office.")), listed);
 });
 
-test("a saved line of several sentences goes back whole, under an employer only when each sentence names it", () => {
+test("a saved line of several sentences goes back whole, outside every job", () => {
   const playbook = "I built the Fabrikam Analytics call playbook. It was adopted by 80 agents and cut ramp time in half.";
   const demos = "At Northwind Software I ran 4-5 demos a day for clinic owners. I closed ~25 deals a month there.";
   const renewals = "At Northwind Software I trained six reps. While at Northwind Software I wrote the renewal guide.";
   const result = tailor(crediting([playbook, demos, renewals]), rawText);
   assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2), []);
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), ["• Trained six reps. While at Northwind Software I wrote the renewal guide."]);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), []);
+  assert.match(result.resumeText, /\nAt Northwind Software, trained six reps\. While at Northwind Software I wrote the renewal guide\./u);
   assert.match(result.resumeText, /\nBuilt the Fabrikam Analytics call playbook\. It was adopted by 80 agents and cut ramp time in half\./u);
   assert.match(result.resumeText, /\nAt Northwind Software, ran 4-5 demos a day for clinic owners\. Closed ~25 deals a month there\./u);
 });
@@ -320,15 +321,35 @@ test("a later sentence goes back only together with the one right before it", ()
   }
 });
 
-test("a saved line the app adds goes under an employer only when it opens by saying it was there", () => {
+test("a saved line the app adds never goes under an employer", () => {
   for (const typed of [
     "I left Northwind Software and built a booking app for dentists.", "At Contoso I sold 40 licenses to Northwind Software.",
-    "After six years at Northwind Software, I built a booking app for dentists."
+    "After six years at Northwind Software, I built a booking app for dentists.",
+    "At Northwind Software Valley Hospital I sold 40 licenses.", "At Northwind Software I was laid off, so I built a booking app for dentists."
   ]) {
     const { resumeText } = tailor(crediting([typed]), rawText);
     assert.deepEqual(linesUnder(resumeText, JOBS[0]!.header).slice(2), [], typed);
     assert.match(resumeText, /ADDITIONAL INFORMATION\n.*(?:booking app|40 licenses)/u);
   }
+});
+
+test("rows typed in one answer go back from the first one on, next to each other", () => {
+  const rows = tailor(crediting(["At Northwind Software I built a booking app for dentists.\nI trained 12 reps on it."]), rawText).resumeText;
+  assert.match(rows, /\nAt Northwind Software, built a booking app for dentists\.\nTrained 12 reps on it\./u);
+  const alike = tailor(crediting(["While at Fabrikam Analytics I coached new reps and increased activation by 12%.\nI trained 12 reps on it.",
+    "I also coached new reps and increased activation by 12% there. I wrote setup guides and increased activation by 12%."]), rawText).resumeText;
+  assert.match(alike, /increased activation by 12%\.\nTrained 12 reps on it\./u);
+  const gap = tailor(crediting([`${JOBS[0]!.bullets[1]!}\nIt saved 5 hours a week.`]), rawText).resumeText;
+  assert.ok(!gap.includes("It saved 5 hours"), gap);
+});
+
+test("sentences Gemini merged are not put back joined across the one between them", () => {
+  const payload = crediting([`At Northwind Software I ran weekly demos. ${JOBS[0]!.bullets[1]!} I trained 12 reps on it.`]);
+  const merged = "Ran weekly demos, updated Salesforce records after each call and trained 12 reps on it.";
+  const factIds = ["At Northwind Software I ran weekly demos.", "I trained 12 reps on it."].map((sentence) => factIdOf(payload, sentence));
+  const { resumeText } = tailor(payload, bulletOf(merged, JOBS[0]!.bullets[1]!), [{ claim: merged, factIds }]);
+  assert.match(resumeText, /Ran weekly demos\./u);
+  assert.ok(!/demos\. (?:I )?trained 12 reps/iu.test(resumeText), resumeText);
 });
 
 test("a line of one sentence goes back whatever word it opens with", () => {
