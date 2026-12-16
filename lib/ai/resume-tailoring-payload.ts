@@ -1,6 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { comparableEvidenceText } from "@/lib/ai/evidence-text";
-import { asksEligibility, showsExperience, standsAlone, typedSentences, type MustHaveLine } from "@/lib/ai/must-have-lines";
+import { asksEligibility, showsExperience, speaksOf, tellsOfWork, typedSentences, worthKeepingAfterYes, worthShowing, type MustHaveLine } from "@/lib/ai/must-have-lines";
 
 // PDF text extraction can glue a bullet glyph to its text ("•Started in sales"). Every résumé check
 // recognizes a list marker only when a space follows, so a glued glyph made each bullet a second,
@@ -32,27 +32,37 @@ export function ownerFactForDocuments(fact: string) {
 // the job match. Written answers keep the line without its answer word (ownerFactForDocuments).
 // PR #152 review: the answer counts whatever follows the word ("Yes I can…", "Yes - I live…",
 // "Yep, …"), while "No direct title, but …", "No. 1 seller" and "No-code apps" are not answers.
-const ANSWER_LINE = /^\s*(?:(?:yes|yep|yeah|yup)\b|(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
-// A name that starts with the word ("YES Prep Public Schools: taught …") is not an answer either.
-const NAME_WITH_YES = /^\s*(?:YES|Yes)\s+(?!I\b)\p{Lu}/u;
+const ANSWER_LINE = /^\s*(?:(?:yes+|yea|yep|yeah|yup)\b|(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
+// A name that starts with the word ("YES Prep Public Schools: taught …") is not an answer either, but
+// "YES PYTHON FOR 4 YEARS" and, for a right to work, "Yes British passport" are.
+const NAME_WITH_YES = /^\s*(?:YES|Yes)\s+(?!I\b)(\p{Lu}[\p{L}\p{N}'’-]*)(?=[\s\S]*\p{Ll})/u;
+function isAnswer(line: string, requirement: string | null) {
+  if (!ANSWER_LINE.test(line)) return false;
+  const name = NAME_WITH_YES.exec(line)?.[1];
+  return !name || (requirement !== null && (asksEligibility(requirement) || speaksOf(requirement, name) || !/[:,]|\s\p{Ll}+ed\b/u.test(line)));
+}
 // Pre-merge review, 2026-12-16: "Yes, I used Python at Contoso for 4 years." lost the experience with
 // the Yes. The requirement a line was typed for says what the Yes is about: for any but travel, place,
-// a visa and the like, experience that makes sense without the question stays, and only the Yes goes.
-const YES_LEAD = /^\s*(?:yes|yep|yeah|yup)\b[\s,.!;:–—-]*/iu;
+// a visa and the like, work that speaks of that requirement stays, and only the Yes goes. Anything
+// else stays out, as the decision above has it.
+const YES_LEAD = /^\s*(?:yes+|yea|yep|yeah|yup)\b[\s,.!;:/–—-]*/iu;
+const YES_AGAIN = /^(?:I\s+(?:do|did|have|am|can|was|will|would)|indeed|absolutely|definitely|certainly|of\s+course|sure|sir|ma['’]?am|totally|correct)\b(?:\s*[,.;:!–—-]+\s*|\s+(?=I\b))/iu;
 function experienceAfterYes(line: string, requirement: string | null) {
   if (!requirement || asksEligibility(requirement) || !YES_LEAD.test(line)) return null;
-  const sentences = typedSentences(line.replace(YES_LEAD, ""));
-  // "Yes, I do. I ran …": what only repeats the Yes goes with it.
-  while (sentences.length > 1 && !/\p{N}/u.test(sentences[0]!) && !standsAlone(sentences[0]!)) sentences.shift();
-  const first = sentences[0];
-  if (!first || !showsExperience(first) || !standsAlone(first)) return null;
-  const kept = withoutAnswerWords(sentences.join(" "));
+  let said = line.replace(YES_LEAD, "");
+  while (YES_AGAIN.test(said)) said = said.replace(YES_AGAIN, "");
+  const [first, ...more] = typedSentences(said);
+  if (!first || !worthKeepingAfterYes(first, requirement)) return null;
+  // The rest of the answer stays up to the first sentence that isn't about the work.
+  const end = more.findIndex((sentence) => ANSWER_LINE.test(sentence) || !showsExperience(sentence) ||
+    !(tellsOfWork(sentence) || /^(?:it|that|this|they|these|those|the|we|my\s+team)\b/iu.test(sentence)));
+  const kept = [first, ...(end < 0 ? more : more.slice(0, end))].join(" ");
   return `${kept[0]!.toLocaleUpperCase()}${kept.slice(1)}`;
 }
 // Each typed line as both documents may show it, or null for an answer they leave out.
 function documentLines(fact: string, requirement: string | null) {
   return fact.split(/\r?\n/u).map((line) =>
-    NAME_WITH_YES.test(line) || !ANSWER_LINE.test(line) ? withoutAnswerWords(line) : experienceAfterYes(line, requirement));
+    isAnswer(line, requirement) ? experienceAfterYes(line, requirement) : withoutAnswerWords(line));
 }
 export function ownerFactWithoutAnswers(fact: string, requirement: string | null = null) {
   return documentLines(fact, requirement).filter((line) => line !== null).join("\n").trim();
@@ -170,10 +180,10 @@ export function buildApplicationDocumentPayload(
 // A must-have the job match credits only to saved lines, with those lines as the owner saved them.
 export type CreditedLines = Readonly<{ requirement: string; lines: readonly string[] }>;
 
-// The same must-haves with each line as its reference in this payload. Only a line that shows
-// experience and makes sense without its requirement counts, and none for a requirement about visas,
-// place, schedule or pay. What is left of a saved answer does not count either: the Yes or No line
-// the documents leave out met the requirement.
+// The same must-haves with each line as its reference in this payload. Only a line worth showing on
+// its own counts, and none typed for, or credited to, a requirement about visas, place, schedule or
+// pay. What is left of a saved answer does not count either: the Yes or No line the documents leave
+// out met the requirement.
 function mustHaveLinesFor(
   credited: readonly CreditedLines[],
   job: unknown,
@@ -188,15 +198,16 @@ function mustHaveLinesFor(
   const typed = recordsOf(saved);
   const keys = typed.map(({ fact }) => comparableEvidenceText(fact));
   const shown = recordsOf(projected);
-  const counts = (index: number) => {
-    const sentences = typedSentences(shown[index]?.fact ?? "");
-    return sentences.some(showsExperience) && standsAlone(sentences[0]!) &&
-      !documentLines(typed[index]!.fact, typedFor(job, typed[index]!)).includes(null);
+  const counts = (index: number, requirement: string) => {
+    if (index < 0) return false;
+    const asked = typedFor(job, typed[index]!);
+    return !(asked && asksEligibility(asked)) && worthShowing(typedSentences(shown[index]?.fact ?? ""), `${requirement}\n${asked ?? ""}`) &&
+      !documentLines(typed[index]!.fact, asked).includes(null);
   };
   return credited.flatMap(({ requirement, lines }) => {
     if (asksEligibility(requirement)) return [];
     const refs = lines.map((line) => keys.indexOf(comparableEvidenceText(line)))
-      .flatMap((index) => counts(index) ? [`reviewedEvidence.facts[${index}].fact`] : []);
+      .flatMap((index) => counts(index, requirement) ? [`reviewedEvidence.facts[${index}].fact`] : []);
     return refs.length ? [{ requirement, refs }] : [];
   });
 }

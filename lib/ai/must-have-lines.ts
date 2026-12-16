@@ -1,6 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { buildApplicationDocumentFactCatalog } from "@/lib/ai/application-document-facts";
-import { opensWithPastAction } from "@/lib/ai/cover-letter-first-person";
+import { isActiveCoverVerb, opensWithPastAction } from "@/lib/ai/cover-letter-first-person";
 import { ownerFactSaysLacking } from "@/lib/jobs/owner-fact-cleanup";
 
 // Live case 2026-12-16: the score credited 13 must-haves only to the owner's saved lines, and the
@@ -58,8 +58,19 @@ const SAYS_GAP = /^\s*(?:I\s+)?(?:have\s+never|(?:have|had)\s+(?:no|not|little)|
 // "No direct title, but I ran …", "No. 1 seller …" and "Never missed a quota" open like a missing
 // skill and are experience.
 const NO_BUT_EXPERIENCE = /^\s*(?:I\s+have\s+)?no(?:\.?\s*\d|[\s-][^.]*\bbut\b|-\p{L})|^\s*(?:I\s+|I['’]ve\s+)?(?:have\s+)?(?:never|haven['’]t|not)\s+(?:missed|lost|failed)\b/iu;
+// Facts about the owner rather than their work, typed for a requirement that asks for them ("Right to
+// work in the UK", "Clean record"). "I was laid off, so I built …" and "I moved to Contoso and managed
+// …" still tell of work.
+const ABOUT_THE_PERSON = new RegExp([
+  "(?:^\\W*|\\bI\\s+(?:was|am|got)\\s+|\\band\\s+)(?:born|naturali[sz]ed)\\b|\\bgrew\\s+up\\b|\\bI(?:['’]m|\\s+(?:was|am|got|recently))\\s+(?:also\\s+|recently\\s+)?(?:divorced|married|pregnant|disabled|retired|arrested|unemployed|furloughed)\\b",
+  "\\blaid\\s+off\\b(?!,?\\s+(?:so|and|but|then)\\b)|\\b(?:I|and|family)\\s+(?:just\\s+|recently\\s+)?(?:moved|relocated|commut(?:e|ed))\\s+(?:here|there|back|home|away|from|to)\\b(?![^.]*\\b(?:and|so|where)\\b)|\\bI\\s+turned\\s+\\d\\d\\b(?!\\s+\\p{L}+s\\b)",
+  "\\brecord\\s+(?:was|is|has\\s+been)\\b[^.]{0,12}\\b(?:expunged|sealed|clean|clear)\\b|\\b(?:filed|declared)\\s+(?:for\\s+)?bankruptcy\\b(?!\\s+\\p{L}+s\\b)|^\\W*(?:I\\s+(?:had|have|got)\\s+)?(?:no|an?|one|two|\\d)\\b[^.]{0,15}\\b(?:DUIs?|DWIs?|felon(?:y|ies)|misdemeanou?rs?)\\b",
+  "\\bI\\s+(?:had|have|need|needed|got)\\s+(?:\\p{L}+\\s+){0,3}(?:surgery|transplant|booster|vaccine|(?:flu|covid)\\s+(?:shot|jab))\\b",
+  "^\\W*my\\s+(?:husband|wife|spouse|partner|fianc\\p{L}+|kids?|child|children|son|daughter|baby|mother|father|mom|dad|mum|parents?|family|lease|apartment|house|home|passport|visa|record|credit|health|doctor|car|truck|commute|weekends|availability)\\b(?!['’]s)",
+  "\\b(?:made|make|earned|earn|want|need|asking|looking\\s+for|paid)\\s+(?:about\\s+|around\\s+|at\\s+least\\s+)?[$£€]\\d[\\d,.]*k?\\s*(?:[.;/]|$|(?:at\\s+my|an?|per|in\\s+my|last)\\b)|\\bweeks?['’]?\\s+notice\\b"
+].join("|"), "iu");
 export function saysEligible(sentence: string) {
-  return HOME_OR_PAPERS.test(sentence) || (!opensWithPastAction(sentence) && SAYS_ELIGIBLE.test(sentence));
+  return HOME_OR_PAPERS.test(sentence) || ABOUT_THE_PERSON.test(sentence) || (!opensWithPastAction(sentence) && SAYS_ELIGIBLE.test(sentence));
 }
 export function showsExperience(sentence: string) {
   if (saysEligible(sentence)) return false;
@@ -72,8 +83,13 @@ export function showsExperience(sentence: string) {
 // ("Experience managing travel programs") is like any other. A wrong guess only leaves a line
 // optional, as every saved line was before.
 const ASKS_ELIGIBILITY = new RegExp([
-  "\\b(?:authori[sz]\\p{L}*|eligible|permitted)\\s+to\\s+work\\b|\\bwork\\s+(?:authori[sz]ation|permit)|\\blegally\\b|\\bvisas?\\b|\\bsponsorship\\b|\\bcitizen|\\bgreen\\s+card|\\bpermanent\\s+resident|\\bclearance\\b|\\bbackground\\s+check|\\bdrug\\s+(?:test|screen)",
+  "\\b(?:authori[sz]\\p{L}*|eligible|eligibility|permitted|right)\\s+to\\s+work\\b|\\bemployment\\s+(?:authori|eligib)|\\b(?:able|ability)\\s+to\\s+work\\s+in\\s+(?:the\\s+)?(?:U\\.?[SK]|United|EU|Canad|Austral)|\\bU\\.?S\\.?\\s+person\\b|\\bpassport\\b|\\bwork\\s+(?:authori[sz]ation|permit)|\\blegally\\b|\\bvisas?\\b|\\bsponsorship\\b|\\bcitizen|\\bgreen\\s+card|\\bpermanent\\s+resident|\\bclearance\\b|\\bbackground\\s+check|\\bdrug\\s+(?:test|screen)",
   "\\b(?:able|ability|willing\\p{L}*|must|open|requires?|can|comfortable|some|occasional|frequent|light|overnight|domestic|international|regular)\\b[^.;]{0,25}\\btravel|\\btravel\\p{L}*\\b[^.;]{0,25}(?:\\d\\s*%|\\b(?:required|needed|expected)\\b)|%\\s+(?:\\p{L}+\\s+)?travel|^\\W*travel\\s*[:(]",
+  "\\b(?:extensive|minimal|moderate|local|statewide|national|nationwide|regional)\\s+travel\\b|^\\W*travel\\p{L}*(?:\\W*$|\\s+(?:to|between|up|nationwide|locally|as)\\b)|\\btravel\\p{L}*\\b[^.;]{0,25}\\d\\s*percent|\\d\\s*percent\\s+(?:\\p{L}+\\s+)?travel",
+  "^\\W*local\\b|\\blocal\\s+(?:candidates?|residents?|applicants?)\\b|\\b(?:a|an)\\s+\\p{L}+\\s+resident\\b|\\bresidents?\\s+(?:of|only)\\b|^\\W*on-?\\s?site\\b|^\\W*in[- ]office\\b|\\bwork\\s+(?:from|at|in|out\\s+of)\\s+(?:our|the)\\b|\\b(?:HQ|headquarters)\\b",
+  "\\b(?:day|night|evening|weekend|rotating|swing|graveyard|overnight|[23](?:nd|rd)|second|third|\\d+[- ]hour)\\s+shifts?\\b|\\b(?:open|weekend|evening|night|holiday)\\s+availability|\\bflexible\\s+(?:schedule|hours)|^\\W*(?:full|part)[- ]time\\W*$|\\b(?:E[SD]?T|P[SD]?T|C[SD]T|M[SD]T|GMT|Eastern|Pacific|Central|Mountain)(?:\\s+time)?(?:\\s+zone)?\\s+hours\\b",
+  "\\b(?:18|21)\\s*\\+|\\bat\\s+least\\s+(?:18|21)\\b|\\bcriminal\\b|\\bfelon|\\bconvictions?\\b|\\bDBS\\b|\\bcredit\\s+check|\\bdriving\\s+(?:record|licen[cs]e)|\\bvaccinated\\b|\\bvaccinations?\\s+(?:is\\s+)?(?:required|status)|\\bphysically\\b|\\bstand(?:ing)?\\s+for\\b|\\b(?:able|ability)\\s+to\\s+(?:lift|stand)\\b|\\bown(?:s|ing)?\\s+a\\s+(?:car|vehicle)\\b|\\bown\\s+transport|\\binternet\\s+(?:at\\s+home|connection)",
+  "^\\W*(?:pay|salary|compensation|commission)\\b|[$£€]\\d[\\d,.]*k?\\s*(?:/|per\\s|an?\\s)\\s*(?:hr|hour|year|yr|annum)",
   "\\brelocat|\\bcommut|\\b(?:located|based|living|live|resid(?:e|es|ing))\\s+(?:in|near|within)\\b|\\bwithin\\s+\\d+\\s+(?:miles|minutes)|\\b(?:our|the)\\s+(?:\\p{L}+\\s+){0,2}office\\s*(?:[.,;(]|$)",
   "\\b(?:work\\p{L}*|days?|roles?|position|fully|required|must)\\b[^.;]{0,25}\\b(?:on-?site|in[- ]office|in[- ]person|remotely|from\\s+home)\\b|\\b(?:on-?site|in[- ]office|in[- ]person|remote|hybrid)\\s+(?:roles?|position|work|schedule|days?|required)\\b|^\\W*(?:fully\\s+)?remote\\s*(?:[(,;:]|$)",
   "\\b(?:work|available|availability|willing\\p{L}*|able|ability|flexib\\p{L}*|comfortable|must|required)\\b[^.;]{0,40}\\b(?:shifts?|weekends?|nights?|evenings?|overtime|holidays?|hours|on[- ]?call|time\\s*zones?|(?:full|part)[- ]time)\\b|\\b(?:shift|on[- ]?call)\\b[^.;]{0,20}\\b(?:required|rotation)\\b",
@@ -81,15 +97,73 @@ const ASKS_ELIGIBILITY = new RegExp([
   "\\bdriver['’]?s?['’]?\\s+licen[cs]e|\\b(?:own|reliable|personal)\\s+(?:\\p{L}+\\s+){0,2}(?:vehicle|car|transport\\p{L}*)\\b|\\byears\\s+(?:old|of\\s+age)\\b|\\bor\\s+older\\b|\\blift\\p{L}*\\s+(?:up\\s+to\\s+)?\\d|\\d\\s*(?:lbs?|pounds)\\b"
 ].join("|"), "iu");
 const ASKS_SKILL = /\b(?:experienced?|proficien\p{L}*|knowledge|expertise|background\s+in|track\s+record|skills?|skilled|familiar\p{L}*)\b/iu;
+// "Denver, CO" and "Chicago-based" name a place and nothing else.
+const PLACE_ONLY = /^\W*\p{Lu}[\p{L}.]+(?:\s+\p{Lu}[\p{L}.]+){0,2}(?:\s*,\s*\p{Lu}{2}\W*$|-based\W*$)/u;
+// A posting often joins both ("… communication skills and ability to travel"), so each part is read
+// on its own.
+const NEXT_PART = /[;()]|(?<!\b\p{L})\.\s|(?:,\s*(?:and\s+)?|\s+(?:and|with|plus|&)\s+)(?=(?:(?:strong|excellent|good|great|proven|solid|an?|the|valid)\s+)*(?:able|ability|willing|must|communication|written|verbal|be|have|authori[sz]|eligib|reliable|flexib|availab|experience|driver|right)\p{L}*\b)/iu;
+// "Manage our regional office", "Process visa applications": work with such things, unless it says how
+// much of it ("support travel up to 25%").
+const ASKS_WORK = /^\W*(?:(?:must\s+be\s+)?(?:able|ability)\s+to\s+)?(?:administer|analy[sz]e|book|build|coordinate|create|design|develop|lead|manage|organi[sz]e|oversee|plan|prepare|process|run|sell|support|teach|train|write)\b(?![^]*(?:\d\s*(?:%|percent)|\bup\s+to\b|\bshifts?\b))/iu;
 export function asksEligibility(requirement: string) {
-  return ASKS_ELIGIBILITY.test(requirement) && !ASKS_SKILL.test(requirement);
+  return PLACE_ONLY.test(requirement) || requirement.split(NEXT_PART).some((part) => ASKS_ELIGIBILITY.test(part) && !ASKS_SKILL.test(part) && !ASKS_WORK.test(part));
+}
+
+// The independent review of that rule: it still let in what it had not thought of ("I was born in
+// Leeds.", "I think so"). So a line is forced in only when it clearly tells of work, or speaks of
+// what its requirement asks for; everything else stays optional.
+const WORKED_WITHOUT_SAYING_AT_WHAT = /^(?:need|want|live|plan|hope|expect|like|love|prefer|happen|seem|turn|move|retire|relocat|commut|marr|interest|excit|bas|locat|requir|suppos|accustom|tir|list|mention|attach|stat|relat|bless|thrill|delight|pleas)(?:d|ed|ied)$/u;
+const TALK = /\b(?:refresher|rusty|beginner|a\s+(?:little|bit)|not\s+sure)\b|\b(?:love|like|want|willing|eager|keen|hop(?:e|ing)|trying|plan(?:ning)?|open)\s+(?:to|on)\s+learn|^\W*(?:I(?:['’]m|\s+am)\s+)?(?:currently\s+|still\s+|now\s+)?learning\b|\bI(?:['’]d|\s+would)\b/iu;
+const OPENER = /^\W*(?:I(?:['’]ve|\s+have)?\s+|we\s+|my\s+team\s+|our\s+team\s+)?(?:(?:also|then|later|personally|directly|successfully|previously|once|\p{L}+ly)\s+)?/iu;
+const PRESENT = new Set("speak read write teach code hold know drive volunteer design own run lead play sing cook hire train treat".split(" "));
+const IRREGULAR_PAST = new Set("awarded promoted recognized recognised beat bought brought built caught chose cut dealt did drew drove fed flew fought found gave grew held kept led left made met paid put ran read rode sang sent set sewed shot sold spoke spent stood swept taught took went wore won wrote".split(" "));
+const SAYS_LITTLE = new Set("did go goes going had held kept left made make makes making met put set spent stood went work works working".split(" "));
+// "I ran …", "Trained …", "I've managed …", "At Contoso I built …".
+export function tellsOfWork(sentence: string) {
+  const text = sentence.trim().replace(/^(?:(?:at|in|for|during|as|while|with|since|from|after|before)\s[^,]{1,60},\s*|(?:while\s+)?at\s+(?:\p{Lu}[\p{L}\p{N}&.'’-]*\s+)+(?=I\b))/iu, "");
+  const verb = (text.replace(OPENER, "").split(/\s+/u)[0] ?? "").toLocaleLowerCase().replace(/[^\p{L}-]+$/u, "");
+  if (!verb || !/\s/u.test(text.trim()) || ["did", "went", "left", "put"].includes(verb) || /^used\s+to\b/iu.test(text.replace(OPENER, "")) || WORKED_WITHOUT_SAYING_AT_WHAT.test(verb)) return false;
+  return isActiveCoverVerb(verb) || PRESENT.has(verb) || IRREGULAR_PAST.has(verb) || /^\p{L}{2,}[^e\P{L}]ed$/u.test(verb);
+}
+// "I left Northwind and built …", "The portal I built …", "Comfortable leading installations …".
+function namesADeed(sentence: string) {
+  return sentence.replace(/\bused\s+to\b|\bself[- ]taught\b/giu, " ").toLocaleLowerCase().split(/[^\p{L}'’-]+/u).filter(Boolean).some((word, _, words) => {
+    if (words.length < 2 || SAYS_LITTLE.has(word)) return false;
+    const base = word.length > 5 && word.endsWith("ing") ? word.slice(0, -3) : "";
+    return IRREGULAR_PAST.has(word) || isActiveCoverVerb(word) || (!!base && [base, `${base}e`, base.slice(0, -1)].some((value) => value.length > 2 && isActiveCoverVerb(value)));
+  });
+}
+// A count of something, a credential, or a job held: "L2 support for 40 bank branches", "Forklift
+// certified", "Five years as a line cook".
+const NAMES_WORK = /\b(?:\d[\d,.]*[kKmM]?\+?|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:(?!(?:and|or|of|in|at|for|to)\b)\p{L}+\s+){0,2}(?!(?:years|yrs|months|weeks|days|hours|hrs|mins|minutes|times|miles|kids|nights|weekends|percent)\b)\p{L}{3,}s\b|\b(?:certifi(?:ed|cate|cation)|licen[cs]ed|degree|diploma|bachelor|master|associate|PMP|CPR|GED|RN|CPA)(?:['’]?s)?\b|\bas\s+an?\s+\p{L}{3,}|\b(?:was|am)\s+(?:an?|the)\s+(?:\p{L}+\s+){0,3}\p{L}{3,}/iu;
+const ASKED_FOR_NOTHING = new Set("must able work job jobs role team time times year minimum least required require united states other including etc new good great excellent daily based level related relevant more than using used use we our you your will can need needs requirement".split(" "));
+// A word of the requirement: "demos" for "demonstrations", "managed" for "management".
+export function speaksOf(requirement: string, sentence: string) {
+  const asked = jobWords(requirement).filter((word) => !ASKED_FOR_NOTHING.has(word) && !/^\d+$/u.test(word));
+  return jobWords(sentence).some((word) => !ASKED_FOR_NOTHING.has(word) && asked.some((other) => {
+    const length = Math.min(6, word.length, other.length);
+    return word === other || (length >= 4 && word.slice(0, length) === other.slice(0, length));
+  }));
+}
+// Whether a saved answer may be forced into a document (only its sentences that show experience go
+// in): it opens with one that stands alone, and one of them tells of work or of the requirement.
+export function worthShowing(sentences: readonly string[], requirement: string) {
+  const shown = sentences.filter(showsExperience);
+  return shown.length > 0 && standsAlone(sentences[0]!) && standsAlone(shown[0]!) && !TALK.test(shown[0]!) && shown.some((sentence) =>
+    tellsOfWork(sentence) || namesADeed(sentence) || NAMES_WORK.test(sentence) || NO_BUT_EXPERIENCE.test(sentence) || speaksOf(requirement, sentence));
+}
+// What follows a Yes must do both: tell of work (or count it), and speak of the requirement.
+export function worthKeepingAfterYes(sentence: string, requirement: string) {
+  return worthShowing([sentence], requirement) && speaksOf(requirement, sentence) &&
+    (tellsOfWork(sentence) || /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:fluent|bilingual|native|certified|licensed)\b/iu.test(sentence) || /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?(?:\d|two|three|four|five|six|seven|eight|nine|ten|twelve)/iu.test(sentence) ||
+      (/\d/u.test(sentence) && speaksOf(requirement, sentence.trim().split(/\s+/u)[0] ?? "")));
 }
 
 // The same review: testers type in a box under each requirement, and "I've done this for 5 years."
 // or "5 years" means nothing without it. Such a line has a word that points back to something it
 // never named, or no word of its own.
 const FRAMES = /\b(?:[Aa]t\s+(?:\p{Lu}[\p{L}\p{N}&.'’-]*\s*)+|(?:[Aa]t|[Ii]n|[Ff]or|[Dd]uring|[Ww]ith|[Oo]n)\s+(?:an?|the|my|our)\s+(?:\p{L}+\s+){0,2}?(?:role|job|position|company|employer|career|work|team|firm|agency)\b)/gu;
-const THIS = /\b(?:[Tt]his|[Tt]hese|[Tt]hose)\b(?!\s+(?:past\s+)?(?:year|quarter|month|week|spring|summer|fall|winter)\b)|^\W*That\b|\b[Tt]hat(?=\s*(?:[.,;]|$)|\s+(?:for|at|in|on|with|since|daily|every|weekly|when|while|before|too|also|as)\b)/u;
+const THIS = /\b(?:[Tt]his|[Tt]hese|[Tt]hose)\b(?!\s+(?:past\s+)?(?:year|quarter|month|week|spring|summer|fall|winter)\b)|^\W*That\b|\b[Tt]hat\s+(?:tool|software|system|program|platform|app|skill|job|role|one|kind|type)\b|\b[Tt]hat(?=\s*(?:[.,;]|$)|\s+(?:for|at|in|on|with|since|daily|every|weekly|when|while|before|too|also|as)\b)/u;
 const IT = /\b(?:[Ii]t|[Tt]hem|[Tt]hey|[Tt]here|[Bb]oth(?!\s+\S+\s+and\b))\b/u;
 const NAMED = /\b(?:(?:an?|the|my|our|each|every)\s+\p{L}|\d\S*\s+(?!(?:years?|yrs?|months?|weeks?|days?|hours?|times)\b)\p{L}|(?!(?:years|months|weeks|hours|always|sometimes|besides)\b)\p{L}{4,}s\b)/iu;
 const NOTHING_OF_ITS_OWN = new Set((
@@ -101,6 +175,7 @@ const NOTHING_OF_ITS_OWN = new Set((
   "expert advanced intermediate beginner fluent proficient strong solid good great excellent basic extensive significant direct hands comfortable familiar experienced confident skilled capable " +
   "experience exp experiences skill skills level knowledge role roles job jobs position company team career main " +
   "one two three four five six seven eight nine ten twelve fifteen twenty few couple thing things current " +
+  "think believe guess suppose somewhat little bit kind sort decade decades indeed mostly ok okay sir thanks thank idk maybe already pls self taught " +
   "can could will would willing plenty enough whole strength specialty definitely happy eager learn learning learner quick quickly fast discuss interview meet requirement " +
   "see refer please attached listed covered mentioned resume résumé cv linkedin profile question answer n na none ditto yes no yep sure absolutely definitely course correct true certainly " +
   "january february march april may june july august september october november december present"
