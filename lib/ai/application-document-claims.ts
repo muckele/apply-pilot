@@ -11,10 +11,12 @@ import { faithfulRewordingFailure, type RewordingSourceKind } from "@/lib/ai/app
 import {
   firstPersonCoverSentence,
   firstPersonPlaced,
+  isActiveCoverVerb,
   isPassiveParticiple,
+  needsOnlyAnI,
   pastPassiveCoverSentence
 } from "@/lib/ai/cover-letter-first-person";
-import { COVER_LETTER_MUST_HAVE_LINES, mustHaveLines, saysNothingNew } from "@/lib/ai/must-have-lines";
+import { COVER_LETTER_MUST_HAVE_LINES, mustHaveLines, saysNothingNew, showsExperience, typedSentences } from "@/lib/ai/must-have-lines";
 import { getCoverLetterLeadLines, isCurrentWorkRecord, withoutPlacedLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
 export type ApplicationDocumentCitation = {
@@ -857,7 +859,8 @@ function wordsOf(value: string) {
 
 export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   payload: ApplicationDocumentPayload,
-  output: T
+  output: T,
+  { addSavedLines = true }: { addSavedLines?: boolean } = {}
 ): T {
   const removed: CoverLetterRemoval[] = [];
   const removedKeys = new Set<string>();
@@ -1024,25 +1027,53 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // Owner decision 2026-12-12: a saved line the letter leaves out stays out. Until then each one
   // went back in as its own paragraph, and with 13 saved lines the letter read as a list of them.
   // Live case 2026-12-16: nothing then stopped a letter from using none, so a letter with fewer than
-  // COVER_LETTER_MUST_HAVE_LINES of the lines that alone show a must-have gets the strongest ones
-  // whose every fact reads as a first-person sentence the truth check accepts.
-  const inLetter = (entry: ApplicationDocumentClaimEvidence) =>
-    paragraphs.some((paragraph) => containsWhole(paragraph, entry.claim));
+  // COVER_LETTER_MUST_HAVE_LINES of the lines that alone show a must-have gets the strongest ones.
+  // PR #152 review: only a line the letter can use as typed goes in, with at most an I in front of
+  // a sentence. Splitting one into clauses or putting the I elsewhere changed what it said.
+  const reviewed = (payload.reviewedEvidence?.facts ?? []) as ReadonlyArray<{ fact?: unknown }>;
+  const asTyped = (ref: string) => {
+    const typed = reviewed[Number(/\d+/u.exec(ref)?.[0])]?.fact;
+    const entries = typedSentences(typeof typed === "string" ? typed : "").map((sentence) => {
+      const [excerpt, ...more] = applicationDocumentAtomicStrings(sentence);
+      if (!excerpt || more.length || !showsExperience(sentence)) return null;
+      const text = asSentence(excerpt);
+      const claim = /^I\s/u.test(text) ? text : needsOnlyAnI(text) ? `I ${text[0]!.toLocaleLowerCase()}${text.slice(1)}` : null;
+      const entry = claim === null ? null : { claim, citations: [{ ref, excerpt }] };
+      return entry && coverClaimPasses(payload, entry) ? entry : null;
+    });
+    return entries.length && entries.every((entry) => entry !== null) ? [{ ref, entries }] : [];
+  };
+  // What the applicant did, with a number or for a named employer, goes before a line that only
+  // repeats the ad's own words; then the words it shares with the requirements decide.
+  const workHistory: unknown = payload.resume?.workHistory;
+  const employers = (Array.isArray(workHistory) ? workHistory : []).flatMap((record: { company?: unknown } | null) =>
+    typeof record?.company === "string" && record.company.trim() ? [record.company.trim()] : []);
+  const textOf = ({ entries }: { entries: ApplicationDocumentClaimEvidence[] }) => entries.map((entry) => entry.claim).join(" ");
+  const tellsWork = (text: string) => /\p{N}/u.test(text) || employers.some((name) => text.includes(name)) ||
+    isActiveCoverVerb(/^I\s+(?:(?:have|also)\s+)?(\p{L}+)/u.exec(text)?.[1]?.toLocaleLowerCase() ?? "");
   const strength = applicationDocumentPriorityScorer(payload);
-  const savedLines = [...new Set(mustHaveLines(payload).flatMap(({ refs }) => refs))]
-    .map((ref) => ({ ref, excerpts: facts.filter((fact) => fact.ref === ref).map((fact) => fact.excerpt) }))
-    .sort((left, right) => strength(right.excerpts.join(" ")) - strength(left.excerpts.join(" ")));
-  const used = new Set(claims.filter(inLetter).flatMap((entry) => entry.citations.map((citation) => citation.ref)));
-  let missing = COVER_LETTER_MUST_HAVE_LINES - savedLines.filter(({ ref }) => used.has(ref)).length;
-  for (const { ref, excerpts } of savedLines) {
-    const last = paragraphs.reduce((found, paragraph, at) => claims.some((entry) => containsWhole(paragraph, entry.claim)) ? at : found, -1);
-    if (missing <= 0 || last < 0) break;
-    if (used.has(ref) || saysNothingNew(excerpts.join(" "), claims.filter(inLetter).map((entry) => entry.claim))) continue;
-    const entries = excerpts.map((excerpt) => firstPerson({ claim: asSentence(excerpt), citations: [{ ref, excerpt }] }));
-    if (!entries.length || !entries.every((entry) => /\bI\b/u.test(entry.claim) && coverClaimPasses(payload, entry))) continue;
-    paragraphs.splice(last + 1, 0, entries.map((entry) => entry.claim).join(" "));
-    claims.push(...entries);
-    missing -= 1;
+  const shown = claims.filter((entry) => paragraphs.some((paragraph) => containsWhole(paragraph, entry.claim)));
+  const used = new Set(shown.flatMap((entry) => entry.citations.map((citation) => citation.ref)));
+  const credited = [...new Set(mustHaveLines(payload).flatMap(({ refs }) => refs))];
+  const missing = COVER_LETTER_MUST_HAVE_LINES - credited.filter((ref) => used.has(ref)).length;
+  const added: ApplicationDocumentClaimEvidence[][] = [];
+  if (addSavedLines && shown.length && missing > 0) {
+    const lines = credited.filter((ref) => !used.has(ref)).flatMap(asTyped).sort((left, right) =>
+      Number(tellsWork(textOf(right))) - Number(tellsWork(textOf(left))) || strength(textOf(right)) - strength(textOf(left)));
+    for (const { entries } of lines) {
+      const said = [...shown, ...added.flat()].map((entry) => entry.claim);
+      if (added.length < missing && !entries.some((entry) => saysNothingNew(entry.claim, said))) added.push(entries);
+    }
+  }
+  if (added.length) {
+    // Each line is its own paragraph after the evidence, before any closing sentences it ends with.
+    const last = paragraphs.reduce((found, paragraph, at) => shown.some((entry) => containsWhole(paragraph, entry.claim)) ? at : found, 0);
+    const sentences = [...sentenceSegmenter.segment(paragraphs[last]!)].map(({ segment }) => segment);
+    let end = sentences.length;
+    while (end > 1 && exempt.has(sentenceKey(sentences[end - 1]!.trim())) && !leadIn.test(sentences[end - 1]!.trim())) end -= 1;
+    paragraphs.splice(last, 1, ...[sentences.slice(0, end).join(""), ...added.map((entries) => textOf({ entries })), sentences.slice(end).join("")]
+      .map((paragraph) => paragraph.trim()).filter(Boolean));
+    claims.push(...added.flat());
   }
 
   // Live case 2026-11-15: a letter whose evidence all came from the owner's saved lines was refused
@@ -1056,8 +1087,6 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   const families = new Set(evidence.flatMap((entry) => entry.citations
     .filter((citation) => !citation.ref.startsWith("job.")).map((citation) => applicationDocumentReferenceFamily(citation.ref))));
   if (families.size === 1 && !families.has("resume.workHistory")) {
-    const scoreOf = applicationDocumentPriorityScorer(payload);
-    const workHistory: unknown = payload.resume?.workHistory;
     const records = (Array.isArray(workHistory) ? workHistory : []).map((record, index) => {
       const ref = `resume.workHistory[${index}]`;
       const bullets: unknown = record && typeof record === "object" ? (record as { bullets?: unknown }).bullets : null;
@@ -1067,7 +1096,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
         // Only a fact the first-person rules can reword: a bare fragment never goes in.
         const own = { claim: asSentence(excerpt), citations: [{ ref, excerpt }] };
         const entry = firstPerson(own);
-        return entry === own ? [] : [{ entry, score: scoreOf(excerpt) }];
+        return entry === own ? [] : [{ entry, score: strength(excerpt) }];
       }).sort((left, right) => right.score - left.score).slice(0, 2);
       return { entries, score: entries.reduce((sum, value) => sum + value.score, 0) };
     });

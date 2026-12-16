@@ -17,7 +17,7 @@ import {
   type ApplicationDocumentSection
 } from "@/lib/ai/application-document-facts";
 import { applicationDocumentPriorityOpportunities } from "@/lib/ai/application-document-priorities";
-import { jobWords, mustHaveLines, saysNothingNew } from "@/lib/ai/must-have-lines";
+import { jobWords, mustHaveLines, saysNothingNew, showsExperience } from "@/lib/ai/must-have-lines";
 import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 
 // Owner-approved tailoring rule (2026-11-05): a tailored résumé may trim extras but always keeps
@@ -383,10 +383,14 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
         const typedKey = `${index}:${lineIndex}`;
         const sentences = [...ownerSentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
         if (sentences.length > 1) ownerLineFacts.set(factKey(normalizeApplicationDocumentSourceLine(typed)), factsOf(typed));
+        // PR #152 review: in a typed line that names one employer, the sentences after the one that
+        // names it are about it too ("I built the A playbook. It was …"); one before it may not be.
+        const lineNames = namesIn(records, typed);
         sentences.forEach((sentence, part) => {
           const line = sourceLine(sentence);
           if (line.facts.every((fact) => applicantCovered.has(fact.factId))) return;
-          const sentenceNames = namesIn(records, sentence);
+          const sentenceNames = namesIn(records, lineNames.length === 1 ? sentences.slice(0, part + 1).join(" ") : sentence);
+          const named = sentenceNames.length === 1 ? recordsNamed(records, sentenceNames) : [];
           for (const fact of line.facts) {
             // A clause naming no employer belongs where its sentence does ("At A I did X and did Y").
             const own = namesIn(records, fact.excerpt);
@@ -395,7 +399,8 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
           const unit = add({
             ref: `reviewedEvidence.facts[${index}].fact`, kind: "owner_attested_fact", placement: "ADDITIONAL INFORMATION",
             record: null, order: index + (lineIndex * 100 + part) / 10_000, lines: [line],
-            attachRef: cited?.ref ?? (sentenceNames.length === 1 ? recordsNamed(records, sentenceNames)[0]!.ref : null)
+            // Two jobs at one employer: the line does not say which, so it goes under neither.
+            attachRef: cited?.ref ?? (named.length === 1 ? named[0]!.ref : null)
           });
           if (!unit) return;
           unit.facts.forEach((fact) => applicantCovered.add(fact.factId));
@@ -542,14 +547,17 @@ export function tailoredResumeProtectedFactIds(payload: ApplicationDocumentPaylo
 }
 
 // The owner-attested sentences still missing from a résumé that must show them: for each must-have
-// the score credits only to saved lines, its first line, when none of its lines is there.
+// the score credits only to saved lines, the experience of one of its lines, when none is all there.
 function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPayload, isKept: (unit: Unit) => boolean) {
   const missing = new Set<Unit>();
   const shown = model.units.filter(isKept).map(unitText);
+  const has = (unit: Unit) => isKept(unit) || missing.has(unit);
   for (const { refs } of mustHaveLines(payload)) {
-    const lines = refs.map((ref) => model.units.filter((unit) => unit.kind === "owner_attested_fact" && unit.ref === ref));
-    if (lines.some((units) => !units.length || units.some((unit) => isKept(unit) || missing.has(unit)))) continue;
-    for (const unit of lines[0] ?? []) {
+    const lines = refs.map((ref) => model.units.filter((unit) =>
+      unit.kind === "owner_attested_fact" && unit.ref === ref && showsExperience(unitText(unit))));
+    if (lines.some((units) => units.every(has))) continue;
+    // A line that is partly there is completed rather than adding another.
+    for (const unit of (lines.find((units) => units.some(has)) ?? lines[0] ?? []).filter((candidate) => !has(candidate))) {
       if (saysNothingNew(unitText(unit), shown)) continue;
       missing.add(unit);
       shown.push(unitText(unit));
@@ -1377,10 +1385,10 @@ export function completeTailoredResume<T extends ResumeOutput>(
       items.push({ id: unit.id, item: { ref: unit.record.ref, kind: "record", context: null, text: recordText(model, unit.record, bullets) } });
       continue;
     }
-    if (unit.kind === "owner_attested_fact" && action === "insert" && !unit.attachRef) {
-      // Sentences of one typed owner line that belong to no job return together, as typed.
+    if (unit.kind === "owner_attested_fact" && action === "insert") {
+      // Sentences of one typed owner line that belong to one job, or to none, return together, as typed.
       const typed = model.ownerLineOf.get(unit);
-      const group = model.units.filter((candidate) => candidate.kind === unit.kind && !candidate.attachRef &&
+      const group = model.units.filter((candidate) => candidate.kind === unit.kind && candidate.attachRef === unit.attachRef &&
         !done.has(candidate) && plan.get(candidate) === "insert" && model.ownerLineOf.get(candidate) === typed);
       group.forEach((member) => done.add(member));
       const facts = uniqueFacts(group.flatMap((member) => member.facts));
@@ -1405,6 +1413,8 @@ export function completeTailoredResume<T extends ResumeOutput>(
   regroupSkills(model, draft, restoredSkills);
   placeInOwnRecords(model, draft);
   for (const [before, after] of ownerLinesInResumeVoice(model, draft)) voiced.set(before, after);
+  // A line in résumé voice can read as another record's own bullet ("I updated X." -> "Updated X.").
+  placeInOwnRecords(model, draft);
   orderDatedRecords(model, draft);
 
   if (draft.added.length) validateRestoredResumeClaimEvidence(payload, draft.added);

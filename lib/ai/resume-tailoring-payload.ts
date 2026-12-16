@@ -1,6 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { comparableEvidenceText } from "@/lib/ai/evidence-text";
-import type { MustHaveLine } from "@/lib/ai/must-have-lines";
+import { showsExperience, typedSentences, type MustHaveLine } from "@/lib/ai/must-have-lines";
 
 // PDF text extraction can glue a bullet glyph to its text ("•Started in sales"). Every résumé check
 // recognizes a list marker only when a space follows, so a glued glyph made each bullet a second,
@@ -15,14 +15,10 @@ export function spaceGluedBulletMarkers(value: string) {
 // "Yes," or "No," lead-in comes off the sentence it opens. Words are only removed; "No. 1 in
 // regional sales", "No customer waited" and "No, but I have used Jira" stay as typed. The saved
 // line and the job match keep the owner's own text.
-const ownerAnswerSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 const ANSWER_LEAD = /^(?:yes|no)\s*[,.!]\s*(?=\p{L})(?!(?:and|but|or|so|though|although)\b)/iu;
 const BARE_ANSWER = /^(?:yes|no)\s*[.!]?$/iu;
-function sentencesOf(line: string) {
-  return [...ownerAnswerSegmenter.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean);
-}
 function withoutAnswerWords(line: string) {
-  return sentencesOf(line).map((sentence) => sentence.replace(ANSWER_LEAD, ""))
+  return typedSentences(line).map((sentence) => sentence.replace(ANSWER_LEAD, ""))
     .filter((sentence) => sentence && !BARE_ANSWER.test(sentence)).join(" ");
 }
 export function ownerFactForDocuments(fact: string) {
@@ -34,11 +30,11 @@ export function ownerFactForDocuments(fact: string) {
 // line that opens with a Yes or No answer is about the question (travel, location, a visa), so it
 // stays out entirely; the owner's other lines of the same saved answer stay. It still counts for
 // the job match. Written answers keep the line without its answer word (ownerFactForDocuments).
+// PR #152 review: the answer counts whatever follows the word ("Yes I can…", "Yes - I live…",
+// "Yep, …"), while "No direct title, but …", "No. 1 seller" and "No-code apps" are not answers.
+const ANSWER_LINE = /^\s*(?:(?:yes|yep|yeah|yup)\b|(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
 export function ownerFactWithoutAnswers(fact: string) {
-  return fact.split(/\r?\n/u).filter((line) => {
-    const first = sentencesOf(line)[0] ?? "";
-    return !ANSWER_LEAD.test(first) && !BARE_ANSWER.test(first);
-  }).map(withoutAnswerWords).join("\n").trim();
+  return fact.split(/\r?\n/u).filter((line) => !ANSWER_LINE.test(line)).map(withoutAnswerWords).join("\n").trim();
 }
 
 function spaceGluedBulletsDeep<T>(value: T): T {
@@ -145,8 +141,8 @@ export function buildApplicationDocumentPayload(
 // A must-have the job match credits only to saved lines, with those lines as the owner saved them.
 export type CreditedLines = Readonly<{ requirement: string; lines: readonly string[] }>;
 
-// The same must-haves with each line as its reference in this payload. A line the documents leave
-// out (a Yes or No answer) has no words left to show, so it counts for nothing here.
+// The same must-haves with each line as its reference in this payload. Only a line that shows
+// experience counts. What is left of a saved answer does not: its Yes or No line met the requirement.
 function mustHaveLinesFor(
   credited: readonly CreditedLines[],
   saved: unknown,
@@ -156,11 +152,14 @@ function mustHaveLinesFor(
     const facts = value && typeof value === "object" ? (value as { facts?: unknown }).facts : null;
     return Array.isArray(facts) ? facts.map((item: { fact?: unknown } | null) => typeof item?.fact === "string" ? item.fact : "") : [];
   };
-  const typed = factsOf(saved).map(comparableEvidenceText);
+  const typed = factsOf(saved);
+  const keys = typed.map(comparableEvidenceText);
   const shown = factsOf(projected);
+  const counts = (index: number) => typedSentences(shown[index] ?? "").some(showsExperience) &&
+    !typed[index]!.split(/\r?\n/u).some((line) => ANSWER_LINE.test(line));
   return credited.flatMap(({ requirement, lines }) => {
-    const refs = lines.map((line) => typed.indexOf(comparableEvidenceText(line)))
-      .flatMap((index) => shown[index]?.trim() ? [`reviewedEvidence.facts[${index}].fact`] : []);
+    const refs = lines.map((line) => keys.indexOf(comparableEvidenceText(line)))
+      .flatMap((index) => counts(index) ? [`reviewedEvidence.facts[${index}].fact`] : []);
     return refs.length ? [{ requirement, refs }] : [];
   });
 }

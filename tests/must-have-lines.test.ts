@@ -6,7 +6,8 @@ import { validateCoverLetterClaims, type ApplicationDocumentPayload } from "@/li
 import { finalizeCoverLetter, finalizeTailoredResume } from "@/lib/ai/application-document-quality";
 import { buildCoverLetterSystemPrompt } from "@/lib/ai/documents";
 import { buildTailoredResumeSystemPrompt } from "@/lib/ai/resume";
-import { tailoredResumeLeftOut, tailoredResumeRestorations } from "@/lib/ai/tailored-resume-keep-rule";
+import { buildApplicationDocumentPayload } from "@/lib/ai/resume-tailoring-payload";
+import { assertTailoredResumeKeepRule, tailoredResumeLeftOut, tailoredResumeRestorations } from "@/lib/ai/tailored-resume-keep-rule";
 import { readApplicationDocumentEvidence } from "@/lib/jobs/application-document-evidence";
 
 // Live case 2026-12-16: the score credited 13 must-haves only to the owner's saved lines, and the
@@ -49,6 +50,12 @@ const rawText = [
 ].join("\n");
 
 const reviewedAt = new Date("2026-12-01T12:00:00.000Z");
+const RESUME = {
+  id: "resume-1", updatedAt: reviewedAt, rawText, summary: SUMMARY, skills: ["Salesforce", "Pipeline forecasting"], achievements: [],
+  workHistory: JOBS.map((job) => ({ sourceText: [job.header, ...job.bullets.map((bullet) => `• ${bullet}`)].join("\n"),
+    company: job.company, title: job.title, bullets: job.bullets })),
+  projects: [], education: [{ sourceText: EDUCATION, institution: "State College", credential: "Bachelor of Science in Marketing" }], certifications: []
+};
 const requirementRef = (index: number) => ({ ref: `job.requirements[${index}]`, excerpt: REQUIREMENTS[index]! });
 const savedLine = (index: number) => ({ ref: `reviewedEvidence.facts[${index}]`, excerpt: LINES[index]!, provenance: "OWNER_ATTESTED" });
 const credit = (requirement: number, applicantEvidence: unknown[]) =>
@@ -82,12 +89,7 @@ function client(match: unknown = MATCH) {
         }
       })
     },
-    resume: { findFirst: async () => ({
-      id: "resume-1", updatedAt: reviewedAt, rawText, summary: SUMMARY, skills: ["Salesforce", "Pipeline forecasting"], achievements: [],
-      workHistory: JOBS.map((job) => ({ sourceText: [job.header, ...job.bullets.map((bullet) => `• ${bullet}`)].join("\n"),
-        company: job.company, title: job.title, bullets: job.bullets })),
-      projects: [], education: [{ sourceText: EDUCATION, institution: "State College", credential: "Bachelor of Science in Marketing" }], certifications: []
-    }) },
+    resume: { findFirst: async () => RESUME },
     userProfile: { findUnique: async () => null },
     aIAnalysis: { findFirst: async () => match && { output: match } }
   };
@@ -190,18 +192,203 @@ function letter(payload: ApplicationDocumentPayload, extra: string[] = []) {
 const usedLines = (value: ReturnType<typeof letter>) =>
   value.claimsUsed.flatMap((entry) => entry.citations).filter((citation) => citation.ref.startsWith("reviewedEvidence.")).map((citation) => citation.excerpt);
 
-test("a cover letter Gemini wrote without any saved line gets the two closest to the job, each where it belongs", async () => {
+test("a cover letter Gemini wrote without any saved line gets the two closest to the job", async () => {
   const payload = await read(COVER_READ);
   const result = letter(payload);
   validateCoverLetterClaims(payload, result);
-  assert.deepEqual(usedLines(result).sort(), [DEMOS, AUTOMATION].sort());
-  const paragraphs = result.coverLetter.split("\n\n");
-  const demos = paragraphs.find((paragraph) => paragraph.includes("4-5 demos"))!;
-  assert.ok(demos.includes("I owned renewals for mid-market accounts."), result.coverLetter);
+  // Not DEMOS ("At Northwind Software I ran …"): only a line that opens with I or an action goes in.
+  assert.deepEqual(usedLines(result).sort(), [DEMOS_AGAIN, AUTOMATION].sort());
+  assert.ok(result.coverLetter.split("\n\n").includes(`I d${DEMOS_AGAIN.slice(1)}`), result.coverLetter);
 });
 
 test("a cover letter that already uses two saved lines gets no more", async () => {
   const payload = await read(COVER_READ);
   const result = letter(payload, [`${DEMOS} ${AUTOMATION}`]);
   assert.deepEqual(usedLines(result).sort(), [DEMOS, AUTOMATION].sort());
+});
+
+// PR #152 review, 2026-12-16. Each case below is a synthetic version of one the reviewer ran.
+
+// A payload whose score credits each requirement to one saved line and nothing else. One more saved
+// line is uncredited; the letters below use it, so they cite more than one kind of source.
+function crediting(lines: string[], requirements = lines.map((_, index) => `Requirement ${index}`), resume: unknown = RESUME) {
+  return buildApplicationDocumentPayload(
+    { title: "Associate Solutions Engineer", company: "Example Buyer Co", description: "", requirements, preferredQualifications: [], detectedTechStack: [] },
+    resume, null,
+    { schema: "apply-pilot/reviewed-evidence/v1", snapshotId: "snapshot-1", snapshotHash: "a".repeat(64), unresolvedGapIds: [],
+      facts: [...lines, UNCREDITED].map((fact, index) => ({ gapId: `requirement:${index}`, fact, provenance: "OWNER_ATTESTED", sourceRef: null })) },
+    { citations: [], mustHaveLines: lines.map((line, index) => ({ requirement: requirements[index]!, lines: [line] })) },
+    { leaveOutAnswers: true }
+  );
+}
+const factsOf = (payload: ApplicationDocumentPayload) => (payload.reviewedEvidence!.facts as Array<{ fact: string }>).map(({ fact }) => fact).slice(0, -1);
+const mustHaveRefs = (payload: ApplicationDocumentPayload) =>
+  ((payload.protectedEvidence?.mustHaveLines ?? []) as Array<{ refs: string[] }>).flatMap(({ refs }) => refs);
+const additional = (...lines: string[]) => [rawText, "", "ADDITIONAL INFORMATION", ...lines].join("\n");
+const letterWith = (...lines: string[]) => letter(crediting(lines), [UNCREDITED]).coverLetter;
+
+test("a saved line that reads like a résumé bullet once in résumé voice does not get the résumé refused", () => {
+  const payload = crediting(["I updated Salesforce records after each call.", "I build AI automation for local bakeries."]);
+  const result = tailor(payload, additional("I updated Salesforce records after each call."));
+  assert.equal(result.resumeText.match(/Updated Salesforce records after each call\./gu)?.length, 1, result.resumeText);
+  assert.match(result.resumeText, /Build AI automation for local bakeries\./u);
+});
+
+test("lines typed as a Yes or No answer stay out of both documents, whatever follows the word", () => {
+  for (const typed of [
+    "Yes I can travel up to 25% of the time.", "Yes - I live in the Denver area.", "Yep, I can travel up to 25%.",
+    "Yes; authorized to work in the US.", "Yes: I ran demos for two years.", "Yeah, I ran demos for two years.", "No I have not used Gong.",
+    "No - I have only used Outreach.", "Nope, never sold to hospitals."
+  ]) {
+    const payload = crediting([typed]);
+    assert.deepEqual([typed, factsOf(payload), mustHaveRefs(payload)], [typed, [""], []]);
+    assert.equal(tailor(payload, rawText).resumeText, rawText);
+  }
+});
+
+test("a line that only starts with the word No is experience and stays a must-have line", () => {
+  for (const typed of [
+    "No direct title, but I ran 40 product demos for clinic owners.", "No. 1 seller in the Denver region in 2020.",
+    "No-code booking apps built for five dental offices."
+  ]) {
+    const payload = crediting([typed]);
+    assert.deepEqual([typed, factsOf(payload), mustHaveRefs(payload)], [typed, [typed], ["reviewedEvidence.facts[0].fact"]]);
+  }
+});
+
+test("what is left of a saved answer is optional", () => {
+  const payload = crediting(["Yes, I can travel up to 25%.\nI ran weekly demos for clinic owners."]);
+  assert.deepEqual(factsOf(payload), ["I ran weekly demos for clinic owners."]);
+  assert.deepEqual(mustHaveRefs(payload), []);
+});
+
+test("travel, location, work-authorization and missing-experience lines are optional, not forced in", () => {
+  const optional = [
+    "I can travel up to 25% of the time.", "Willing to relocate to Austin.", "I'm based in Denver, CO.", "My wife and I live near Denver airport.", "I have lived in Denver since 2019.",
+    "Located 20 minutes from the Denver office.", "I am authorized to work in the US without sponsorship.", "US citizen.",
+    "I have a valid driver's license.", "Available to start immediately.", "I owned a dental practice in NY and lived in CA.",
+    "I did not manage people but coached six new reps.", "I haven't used Gong.", "Never sold to hospitals."
+  ];
+  const payload = crediting(optional);
+  assert.deepEqual(factsOf(payload), optional);
+  assert.deepEqual(mustHaveRefs(payload).map((ref) => optional[Number(ref.match(/\d+/u)![0])]), []);
+  assert.equal(tailor(payload, rawText).resumeText, rawText);
+  assert.equal(letterWith(...optional), letterWith());
+});
+
+test("experience that only mentions a place, travel or a visa is still a must-have line", () => {
+  const lines = [
+    "Sold travel software to 40 agencies.", "I ran live demos in Denver for clinic owners.", "Sold card readers for Visa to 30 shops.",
+    "Supported customers located in 12 countries.", "The portal I built went live in three weeks.", "Booked travel for a team of 12."
+  ];
+  assert.equal(mustHaveRefs(crediting(lines)).length, lines.length);
+});
+
+test("only the experience sentence of a mixed saved line is put back in the résumé", () => {
+  const payload = crediting(["I coach new reps on live product demos. I also live close to the Denver office."]);
+  const result = tailor(payload, rawText);
+  assert.match(result.resumeText, /Coach new reps on live product demos\./u);
+  assert.ok(!result.resumeText.includes("Denver office"));
+  const listed = buildTailoredResumeSystemPrompt(payload).split("\n").find((line) => line.startsWith("Must-have lines"))!;
+  assert.ok(listed.includes(factIdOf(payload, "I coach new reps on live product demos.")), listed);
+  assert.ok(!listed.includes(factIdOf(payload, "I also live close to the Denver office.")), listed);
+});
+
+test("the sentences after the one that names an employer are put back under that employer with it", () => {
+  const playbook = "I built the Fabrikam Analytics call playbook. It was adopted by 80 agents and cut ramp time in half.";
+  const demos = "At Northwind Software I ran 4-5 demos a day for clinic owners. I closed ~25 deals a month there.";
+  const payload = crediting([playbook, demos]);
+  const result = tailor(payload, rawText);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2),
+    ["• Built the Fabrikam Analytics call playbook. It was adopted by 80 agents and cut ramp time in half."]);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2),
+    ["• Ran 4-5 demos a day for clinic owners. Closed ~25 deals a month there."]);
+  assert.ok(!result.resumeText.includes("ADDITIONAL INFORMATION"), result.resumeText);
+});
+
+test("a second sentence Gemini put under the employer its saved line names stays there", () => {
+  const payload = crediting(["At Northwind Software I ran 4-5 demos a day for clinic owners. I closed ~25 deals a month there."]);
+  const last = `• ${JOBS[0]!.bullets[1]}`;
+  const once = tailor(payload, rawText.replace(last, [last, "• At Northwind Software I ran 4-5 demos a day for clinic owners.", "• I closed ~25 deals a month there."].join("\n")));
+  assert.deepEqual(linesUnder(once.resumeText, JOBS[0]!.header).slice(2),
+    ["• Ran 4-5 demos a day for clinic owners. Closed ~25 deals a month there."]);
+});
+
+test("two unrelated lines that share its words between them do not hide a must-have line", () => {
+  const hidden = "I coach new reps on live product demos.";
+  const payload = crediting(["Coached new reps on cold calls and objection handling.", "Prepared live product demos for senior sellers to run.", hidden]);
+  assert.match(tailor(payload, rawText).resumeText, /Coach new reps on live product demos\./u);
+});
+
+test("a saved line counts as shown only when its experience is, not another sentence of it", () => {
+  const payload = crediting(["I coach new reps on live product demos. I speak fluent Spanish."]);
+  const result = tailor(payload, additional("I speak fluent Spanish."));
+  assert.match(result.resumeText, /Coach new reps on live product demos\./u);
+  assert.equal(result.resumeText.match(/fluent Spanish/gu)?.length, 1);
+});
+
+test("the final résumé check refuses a résumé missing a must-have line", () => {
+  const without = tailor(crediting([]), rawText);
+  assert.throws(() => assertTailoredResumeKeepRule(crediting([AUTOMATION]), without), /omitted a saved line that alone shows a must-have/u);
+});
+
+test("a saved line the letter could only use by splitting or rewording it stays out", () => {
+  for (const typed of [
+    "Owned renewals for mid-market accounts and improved retention by 12%.",
+    "Supported by one sales engineer, I ran 20 technical demos a month.",
+    "I built the clinic onboarding program, which reduced churn by 8% and increased NPS.",
+    "Built, launched, and managed a partner portal used by 40 resellers.",
+    "I led 3 reps, then managed 5 and then scaled to 8.",
+    "Used daily by 80 agents, the playbook I wrote cut ramp time in half.",
+    "Used daily by 80 agents and 12 managers.",
+    "Built in 2020, the booking tool saved five hours a week.",
+    "Recognized for closing 25 deals a month."
+  ]) {
+    assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
+  }
+});
+
+test("a saved line goes into the letter whole, with at most an I in front", () => {
+  for (const [typed, written] of [
+    ["I built an AI agent that books appointments for dental offices.", "I built an AI agent that books appointments for dental offices."],
+    ["Built an AI agent that books appointments for dental offices.", "I built an AI agent that books appointments for dental offices."],
+    ["Increased booked demos by 30%. Coached six new reps.", "I increased booked demos by 30%. I coached six new reps."]
+  ] as const) {
+    assert.ok(letterWith(typed).split("\n\n").includes(written), typed);
+  }
+});
+
+test("a saved line whose first sentence the letter already says is not added", () => {
+  assert.equal(letterWith("I owned renewals for mid-market accounts. I improved retention by 12%."), letterWith());
+});
+
+test("a letter the final checks refuse with a saved line added is kept as Gemini wrote it", () => {
+  assert.equal(letterWith("I created 3 demos. I created 3 demos."), letterWith());
+});
+
+test("the letter takes experience before lines that only echo the ad", () => {
+  const demos = "I ran 4-5 live demos a day for clinic owners.", agent = "I built an AI agent that books appointments for dental offices.";
+  const payload = crediting(
+    ["I can travel up to 25% of the time.", "I live in the Denver area.", "I am passionate about customer success software.", demos, agent],
+    ["Ability to travel up to 25% of the time", "Lives in the Denver area", "Passionate about customer success software", "Presentation skills", "AI experience"]
+  );
+  assert.deepEqual(usedLines(letter(payload, [UNCREDITED])).sort(), [UNCREDITED, demos, agent].sort());
+});
+
+test("a closing sentence stays last when a saved line is added after the evidence", () => {
+  const closing = "I would welcome the opportunity to discuss the role further.";
+  const payload = crediting(["I built an AI agent that books appointments for dental offices."]);
+  const { coverLetter } = letter(payload, [`${UNCREDITED} ${closing}`]);
+  assert.ok(coverLetter.indexOf("AI agent") > 0 && coverLetter.indexOf("AI agent") < coverLetter.indexOf(closing), coverLetter);
+  assert.ok(coverLetter.indexOf(UNCREDITED) < coverLetter.indexOf(closing), coverLetter);
+});
+
+test("a saved line naming an employer with two jobs does not say which one it was", () => {
+  const jobs = [...RESUME.workHistory, { sourceText: "Northwind Software | Sales Associate | 2016–2018\n• Staffed the front desk.",
+    company: "Northwind Software", title: "Sales Associate", bullets: ["Staffed the front desk."] }];
+  const text = rawText.replace("\n\nEDUCATION", "\nNorthwind Software | Sales Associate | 2016–2018\n• Staffed the front desk.\n\nEDUCATION");
+  const payload = crediting(["At Northwind Software I ran 4-5 demos a day for clinic owners."], undefined, { ...RESUME, rawText: text, workHistory: jobs });
+  const result = tailor(payload, text);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), []);
+  assert.ok(result.resumeText.endsWith("ADDITIONAL INFORMATION\nAt Northwind Software, ran 4-5 demos a day for clinic owners."), result.resumeText);
 });

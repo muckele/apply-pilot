@@ -133,6 +133,13 @@ export function firstPersonCoverSentence(text: string): string | null {
   return null;
 }
 
+// Whether a typed sentence needs only an I in front: it opens with a past action the applicant did
+// and has no subject of its own ("Used daily by 80 agents, the playbook I wrote cut …" has one).
+export function needsOnlyAnI(text: string) {
+  return ACTIVE_PAST_VERBS.has(bare(text.trim().split(/\s+/u)[0]!)) && !/^\S+\s+(?:\p{L}+ly\s+)?by\b/iu.test(text.trim()) &&
+    !/\bI\b|,\s+(?:the|an?|my|our|it|this|that|they|we)\b/u.test(text);
+}
+
 // A noun-phrase fact whose verb is a passive participle followed by "by" reads as a sentence with
 // was or were before it ("<Team> playbooks adopted by 60+ coordinators: …" -> "… were adopted by
 // …"); were after a plural noun, was otherwise. Null when anything before the participle could be a
