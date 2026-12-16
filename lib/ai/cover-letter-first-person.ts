@@ -36,8 +36,43 @@ const ACTIVE_PAST_VERBS = new Set([
   "shaped", "shipped", "simplified", "sold", "solved", "sourced", "spearheaded", "standardized",
   "started", "steered", "streamlined", "strengthened", "structured", "supervised", "supported", "surpassed",
   "taught", "tested", "tracked", "transformed", "translated", "tripled", "unified", "upgraded",
-  "upsold", "used", "utilized", "validated", "won", "worked", "wrote"
+  "upsold", "used", "utilized", "validated", "won", "worked", "wrote",
+  // Never done to the applicant, so any words may follow ("Cared for …", "Took calls …").
+  "attended", "bartended", "began", "cared", "chose", "communicated", "cooked", "drew", "gave", "interacted", "interned",
+  "lectured", "liaised", "participated", "responded", "rode", "spoke", "specialized", "took", "traveled", "travelled", "volunteered"
 ]);
+
+// Pre-beta review, 2026-12-16: "I trained four new baristas." lost its I, or left the letter, because
+// only the verbs above took one. What comes after the verb says who did it: with something counted or
+// pointed at right after it ("four new baristas", "the weekly schedule"), the applicant did.
+const TIME = "(?:times?|minutes?|hours?|days?|weeks?|weekends?|months?|quarters?|seasons?|semesters?|summers?|winters?|years?)\\b";
+const SPAN = new RegExp(`^(?:(?:same|next|following|first|last|entire|whole)\\s+)?${TIME}`, "iu");
+const COUNT = new RegExp(
+  "^(?:(?:over|about|around|nearly|almost|more\\s+than|up\\s+to|at\\s+least)\\s+(?=[~$\\p{L}]?[\\p{N}t]))?" +
+  "(?:an?|the|my|our|their|his|her|all|each|every|various|both|several|many|multiple|[~$]?\\d\\S*|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|dozens\\s+of|hundreds\\s+of)\\s+", "iu"
+);
+// Except verbs that take an object when it was done to the applicant ("Awarded a …", "Assigned 40
+// accounts", "Voted the best …"). These never get an I, and neither do the passive verbs below.
+const RECEIVED_VERBS = new Set((
+  "allotted allowed assigned awarded certified considered credited crowned declared deemed denied designated dubbed elected entrusted featured granted guaranteed handed issued licensed loaned " +
+  "nicknamed offered owed permitted promised ranked rated rewarded tasked titled voted"
+).split(" "));
+// Verbs that also take an I before an object with no count ("Repaired forklifts"), but not before a
+// preposition ("Trained in …", "Hired as …", "Converted to …" were done to the applicant). Words
+// that also open a title or a trade ("Registered nurse", "Fixed income …") are left out.
+const TRANSITIVE_PAST_VERBS = new Set((
+  "added adjusted answered appraised approved assembled assessed assisted baked bathed billed booked braided brewed briefed built calculated calibrated canvassed captured catered charted checked cleaned cleared " +
+  "coded collected compiled composed configured connected converted corrected counseled counselled cut diagnosed disinfected dispatched dispensed displayed dressed educated encouraged enforced enrolled ensured " +
+  "escorted explained fabricated fielded filed filled filmed finalized formatted formed gathered greeted groomed harvested held hired hosted illustrated informed inspected installed instructed interpreted " +
+  "interviewed inventoried landscaped loaded located logged made met mopped moved notarized nursed observed obtained opened ordered packaged packed painted persuaded photographed picked planted " +
+  "plated poured priced prepped printed procured proofread published purchased rebooted recorded recruited referred remodeled removed renovated repaired replaced restocked restored retained retrieved sanitized screened sent set " +
+  "sewed shipped sorted sterilized stocked studied submitted supplied surveyed swept tended trained transcribed transferred transported treated triaged troubleshot tuned tutored typed updated vaccinated " +
+  "verified visited washed weighed welcomed welded wired"
+).split(" "));
+const NOT_AN_OBJECT = new Set((
+  "about above across after against along among around as at back because before behind below beside between beyond by down during for from full-time in inside into just of off on only onto part-time " +
+  "since than then through throughout to together toward towards twice once under until upon via when where while with within without"
+).split(" "));
 
 // Verbs résumés use in the passive before a preposition ("Recognized for …", "Promoted to …"). With
 // that preposition after them they read "I was <verb> …"; otherwise no I is added.
@@ -86,6 +121,22 @@ export function isActiveCoverVerb(word: string) {
   return regular.some((value) => value && ACTIVE_PAST_VERBS.has(value)) || applicationDocumentFactStartsWithAction(word);
 }
 
+// Whether the words after this verb show that the applicant did it.
+function didIt(verb: string, rest: readonly string[]) {
+  if (PASSIVE_VERBS.has(verb) || RECEIVED_VERBS.has(verb)) return false;
+  const listed = TRANSITIVE_PAST_VERBS.has(verb);
+  if (!listed && !/[^e]ed$/u.test(verb) && !["brought", "bought", "caught", "found", "kept", "left", "spent"].includes(verb)) return false;
+  // "set up 40 booths"; "trained extensively in …" has no object.
+  const after = (/^(?:up|out|\p{L}+ly)$/iu.test(rest[0] ?? "") ? rest.slice(1) : rest).join(" ");
+  // An amount of money is what was found or saved, whatever follows it.
+  if (/^(?:(?:over|about|nearly|almost)\s+)?~?[$€£]\d/iu.test(after)) return true;
+  const object = after.replace(COUNT, "");
+  const next = bare(object.split(/\s+/u)[0] ?? "");
+  // "in 2019", "three years under …", "the week after …" and "30%" are not what it was done to.
+  if (!next || NOT_AN_OBJECT.has(next) || SPAN.test(object)) return false;
+  return listed || object !== after;
+}
+
 // The words after an added I: an active verb (one -ly adverb may come first), "was" before a
 // passive participle, or am/have/had/"do not", whose own placement the claim grammar checks.
 function verbFollowsI(words: readonly string[]) {
@@ -95,7 +146,7 @@ function verbFollowsI(words: readonly string[]) {
   if (first === "was") return isPassiveParticiple(second, third);
   if (first === "am" || first === "have" || first === "had") return true;
   if (first === "do" || first === "does") return second === "not";
-  return isActiveCoverVerb(first) && second !== "by";
+  return (isActiveCoverVerb(first) || didIt(first, words.slice(adverb + 1))) && second !== "by";
 }
 
 // Whether the sentence has an I where the verb rule puts one: at its start or after up to three
@@ -121,10 +172,11 @@ export function firstPersonCoverSentence(text: string): string | null {
   let prefix = "";
   let rest = sentence;
   for (let frames = 0; frames <= MAX_FRAMES; frames += 1) {
-    const [verb = "", next = ""] = rest.split(/\s+/u, 2).map(bare);
+    const words = rest.split(/\s+/u);
+    const [verb = "", next = ""] = words.map(bare);
     if (PASSIVE_VERBS.has(verb) && PASSIVE_PREPOSITIONS.has(next)) return `${prefix}I was ${lowerFirst(rest)}`;
     const leading = !prefix && !PASSIVE_VERBS.has(verb) && applicationDocumentFactStartsWithAction(rest);
-    if ((leading || ACTIVE_PAST_VERBS.has(verb)) && next !== "by") return `${prefix}I ${lowerFirst(rest)}`;
+    if ((leading || ACTIVE_PAST_VERBS.has(verb) || didIt(verb, words.slice(1))) && next !== "by") return `${prefix}I ${lowerFirst(rest)}`;
     const frame = rest.match(FRAME);
     if (!frame) return null;
     prefix += frame[0];
