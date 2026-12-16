@@ -136,7 +136,9 @@ test("a résumé Gemini wrote without any saved line still shows each must-have,
   const payload = await read(RESUME_READ);
   const result = tailor(payload, rawText);
   assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), ["• Ran 4-5 demos a day for clinic owners and closed ~25 deals a month."]);
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2), [`• ${PLAYBOOK}`]);
+  // "Built the Fabrikam Analytics call playbook" does not say it was done while working there.
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2), []);
+  assert.ok(result.resumeText.split("\n").includes(PLAYBOOK), result.resumeText);
   assert.match(result.resumeText, /Build agentic automation workflows for local bakeries\./u);
   assert.deepEqual(tailoredResumeRestorations(result).map((item) => item.text), [DEMOS, PLAYBOOK, AUTOMATION]);
 });
@@ -298,22 +300,47 @@ test("only the experience sentence of a mixed saved line is put back in the rés
 test("a saved line of several sentences goes back whole, under an employer only when each sentence names it", () => {
   const playbook = "I built the Fabrikam Analytics call playbook. It was adopted by 80 agents and cut ramp time in half.";
   const demos = "At Northwind Software I ran 4-5 demos a day for clinic owners. I closed ~25 deals a month there.";
-  const renewals = "I trained six reps at Northwind Software. I wrote the Northwind Software renewal guide.";
+  const renewals = "At Northwind Software I trained six reps. While at Northwind Software I wrote the renewal guide.";
   const result = tailor(crediting([playbook, demos, renewals]), rawText);
   assert.deepEqual(linesUnder(result.resumeText, JOBS[1]!.header).slice(2), []);
-  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), ["• Trained six reps at Northwind Software. Wrote the Northwind Software renewal guide."]);
+  assert.deepEqual(linesUnder(result.resumeText, JOBS[0]!.header).slice(2), ["• Trained six reps. While at Northwind Software I wrote the renewal guide."]);
   assert.match(result.resumeText, /\nBuilt the Fabrikam Analytics call playbook\. It was adopted by 80 agents and cut ramp time in half\./u);
   assert.match(result.resumeText, /\nAt Northwind Software, ran 4-5 demos a day for clinic owners\. Closed ~25 deals a month there\./u);
 });
 
 
-test("a sentence that points back at the one before it never goes back alone", () => {
-  for (const later of ["It was adopted by 80 agents.", "This cut churn by 9%.", "I closed ~25 deals a month there."]) {
-    const { resumeText } = tailor(crediting([`At Northwind Software I ran weekly demos for clinic owners. ${later}`]),
-      bulletOf("At Northwind Software I ran weekly demos for clinic owners.", JOBS[0]!.bullets[1]!));
-    assert.ok(!resumeText.includes(later.slice(2)), resumeText);
+test("a later sentence goes back only together with the one right before it", () => {
+  for (const later of ["It was adopted by 80 agents.", "I closed ~25 deals a month there.", "I trained 12 reps on it.", "Within a year it had 4,000 users."]) {
+    const first = "At Northwind Software I ran weekly demos for clinic owners.";
+    const shown = tailor(crediting([`${first} ${later}`]), bulletOf(first, JOBS[0]!.bullets[1]!)).resumeText;
+    assert.ok(!shown.includes(later.slice(2)), shown);
+    const gap = tailor(crediting([`${first} ${JOBS[0]!.bullets[1]!} ${later}`]), rawText).resumeText;
+    assert.match(gap, /ran weekly demos for clinic owners\./iu);
+    assert.ok(!gap.includes(later.slice(2)), gap);
   }
 });
+
+test("a saved line the app adds goes under an employer only when it opens by saying it was there", () => {
+  for (const typed of [
+    "I left Northwind Software and built a booking app for dentists.", "At Contoso I sold 40 licenses to Northwind Software.",
+    "After six years at Northwind Software, I built a booking app for dentists."
+  ]) {
+    const { resumeText } = tailor(crediting([typed]), rawText);
+    assert.deepEqual(linesUnder(resumeText, JOBS[0]!.header).slice(2), [], typed);
+    assert.match(resumeText, /ADDITIONAL INFORMATION\n.*(?:booking app|40 licenses)/u);
+  }
+});
+
+test("a line of one sentence goes back whatever word it opens with", () => {
+  assert.match(tailor(crediting(["Since 2021 I have managed 40 accounts."]), rawText).resumeText, /Since 2021 I have managed 40 accounts\./u);
+});
+
+test("when the first credited line can't show a must-have by itself, the second one does", () => {
+  const payload = crediting([`${JOBS[0]!.bullets[1]!} It saved 5 hours a week.`, AUTOMATION], ["Operations", "Operations"]);
+  (payload.protectedEvidence as { mustHaveLines: unknown }).mustHaveLines = [{ requirement: "Operations", refs: mustHaveRefs(payload) }];
+  assert.match(tailor(payload, rawText).resumeText, /Build agentic automation workflows/u);
+});
+
 
 
 test("two unrelated lines that share its words between them do not hide a must-have line", () => {
@@ -478,7 +505,8 @@ test("work that only uses the same words as those lines is still experience", ()
     "Managed green card and H-1B cases for 60 employees.", "Built a driver's license scanner used by 40 bars.", "I located 12 security gaps in the onboarding portal.",
     "Based in part on my analysis, the team cut churn by 9%.", "Reduced travel 25% by moving demos online.",
     "Never missed a quota in 12 quarters.", "I haven't missed a deadline in four years.", "I have never lost a renewal.",
-    "I have no direct title, but I ran 40 demos for clinic owners.", "I trained staff with little experience in sales."
+    "I have no direct title, but I ran 40 demos for clinic owners.", "I trained staff with little experience in sales.",
+    "I worked on a Visa payments integration.", "I taught US citizenship classes for 4 years."
   ];
   assert.deepEqual(mustHaveRefs(crediting(lines)).map((ref) => lines[Number(ref.match(/\d+/u)![0])]), lines);
 });
@@ -491,7 +519,7 @@ test("an employer whose name starts with Yes is not a Yes or No answer", () => {
 test("a saved line never gets an I that changes who did it", () => {
   for (const typed of ["Founded in 2015, Contoso hired me as employee 12.", "Founded in 2015, Contoso grew to 40 people.", "Managed care coordinator for four years.",
     "Wrote the onboarding guide. Used to train 40 reps.", "Designed the intake form. Served 2,000 patients.", "Organized and detail-oriented.",
-    "Motivated self-starter.", "Raised in Denver.", "Founded 2015 and sold 2019.", "Used 4,000 times a month."]) {
+    "Motivated self-starter.", "Raised in Denver.", "Founded 2015 and sold 2019.", "Used 4,000 times a month.", "Used 3 days a week by 40 agents."]) {
     assert.deepEqual([typed, letterWith(typed)], [typed, letterWith()]);
   }
 });

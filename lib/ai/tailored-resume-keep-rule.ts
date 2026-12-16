@@ -471,9 +471,6 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
 }
 
 const ownerSentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
-// "It was adopted by …", "Then I …", "… a month there.": says nothing clear without the sentence
-// right before it.
-const REFERS_BACK = /^(?:It|Its|This|That|These|Those|They|Their|The|Then|There|Both|Each|After|Before|Later|Since)\b|\bthere[.!]?$/iu;
 
 // Live case 2026-11-14: an owner line under the job it names repeated it ("At Wayfair, worked
 // closely with engineering…" under the Wayfair heading). There the leading "At <that employer>,"
@@ -565,15 +562,20 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
     // refuses in the owner's words makes way for another credited one.
     for (const units of lines.sort((left, right) => Number(right.some(has)) - Number(left.some(has)))) {
       const added: Unit[] = [];
+      let apart = false;
       for (const unit of units.filter((candidate) => !has(candidate))) {
         const text = unitText(unit);
         const typed = model.ownerLineOf.get(unit), part = model.ownerPartOf.get(unit)!;
-        const follows = added.some((other) => model.ownerLineOf.get(other) === typed && model.ownerPartOf.get(other) === part - 1);
+        // A later sentence may lean on the one right before it ("I trained 12 reps on it."), so it
+        // goes in only together with that one.
+        if (part > 0 && !added.some((other) => model.ownerLineOf.get(other) === typed && model.ownerPartOf.get(other) === part - 1)) {
+          apart = true;
+          continue;
+        }
         const names = model.records.flatMap((record) => record.name && containsComparableText(text, record.name) ? [record.name] : []);
-        if ((REFERS_BACK.test(text) && !follows) ||
-          saysNothingNew(text, [...shown, ...added.map(unitText)], { requirement, names })) continue;
-        added.push(unit);
+        if (!saysNothingNew(text, [...shown, ...added.map(unitText)], { requirement, names })) added.push(unit);
       }
+      if (!added.length && apart && !units.some(has)) continue;
       const typedLines = [...new Set(added.map((unit) => model.ownerLineOf.get(unit)))]
         .map((typed) => added.filter((unit) => model.ownerLineOf.get(unit) === typed));
       if (typedLines.some((group) => group.length > 1 && !restorable(payload, joinedUnits(group)))) continue;
@@ -1037,8 +1039,9 @@ function planRestoration(
   for (const unit of model.units) if (protectedSet.has(unit) && !unit.record) restore(unit);
   fillFloor(model.units.filter((unit) => unit.kind === "skill"), TAILORED_RESUME_FLOORS.skills);
   fillFloor(model.units.filter((unit) => unit.kind === "achievement"), TAILORED_RESUME_FLOORS.achievements);
-  for (const unit of missingMustHaveUnits(model, payload, willHave)) restore(unit);
-  return { plan, wholeRecords, leadingRestores };
+  const mustHave = missingMustHaveUnits(model, payload, willHave);
+  mustHave.forEach(restore);
+  return { plan, wholeRecords, leadingRestores, mustHave };
 }
 
 function insertWholeRecord(model: SourceModel, draft: ResumeDraft, record: SourceRecord) {
@@ -1375,6 +1378,12 @@ function withTypedFieldsReworded<T extends object>(output: T, changed: ReadonlyM
   return result as T;
 }
 
+function opensAtRecord(model: SourceModel, unit: Unit) {
+  const name = model.records.find((record) => record.ref === unit.attachRef)?.name;
+  const opening = unitText(unit).match(/^(?:while\s+)?at\s+(.+)$/iu)?.[1];
+  return Boolean(name && opening && `${comparable(opening)} `.startsWith(`${comparable(name)} `));
+}
+
 function joinedUnits(members: readonly Unit[]) {
   return { text: members.map(unitText).join(" "), facts: uniqueFacts(members.flatMap((member) => member.facts)) };
 }
@@ -1396,7 +1405,7 @@ export function completeTailoredResume<T extends ResumeOutput>(
   const model = buildSourceModel(payload);
   const draft = new ResumeDraft(model, output);
   normalizeHeadings(model, draft);
-  const { plan, wholeRecords, leadingRestores } = planRestoration(model, payload, draft, revertedFactIds);
+  const { plan, wholeRecords, leadingRestores, mustHave } = planRestoration(model, payload, draft, revertedFactIds);
   const voiced = new Map<string, string>();
   if (!plan.size && draft.lines.join("\n") === output.resumeText) {
     regroupSkills(model, draft, new Set());
@@ -1422,7 +1431,7 @@ export function completeTailoredResume<T extends ResumeOutput>(
     if (unit.kind === "owner_attested_fact" && action === "insert") {
       // Sentences of one typed owner line return together, as typed: under a job when every one of
       // them names it, otherwise outside every job. Which job a sentence that names none is about
-      // is never guessed (PR #152 review: "At A I ran …. I volunteer as …").
+      // is never guessed ("At A I ran …. I volunteer as …").
       const typed = model.ownerLineOf.get(unit);
       let group = model.units.filter((candidate) => candidate.kind === unit.kind &&
         !done.has(candidate) && plan.get(candidate) === "insert" && model.ownerLineOf.get(candidate) === typed);
@@ -1431,7 +1440,10 @@ export function completeTailoredResume<T extends ResumeOutput>(
       }
       group.forEach((member) => done.add(member));
       const { text, facts } = joinedUnits(group);
-      const attachRef = group.every((member) => member.attachRef === unit.attachRef) ? unit.attachRef : null;
+      // A line Gemini didn't place goes under a job only when it opens by saying it was there: "I left
+      // <employer> and built …" names it too.
+      const attachRef = group.every((member) => member.attachRef === unit.attachRef &&
+        (!mustHave.has(member) || opensAtRecord(model, member))) ? unit.attachRef : null;
       insertSectionUnit(model, draft, { ...unit, attachRef, lines: [{ text, key: factKey(text), facts }], facts });
       for (const member of group) items.push({ id: member.id, item: unitItem(member) });
       continue;

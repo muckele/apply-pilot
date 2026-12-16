@@ -143,7 +143,7 @@ export function opensWithPastAction(text: string) {
 // self-starter", "Founded in 2015, Contoso hired me"), so it gets none.
 export function needsOnlyAnI(text: string) {
   const sentence = text.trim();
-  return opensWithPastAction(sentence) && /^\p{L}+\s+(?:(?:an?|the|my|our)\s|(?!(?:19|20)\d\d\b)[~$]?\d\S*\s+(?!times\b))/u.test(sentence) &&
+  return opensWithPastAction(sentence) && /^\p{L}+\s+(?:(?:an?|the|my|our)\s|(?!(?:19|20)\d\d\b)[~$]?\d\S*\s+(?!(?:times|minutes|hours|days|weeks|months|years)\b))/u.test(sentence) &&
     !/\b(?:I|me)\b|,\s+(?:the|an?|my|our|it|this|that|they|we)\b/u.test(sentence);
 }
 
