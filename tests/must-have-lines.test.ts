@@ -310,13 +310,12 @@ test("a saved line of several sentences goes back whole, outside every job", () 
 });
 
 
-test("a later sentence goes back only together with the one right before it", () => {
+test("a later sentence never goes back without the one right before it", () => {
   for (const later of ["It was adopted by 80 agents.", "I closed ~25 deals a month there.", "I trained 12 reps on it.", "Within a year it had 4,000 users."]) {
     const first = "At Northwind Software I ran weekly demos for clinic owners.";
     const shown = tailor(crediting([`${first} ${later}`]), bulletOf(first, JOBS[0]!.bullets[1]!)).resumeText;
     assert.ok(!shown.includes(later.slice(2)), shown);
     const gap = tailor(crediting([`${first} ${JOBS[0]!.bullets[1]!} ${later}`]), rawText).resumeText;
-    assert.match(gap, /ran weekly demos for clinic owners\./iu);
     assert.ok(!gap.includes(later.slice(2)), gap);
   }
 });
@@ -341,6 +340,31 @@ test("rows typed in one answer go back from the first one on, next to each other
   assert.match(alike, /increased activation by 12%\.\nTrained 12 reps on it\./u);
   const gap = tailor(crediting([`${JOBS[0]!.bullets[1]!}\nIt saved 5 hours a week.`]), rawText).resumeText;
   assert.ok(!gap.includes("It saved 5 hours"), gap);
+});
+
+test("nothing lands between the rows of one answer, even when a row ends like another saved line", () => {
+  const { resumeText } = tailor(crediting(["I worked at Contoso for four years.\nI also ran demos there and increased activation by 12%.",
+    "I ran a bakery for six years.", "I wrote a call playbook and increased activation by 12%."]), rawText);
+  assert.match(resumeText, /Worked at Contoso for four years\.\n(?:I )?also ran demos there/iu);
+});
+
+test("a saved answer never goes in without the sentence that limits it", () => {
+  for (const limit of ["Not as their manager.", "It was a class project."]) {
+    for (const typed of [`I led a team of 12 reps. ${limit}`, `I led a team of 12 reps. ${JOBS[0]!.bullets[1]!} ${limit}`]) {
+      const { resumeText } = tailor(crediting([typed]), rawText);
+      assert.ok(!/led a team of 12 reps/iu.test(resumeText) || resumeText.includes(limit), resumeText);
+    }
+  }
+});
+
+test("a saved line the app adds to the letter stands alone, whichever employer it opens with", () => {
+  for (const typed of [
+    "Northwind Software was my biggest customer when I sold CRM licenses at Contoso.", "At Northwind Software Valley Hospital I trained 12 nurses.",
+    "At Northwind Software I was laid off, so I built a booking app for dentists."
+  ]) {
+    const { coverLetter } = letter(crediting([typed]), [UNCREDITED]);
+    assert.ok(coverLetter.split("\n\n").includes(typed), coverLetter);
+  }
 });
 
 test("sentences Gemini merged are not put back joined across the one between them", () => {
@@ -601,7 +625,6 @@ test("a saved line of several sentences Gemini copied in pieces never gets the r
 test("a sentence that leans on the one before it is never joined to another one", () => {
   const bullet = JOBS[0]!.bullets[1]!;
   const gap = tailor(crediting([`At Northwind Software I ran weekly demos. ${bullet} It saved 5 hours a week.`]), rawText).resumeText;
-  assert.match(gap, /ran weekly demos\./iu);
   assert.ok(!gap.includes("It saved 5 hours"), gap);
   const then = tailor(crediting(["I worked at Contoso for six years.", "At Northwind Software I ran demos for clinics. Then I supported 2,000 users."]), rawText).resumeText;
   assert.match(then, /\nWorked at Contoso for six years\.\n/u);

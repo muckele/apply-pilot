@@ -819,6 +819,13 @@ export function coverLetterRemovals(output: object): readonly CoverLetterRemoval
   return coverLetterRemovalsByOutput.get(output) ?? [];
 }
 
+const coverLetterAddedLinesByOutput = new WeakMap<object, ReadonlySet<ApplicationDocumentClaimEvidence>>();
+
+// The saved lines the repair added to this exact output, which Gemini had left out.
+export function coverLetterAddedLines(output: object): ReadonlySet<ApplicationDocumentClaimEvidence> {
+  return coverLetterAddedLinesByOutput.get(output) ?? new Set();
+}
+
 // The output with these removals recorded as its own (when there are any).
 export function withCoverLetterRemovals<T extends object>(output: T, removals: readonly CoverLetterRemoval[]): T {
   if (removals.length) coverLetterRemovalsByOutput.set(output, Object.freeze(removals.map((entry) => Object.freeze({ ...entry }))));
@@ -1134,6 +1141,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   if (coverLetter === output.coverLetter && claims.length === output.claimsUsed.length &&
     claims.every((entry, index) => entry === output.claimsUsed[index]) && !removed.length) return output;
   const repaired = { ...output, coverLetter, claimsUsed: claims };
+  coverLetterAddedLinesByOutput.set(repaired, new Set(added));
   coverLetterRemovalsByOutput.set(repaired, Object.freeze(removed.map((entry) => Object.freeze(entry))));
   return repaired;
 }

@@ -17,7 +17,7 @@ import {
   type ApplicationDocumentSection
 } from "@/lib/ai/application-document-facts";
 import { applicationDocumentPriorityOpportunities } from "@/lib/ai/application-document-priorities";
-import { jobWords, mustHaveLines, saysNothingNew, showsExperience } from "@/lib/ai/must-have-lines";
+import { jobWords, mustHaveLines, saysEligible, saysNothingNew, showsExperience } from "@/lib/ai/must-have-lines";
 import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 
 // Owner-approved tailoring rule (2026-11-05): a tailored résumé may trim extras but always keeps
@@ -568,8 +568,9 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
     // A line that is partly there comes before another; one the truth check refuses in the owner's
     // words makes way for another credited one.
     for (const units of lines.sort((left, right) => Number(right.some(has)) - Number(left.some(has)))) {
-      // Any later sentence may lean on the one before it ("I trained 12 reps on it."), so an answer
-      // goes in from its first sentence on, up to the first one that can't.
+      // A later sentence may lean on the one before it ("I trained 12 reps on it.") or limit it ("Not
+      // as their manager."), so an answer goes in from its first sentence on, and only when every
+      // sentence left out is already shown or just says where or when the owner can work.
       const added: Unit[] = [];
       for (const unit of units) {
         if (has(unit) || model.ownerPartOf.get(unit) !== added.length || nothingNew(unit, added)) break;
@@ -579,6 +580,8 @@ function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPa
         if (units.some(has) || units.every((unit) => nothingNew(unit, []))) break;
         continue;
       }
+      const leftOut = model.units.filter((unit) => unit.ref === added[0]!.ref && unit.kind === added[0]!.kind && !added.includes(unit));
+      if (leftOut.some((unit) => !has(unit) && !saysEligible(unitText(unit)) && !nothingNew(unit, added))) continue;
       if (typedLines(model, added).some((group) => group.length > 1 && !restorable(payload, joinedUnits(group)))) continue;
       for (const unit of added) {
         missing.add(unit);
@@ -1131,7 +1134,8 @@ function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit) {
   }
   const placement = unit.placement ?? "ADDITIONAL INFORMATION";
   const range = draft.ensureSection(placement);
-  const later = model.units.filter((candidate) => candidate.kind === unit.kind && candidate.placement === placement &&
+  // An owner's line goes last: placed by order, it could land between two lines of one answer.
+  const later = unit.kind === "owner_attested_fact" ? [] : model.units.filter((candidate) => candidate.kind === unit.kind && candidate.placement === placement &&
     candidate.order > unit.order).map((candidate) => draft.find(candidate, range.start, range.end)).filter((at) => at >= 0);
   const at = later.length ? Math.min(...later) : draft.contentEnd(range.start, range.end);
   const rendered = renderUnit(model, draft, unit, range);

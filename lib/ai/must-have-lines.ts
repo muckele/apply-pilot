@@ -55,8 +55,11 @@ const SAYS_GAP = /^\s*(?:I\s+)?(?:have\s+never|(?:have|had)\s+(?:no|not|little)|
 // "No direct title, but I ran …", "No. 1 seller …" and "Never missed a quota" open like a missing
 // skill and are experience.
 const NO_BUT_EXPERIENCE = /^\s*(?:I\s+have\s+)?no(?:\.?\s*\d|[\s-][^.]*\bbut\b|-\p{L})|^\s*(?:I\s+|I['’]ve\s+)?(?:have\s+)?(?:never|haven['’]t|not)\s+(?:missed|lost|failed)\b/iu;
+export function saysEligible(sentence: string) {
+  return HOME_OR_PAPERS.test(sentence) || (!opensWithPastAction(sentence) && SAYS_ELIGIBLE.test(sentence));
+}
 export function showsExperience(sentence: string) {
-  if (HOME_OR_PAPERS.test(sentence) || (!opensWithPastAction(sentence) && SAYS_ELIGIBLE.test(sentence))) return false;
+  if (saysEligible(sentence)) return false;
   return NO_BUT_EXPERIENCE.test(sentence) || !(ownerFactSaysLacking(sentence) || SAYS_GAP.test(sentence));
 }
 
