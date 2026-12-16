@@ -895,7 +895,9 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       const own = { claim: sentence, citations: [citation] };
       const reworded = firstPerson(own);
       if (reworded !== own) return reworded;
-      if ((wholeSentence || bullets.has(comparable(source))) && coverClaimPasses(payload, own)) return own;
+      // The letter is refused whole for a bullet like "Led by example." without an I
+      // (validateCoverLetterWriting), so that one is left out instead.
+      if ((wholeSentence || bullets.has(comparable(source))) && !applicationDocumentFactStartsWithAction(source) && coverClaimPasses(payload, own)) return own;
     }
     return null;
   };

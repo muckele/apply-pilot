@@ -4,7 +4,7 @@ import test from "node:test";
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { assembleCoverLetterProviderOutput, buildApplicationDocumentFactCatalog } from "@/lib/ai/application-document-facts";
 import { coverLetterRemovals, finalizeCoverLetter } from "@/lib/ai/application-document-quality";
-import { firstPersonCoverSentence, firstPersonPlaced } from "@/lib/ai/cover-letter-first-person";
+import { firstPersonCoverSentence, firstPersonPlaced, isPassiveParticiple } from "@/lib/ai/cover-letter-first-person";
 import { buildApplicationDocumentPayload } from "@/lib/ai/resume-tailoring-payload";
 
 // Pre-beta review, 2026-12-16: the prompt asks for "I trained 12 new reps.", and the letter dropped
@@ -18,7 +18,7 @@ const DID = [
   "Answered 80 calls a day", "Interviewed candidates for hourly roles", "Recruited engineers across three offices", "Hired a team of 12", "Filmed product videos", "Photographed 60 homes a month",
   "Inspected welds on pressure vessels", "Welded steel frames", "Stocked shelves overnight", "Greeted guests and answered phones", "Cleaned 14 rooms a shift", "Made 200 pizzas a night",
   "Kept the weekly schedule in Excel", "Held weekly safety meetings", "Set up 40 trade show booths", "Took orders for a 60-seat dining room", "Cared for eight residents on the night shift",
-  "Volunteered at a food bank", "Participated in weekly code reviews", "Responded to 50 tickets a day", "Assisted customers with returns", "Ensured HIPAA compliance across two clinics",
+  "Volunteered at a food bank", "Participated in weekly code reviews", "Responded to 50 tickets a day", "Assisted customers with returns", "Trained and supervised new hires", "Vetted 200 applicants a month",
   "Converted 12 paper forms to web forms", "Moved 300 desktops to Windows 11", "Published 30 articles on home repair", "Tutored students in algebra", "Calibrated 40 instruments a week",
   "Vaccinated 200 residents", "Cut costs by 30%", "Met sales goals eight quarters in a row", "Wired two apartment buildings", "Landscaped the city park", "Dispatched drivers across three counties",
   "Fixed over 100 bugs", "Configured several routers", "Ordered supplies for two kitchens", "Opened the store on weekends", "Loaded trucks", "Counseled teens", "Notarized all loan documents",
@@ -34,8 +34,19 @@ const WAS_DONE_TO = [
   "Involved in hiring", "Tasked with opening a second store", "Voted the best teacher of 2018", "Licensed ten years", "Invited to speak at two conferences", "Speed of 80 words a minute",
   "Trained three years under a master carpenter", "Trained over two summers", "Trained all through college", "Trained both on the job and in class", "Hired two months after my internship",
   "Hired a year before graduation", "Hired the week after graduation", "Kept busy", "Kept on after the merger", "Rewarded a bonus", "Graded A in all subjects", "Titled the best branch in Ohio",
-  "Needed every weekend", "Moved up to shift lead", "Cut in the 2020 layoffs", "Held back a year", "Fixed income trading", "Assorted duties", "Advanced Excel", "Distributed systems design"
+  "Needed every weekend", "Moved up to shift lead", "Cut in the 2020 layoffs", "Held back a year", "Fixed income trading", "Assorted duties", "Advanced Excel", "Distributed systems design",
+  // Independent review of this change, 2026-12-16.
+  "Trained and certified in CPR and first aid", "Hired and promoted within six months", "Hired straight out of high school", "Hired full time after a 3-month trial", "Hired June 2019 as a line cook",
+  "Hired May 2018, promoted twice", "Made redundant in 2020", "Made permanent after six months", "Made a partner in 2019", "Made Employee of the Month 3 times", "Held responsible for the cash drawers",
+  "Sent overseas to open the Manila office", "Recruited straight out of college", "Trained: CPR, First Aid, AED", "Trained barista with 4 years in specialty coffee", "Trained phlebotomist", "Trained EMT",
+  "Trained home health aide", "Trained chef with 10 years of experience", "Trained and experienced line cook", "Enrolled nurse on a 30-bed ward", "Assisted living caregiver for 20 residents", "Assisted living residents' aide",
+  "Published author of three novels", "Set designer for four stage shows", "Baked goods prep and display", "Printed circuit board assembly and testing", "Informed consent paperwork for 30 trial patients",
+  "Specialized training in wound care", "Employed 5 yrs at Contoso", "Employed the last 5 years at Contoso", "Self-employed 10 yrs", "Employed a total of 12 years in retail", "Hired the spring after graduation",
+  "Rehired every holiday season", "Commissioned a second lieutenant in 2012", "Called the best server in town by the local paper", "Judged the best pie at the county fair", "Hired 2nd shift", "Trained 2 full summers", "Trained the last 5 years under a master baker", "Trained a year abroad", "Hired the day the store opened",
+  "Nominated 3 times", "Stationed 2 miles offshore", "Trained EMS", "Hired the Monday after my interview", "Located two miles from the plant", "Packaged goods sales across 40 stores", "Connected TV campaigns for five clients", "Trained alongside surgeons", "Trained 4+ yrs in jiu-jitsu", "Hired Christmas 2019"
 ];
+// Kept in their own words: what was done is clear to a reader, but the rules can't tell.
+const EITHER = ["Ensured HIPAA compliance", "Vetted applicants", "Trained new staff nurse"];
 const said = (fact: string) => `I ${fact[0]!.toLowerCase()}${fact.slice(1)}`;
 
 test("an I may stand before what the applicant did, in any line of work", () => {
@@ -43,7 +54,11 @@ test("an I may stand before what the applicant did, in any line of work", () => 
 });
 
 test("an I never stands before what was done to the applicant, or a title", () => {
-  assert.deepEqual(WAS_DONE_TO.filter((fact) => firstPersonPlaced(said(fact)) || firstPersonCoverSentence(fact) === said(fact)), []);
+  assert.deepEqual([...WAS_DONE_TO, ...EITHER].filter((fact) => firstPersonPlaced(said(fact)) || firstPersonCoverSentence(fact) === said(fact)), []);
+});
+
+test("a verb that takes an I here is still read as passive after was and were", () => {
+  for (const [verb, next] of [["cooked", "daily"], ["cared", "for"], ["trained", "in"], ["hired", "as"]] as const) assert.equal(isPassiveParticiple(verb, next), true, verb);
 });
 
 const EDUCATION = "State College | Bachelor of Science in Marketing | 2004–2008";
@@ -87,5 +102,13 @@ test("a bullet whose verb the rules can't place an I before stays in its own wor
     const final = letterFrom(["Managed the front desk", "Built the weekly schedule", "Led the night crew", "Autoclaved instruments between procedures"].map((bullet) => `${bullet}${end}`));
     assert.deepEqual(coverLetterRemovals(final), []);
     assert.match(final.coverLetter, /Autoclaved instruments between procedures\./u);
+  }
+});
+
+test("a bullet the letter can't put an I before never gets the whole letter refused", () => {
+  for (const end of ["", "."]) for (const odd of ["Led by example", "Recognized nationally for pastry work", "Used by 12 branches", "Built by hand"]) {
+    const final = letterFrom(["Managed the front desk", "Wrote the weekly schedule", "Ran the night crew", "Sold 40 cars a month", odd].map((bullet) => `${bullet}${end}`));
+    assert.match(final.coverLetter, /I managed the front desk\./u);
+    assert.ok(!final.coverLetter.includes(said(odd)), final.coverLetter);
   }
 });
