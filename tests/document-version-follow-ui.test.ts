@@ -130,3 +130,38 @@ test("a version picked in Apply on my own holds while the attached one is unchan
   await show(await kit({ resume: "resume-v2", cover: "cover-legacy" }));
   assert.equal(slot(container, "resume").value, "resume-v1");
 }));
+
+// PR #152 review: the confirmation records exactly what it showed when the user ticked it.
+const tick = async (container: HTMLElement, selector: string) =>
+  act(async () => { (container.querySelector(selector) as HTMLInputElement).click(); });
+const attested = (container: HTMLElement) => (container.querySelector("[data-attest]") as HTMLInputElement).checked;
+
+test("another version attached under an open I applied confirmation does not change what it records", async () => mounted(async ({ container, show, fetched }) => {
+  await show(await kit({ resume: "resume-v2", cover: null }));
+  await tick(container, "[data-start-applied]");
+  await tick(container, "[data-attest]");
+  await show(await kit({ resume: "resume-v1", cover: "cover-legacy" }));
+  assert.equal(slot(container, "resume").value, "resume-v2");
+  assert.equal(included(container), false);
+  assert.equal(attested(container), true);
+  await tick(container, "[data-confirm-applied]");
+  assert.equal(fetched.length, 1);
+  assert.ok(fetched[0]!.includes("resume-v2") && !fetched[0]!.includes("resume-v1") && !fetched[0]!.includes("cover-legacy"), fetched[0]);
+  await act(async () => { button(container, "Cancel").click(); });
+  assert.equal(slot(container, "resume").value, "resume-v1");
+  assert.equal(included(container), true);
+}));
+
+test("changing the résumé, the cover letter or whether it is included clears the I applied tick", async () => mounted(async ({ container, show }) => {
+  await show(await kit({ resume: "resume-v2", cover: "cover-legacy" }));
+  await tick(container, "[data-start-applied]");
+  await tick(container, "[data-attest]");
+  await choose(slot(container, "resume"), "resume-v1");
+  assert.equal(attested(container), false);
+  await tick(container, "[data-attest]");
+  await tick(container, "[data-include-cover]");
+  assert.equal(attested(container), false);
+  await tick(container, "[data-attest]");
+  await choose(slot(container, "cover-letter"), "cover-edited");
+  assert.equal(attested(container), false);
+}));
