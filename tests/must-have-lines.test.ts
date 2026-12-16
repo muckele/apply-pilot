@@ -348,6 +348,38 @@ test("nothing lands between the rows of one answer, even when a row ends like an
   assert.match(resumeText, /Worked at Contoso for four years\.\n(?:I )?also ran demos there/iu);
 });
 
+test("a saved line Gemini misquoted goes back where it stood", () => {
+  for (const between of [" ", "\n"]) {
+    const credited = crediting([`I worked at Contoso for four years.${between}I ran demos there for clinic owners.`, "I ran a bakery for six years."]);
+    for (const payload of [credited, { ...credited, protectedEvidence: { citations: [] } }]) {
+      const claims = [["Worked at Contoso for four years.", "I worked at Contoso for four years."],
+        ["Ran demos at Contoso for hospital owners.", "I ran demos there for clinic owners."], ["Ran a bakery for six years.", "I ran a bakery for six years."]];
+      const { resumeText } = tailor(payload, additional(claims.map(([claim]) => claim).join("\n")),
+        claims.map(([claim, source]) => ({ claim: claim!, factIds: [factIdOf(payload, source!)] })));
+      assert.match(resumeText, /Worked at Contoso for four years\.\n(?:I )?ran demos there for clinic owners\.\nRan a bakery/iu);
+    }
+  }
+});
+
+test("a misquoted line of an answer that names an employer later never gets the résumé refused", () => {
+  const lines = ["I also negotiated vendor contracts; saved $40k a year there. While at Fabrikam Analytics I coached new reps and increased activation by 12%.",
+    "I also built a booking app for dentists there. I've onboarded 1,200 users and increased activation by 12%."];
+  const credited = crediting(lines);
+  for (const payload of [credited, { ...credited, protectedEvidence: { citations: [] } }]) {
+    const { resumeText } = tailor(payload, additional("Negotiated vendor contracts; saved $40k a year there.",
+      "While at Fabrikam Analytics I coached new reps and increased activation by hospitals.", "Built a booking app for dentists there."),
+    [{ claim: "Built a booking app for dentists there.", factIds: [factIdOf(payload, "I also built a booking app for dentists there.")] }]);
+    assert.match(resumeText, /negotiated vendor contracts; saved \$40k a year there\./iu);
+  }
+});
+
+test("a saved line the app adds goes after the rows Gemini put under the wrong job", () => {
+  const first = "At Fabrikam Analytics I built a booking app for dentists. I managed a 10,000 sq. ft. warehouse.\nI trained 12 reps on it.";
+  const { resumeText } = tailor(crediting([first, "I taught algebra to 120 students."]),
+    bulletOf(first.replace("\n", " ").split(/(?<=\.)\s+(?=[A-Z])/u).join("\n• "), JOBS[0]!.bullets[1]!));
+  assert.match(resumeText, /Managed a 10,000 sq\. ft\. warehouse\.\nTrained 12 reps on it\.\nTaught algebra to 120 students\./u);
+});
+
 test("a saved answer never goes in without the sentence that limits it", () => {
   for (const limit of ["Not as their manager.", "It was a class project."]) {
     for (const typed of [`I led a team of 12 reps. ${limit}`, `I led a team of 12 reps. ${JOBS[0]!.bullets[1]!} ${limit}`]) {

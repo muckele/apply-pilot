@@ -1122,7 +1122,7 @@ function insertRecordUnit(model: SourceModel, draft: ResumeDraft, unit: Unit, le
   draft.insert(at, renderUnit(model, draft, unit, range));
 }
 
-function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit) {
+function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit, last = false) {
   if (unit.attachRef) {
     const record = model.records.find((candidate) => candidate.ref === unit.attachRef);
     const block = record ? draft.recordBlock(record) : null;
@@ -1134,8 +1134,7 @@ function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit) {
   }
   const placement = unit.placement ?? "ADDITIONAL INFORMATION";
   const range = draft.ensureSection(placement);
-  // An owner's line goes last: placed by order, it could land between two lines of one answer.
-  const later = unit.kind === "owner_attested_fact" ? [] : model.units.filter((candidate) => candidate.kind === unit.kind && candidate.placement === placement &&
+  const later = last ? [] : model.units.filter((candidate) => candidate.kind === unit.kind && candidate.placement === placement &&
     candidate.order > unit.order).map((candidate) => draft.find(candidate, range.start, range.end)).filter((at) => at >= 0);
   const at = later.length ? Math.min(...later) : draft.contentEnd(range.start, range.end);
   const rendered = renderUnit(model, draft, unit, range);
@@ -1387,6 +1386,11 @@ function typedLines(model: SourceModel, units: readonly Unit[]) {
   return [...new Set(units.map((unit) => model.ownerLineOf.get(unit)))].map((typed) => units.filter((unit) => model.ownerLineOf.get(unit) === typed));
 }
 
+function insertOwnerLines(model: SourceModel, draft: ResumeDraft, units: readonly Unit[], last = false) {
+  const lines = typedLines(model, units).map(joinedUnits).map(({ text, facts }) => ({ text, key: factKey(text), facts }));
+  insertSectionUnit(model, draft, { ...units[0]!, attachRef: null, lines, facts: uniqueFacts(lines.flatMap(({ facts }) => facts)) }, last);
+}
+
 function joinedUnits(members: readonly Unit[]) {
   return { text: members.map(unitText).join(" "), facts: uniqueFacts(members.flatMap((member) => member.facts)) };
 }
@@ -1424,33 +1428,25 @@ export function completeTailoredResume<T extends ResumeOutput>(
   const done = new Set<Unit>();
   for (const unit of model.units) {
     const action = plan.get(unit);
-    if (!action || done.has(unit)) continue;
+    if (!action || done.has(unit) || mustHave.has(unit)) continue;
     if (unit.record && wholeRecords.has(unit.record)) {
       const bullets = insertWholeRecord(model, draft, unit.record);
       [...unit.record.headers, ...unit.record.bullets].forEach((member) => done.add(member));
       items.push({ id: unit.id, item: { ref: unit.record.ref, kind: "record", context: null, text: recordText(model, unit.record, bullets) } });
       continue;
     }
-    if (unit.kind === "owner_attested_fact" && action === "insert") {
-      // Sentences that follow each other in one typed owner line return together, as typed: under a
-      // job when every one of them names it, otherwise outside every job. Which job a sentence that
-      // names none is about is never guessed ("At A I ran …. I volunteer as …"). The lines of an
-      // answer Gemini left out stay next to each other too.
+    if (unit.kind === "owner_attested_fact" && action === "insert" && !unit.attachRef) {
+      // Sentences that follow each other in one typed owner line and belong to no job return
+      // together, as typed.
       const first = model.ownerPartOf.get(unit)!;
-      let group: Unit[] = [];
+      const group: Unit[] = [];
       for (const candidate of model.units) {
-        if (candidate.kind === unit.kind && !done.has(candidate) && plan.get(candidate) === "insert" &&
-          (model.ownerLineOf.get(candidate) === model.ownerLineOf.get(unit) ||
-            (candidate.ref === unit.ref && mustHave.has(unit) && mustHave.has(candidate))) &&
+        if (candidate.kind === unit.kind && !candidate.attachRef && !done.has(candidate) && plan.get(candidate) === "insert" &&
+          !mustHave.has(candidate) && model.ownerLineOf.get(candidate) === model.ownerLineOf.get(unit) &&
           model.ownerPartOf.get(candidate) === first + group.length) group.push(candidate);
       }
-      if (group.length > 1 && !mustHave.has(unit) && !restorable(payload, joinedUnits(group))) group = [unit];
       group.forEach((member) => done.add(member));
-      const lines = typedLines(model, group).map(joinedUnits).map(({ text, facts }) => ({ text, key: factKey(text), facts }));
-      // A line Gemini left out goes under no job: the app can't tell which one it is about ("At A I
-      // was laid off, so I built …").
-      const attachRef = group.every((member) => member.attachRef === unit.attachRef && !mustHave.has(member)) ? unit.attachRef : null;
-      insertSectionUnit(model, draft, { ...unit, attachRef, lines, facts: uniqueFacts(lines.flatMap(({ facts }) => facts)) });
+      insertOwnerLines(model, draft, group);
       for (const member of group) items.push({ id: member.id, item: unitItem(member) });
       continue;
     }
@@ -1469,6 +1465,14 @@ export function completeTailoredResume<T extends ResumeOutput>(
   }
   regroupSkills(model, draft, restoredSkills);
   placeInOwnRecords(model, draft);
+  // The answers Gemini left out go in last, when every other line is in its place, so nothing lands
+  // between two lines of one answer. They go under no job: the app can't tell which one an answer is
+  // about ("At A I was laid off, so I built …").
+  for (const ref of new Set([...mustHave].map((unit) => unit.ref))) {
+    const answer = model.units.filter((unit) => mustHave.has(unit) && unit.ref === ref);
+    insertOwnerLines(model, draft, answer, true);
+    for (const member of answer) items.push({ id: member.id, item: unitItem(member) });
+  }
   for (const [before, after] of ownerLinesInResumeVoice(model, draft)) voiced.set(before, after);
   // A line in résumé voice can read as another record's own bullet ("I updated X." -> "Updated X.").
   placeInOwnRecords(model, draft);
