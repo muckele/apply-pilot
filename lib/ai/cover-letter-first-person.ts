@@ -59,9 +59,9 @@ const WITH = new Set("about across at between for from in on to with".split(" ")
 // With a count after them these were still done to the applicant ("Assigned 40 accounts", "Employed
 // 12 summers"), or describe a person ("Experienced"), as the passive verbs below do.
 const RECEIVED_VERBS = new Set((
-  "accepted accredited admitted allotted allowed appointed assigned awarded based certified cited commissioned considered credited crowned declared dedicated deemed denied designated dubbed elected employed " +
+  "accepted accredited admitted allotted allowed appointed assigned awarded based certified cited commissioned considered credited crowned declared dedicated deemed demoted denied designated dubbed elected employed " +
   "entitled entrusted expected experienced exposed featured furloughed gifted granted guaranteed handed honored honoured injured involved issued licensed limited loaned located named needed nicknamed nominated " +
-  "offered ordained owed permitted promised qualified ranked rated registered required retired rewarded seasoned situated skilled stationed talented tasked titled voted"
+  "offered ordained owed permitted posted promised qualified ranked rated registered required retired rewarded seasoned situated skilled stationed talented tasked titled voted"
 ).split(" "));
 
 const TIME = /^(?:times?|min(?:ute)?s?|h(?:ou)?rs?|days?|nights?|w(?:ee)?ks?|weekends?|mo(?:nth)?s?|mths?|quarters?|seasons?|semesters?|terms?|springs?|summers?|falls?|autumns?|winters?|y(?:ea)?rs?|decades?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)$/u;
@@ -71,9 +71,15 @@ const NUMBER = /^(?:~?\d[\d,.]*[kmb]?\+?|two|three|four|five|six|seven|eight|nin
 const YEAR = /^(?:19|20)\d\d\D*$/u;
 const POINTED_AT = new Set("a all an both each every her his its many multiple my our several the their various".split(" "));
 const PHRASE_ENDS = new Set((
-  "about above across after against ahead along alongside amid among amongst and around as at back because before behind below beside between beyond but by down during for from if in inside into just near of off on once only onto or out over " +
-  "per since so than that then through throughout to together toward towards twice under until up upon using via when where which while who with within without"
+  "about above across after against ahead along alongside amid among amongst and around as at back because before behind below beside between beyond but by down during for from he i if in inside into just near of off on once only onto or out over " +
+  "per she since so than that then they through throughout to together toward towards twice under until up upon using via we when where which while who with within without"
 ).split(" "));
+// Names of things that open like something done: "Fixed income securities", "Packed red blood cells".
+const NAMES_A_THING = /^(?:added (?:responsibilit|duties)|assisted (?:living|reproductive)|fixed[- ](?:assets?|costs?|income|price[sd]?|rates?|routes?|wing)|packed red|printed circuit)/u;
+// These are also done to the applicant, so "and" after one needs a verb done to other people.
+const ALSO_DONE_TO_ME = new Set("enrolled hired moved recruited trained transferred".split(" "));
+const DONE_TO_OTHERS = new Set("coached directed disciplined evaluated fired guided hired interviewed led managed mentored onboarded oversaw recruited scheduled supervised supported taught trained".split(" "));
+const PEOPLE = /(?:staff|people|personnel|men|teams?|crews?|hires|reps|techs|medics|cooks|chefs|clerks|aides|nurses|interns|agents|guards|baristas|hosts|temps|students|residents|athletes|clients|kids|children|dogs|horses|cnas|rns|emts|leads|associates|representatives|professionals|apprentices|analysts|partners|\p{L}{2,}(?:ers|ors|ists|ees|ants))$/u;
 // End in s without being more than one thing.
 const NOT_PLURAL = /(?:ss|us|is|['’]s)$|^(?:abroad|always|besides|christmas|overseas|perhaps|sales|series|sometimes|\p{L}+wards)$/u;
 const UNCOUNTED = new Set((
@@ -82,7 +88,7 @@ const UNCOUNTED = new Set((
 const namesMany = (word: string) => {
   const last = bare(word.split("/")[0]!);
   // "EMTs" is more than one; "EMS" is not.
-  return UNCOUNTED.has(last) || (last.length > 2 && last.endsWith("s") && !NOT_PLURAL.test(last) && !/^\P{L}*[\p{Lu}\d]+\P{L}*$/u.test(word));
+  return UNCOUNTED.has(last) || (last.length > 2 && last.endsWith("s") && !NOT_PLURAL.test(last) && /\p{Ll}/u.test(word));
 };
 
 // Whether these words open with what the applicant worked on: "30 patients a day", "the weekly
@@ -108,6 +114,9 @@ function opensWithObject(verb: string, words: readonly string[]) {
   // "two summers", "the week after …", "a total of 12 years" say how long, not what.
   const isTime = (word: string, at: number) => TIME.test(word) && (at === phrase.length - 1 || !TIME_OR_THING.test(word));
   if (!phrase.length || phrase.some((word, at) => isTime(bare(word.split("/")[0]!), at)) || /^(?:total|combined|living|last|past|next|same)$/iu.test(bare(phrase[0]!))) return false;
+  if (/^ways?$/u.test(bare(phrase.at(-1)!))) return false;
+  // "Trained all stations" is as often what the applicant learned.
+  if (verb === "trained" && !PEOPLE.test(bare(phrase.at(-1)!.split("/")[0]!))) return false;
   if (pointedAt) return listed && !ONLY_COUNTED.has(verb);
   return (counted || listed) && namesMany(phrase.at(-1)!);
 }
@@ -138,7 +147,14 @@ const BE_OR_HAVE = new Set(["am", "are", "be", "been", "being", "had", "has", "h
 const FRAME = /^(?:at|in|for|during|after|before|while|when|with|across|on|over|from|within|throughout|through|since|as)\s[^,;:.!?]{1,120},\s+/iu;
 const MAX_FRAMES = 3;
 
-const bare = (word: string) => word.toLocaleLowerCase().replace(/[^\p{L}-]+$/u, "");
+// Without what follows its last letter. Read from the end: a pattern for it took seconds on a long
+// run of digits or underscores.
+const bare = (word: string) => {
+  const letters = [...word.toLocaleLowerCase()];
+  let end = letters.length;
+  while (end > 0 && !/[\p{L}-]/u.test(letters[end - 1]!)) end -= 1;
+  return letters.slice(0, end).join("");
+};
 const lowerFirst = (value: string) => /^\p{Lu}(?!\p{Lu})/u.test(value) ? `${value[0]!.toLocaleLowerCase()}${value.slice(1)}` : value;
 
 export function isPastParticiple(word: string) {
@@ -164,11 +180,13 @@ function didIt([first = "", ...rest]: readonly string[]): boolean {
   const verb = bare(first);
   // "Trained: CPR, first aid" is a heading.
   if (/[,;:.!?]$/u.test(first) || PASSIVE_VERBS.has(verb) || RECEIVED_VERBS.has(verb)) return false;
-  if (WORKED_WITH_VERBS.has(verb) && WITH.has(bare(rest[0] ?? ""))) return true;
+  if (NAMES_A_THING.test([first, ...rest.slice(0, 1)].join(" ").toLocaleLowerCase())) return false;
+  if (WORKED_WITH_VERBS.has(verb) && WITH.has(bare(rest[0] ?? ""))) return bare(rest[1] ?? "") !== "by";
   if (!WORKED_ON_VERBS.has(verb) && !/^\p{L}{2,}[^e\P{L}]ed$/u.test(verb)) return false;
   // "Trained and supervised new hires", not "Trained and certified in CPR".
   if (WORKED_ON_VERBS.has(verb) && /^(?:and|&)$/iu.test(rest[0] ?? "")) {
     const second = bare(rest[1] ?? "");
+    if (ALSO_DONE_TO_ME.has(verb) && !DONE_TO_OTHERS.has(second)) return false;
     return !PASSIVE_VERBS.has(second) && !RECEIVED_VERBS.has(second) && isPastParticiple(second) && opensWithObject(verb, rest.slice(2));
   }
   return opensWithObject(verb, rest);

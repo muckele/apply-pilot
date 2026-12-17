@@ -23,7 +23,7 @@ const DID = [
   "Vaccinated 200 residents", "Cut costs by 30%", "Met sales goals eight quarters in a row", "Wired two apartment buildings", "Landscaped the city park", "Dispatched drivers across three counties",
   "Fixed over 100 bugs", "Configured several routers", "Ordered supplies for two kitchens", "Opened the store on weekends", "Loaded trucks", "Counseled teens", "Notarized all loan documents",
   "Took over the night shift", "Took calls from angry customers", "Drew blood from 40 patients a day", "Gave tours to school groups", "Spoke at three conferences", "Found $40k in billing errors",
-  "Bathed and dressed residents", "Washed dishes", "Called 60 leads a day", "Retained two clients"
+  "Bathed and dressed residents", "Washed dishes", "Called 60 leads a day", "Retained two clients", "Hired and trained 12 cooks", "Fixed 30 bikes a week", "Added 40 products to the catalog", "Trained all new staff", "Trained new dental assistants", "Trained 40 students", "Trained 8 dogs", "Assisted 40 customers a day"
 ];
 const WAS_DONE_TO = [
   "Trained in incident command", "Trained by the CFO", "Trained as a medic", "Trained extensively in jiu-jitsu", "Hired as employee 12", "Hired to lead the Denver office", "Hired in 2019",
@@ -43,7 +43,12 @@ const WAS_DONE_TO = [
   "Published author of three novels", "Set designer for four stage shows", "Baked goods prep and display", "Printed circuit board assembly and testing", "Informed consent paperwork for 30 trial patients",
   "Specialized training in wound care", "Employed 5 yrs at Contoso", "Employed the last 5 years at Contoso", "Self-employed 10 yrs", "Employed a total of 12 years in retail", "Hired the spring after graduation",
   "Rehired every holiday season", "Commissioned a second lieutenant in 2012", "Called the best server in town by the local paper", "Judged the best pie at the county fair", "Hired 2nd shift", "Trained 2 full summers", "Trained the last 5 years under a master baker", "Trained a year abroad", "Hired the day the store opened",
-  "Nominated 3 times", "Stationed 2 miles offshore", "Trained EMS", "Hired the Monday after my interview", "Located two miles from the plant", "Packaged goods sales across 40 stores", "Connected TV campaigns for five clients", "Trained alongside surgeons", "Trained 4+ yrs in jiu-jitsu", "Hired Christmas 2019"
+  "Nominated 3 times", "Stationed 2 miles offshore", "Trained EMS", "Hired the Monday after my interview", "Located two miles from the plant", "Packaged goods sales across 40 stores", "Connected TV campaigns for five clients", "Trained alongside surgeons", "Trained 4+ yrs in jiu-jitsu", "Hired Christmas 2019",
+  // The second look at the same change.
+  "Hired and worked my way up to shift lead", "Hired and earned two raises", "Hired and held 3 roles", "Trained and passed two exams", "Hired the day I applied", "Hired the night I interviewed", "Hired the summer I turned 18",
+  "Fixed income securities", "Fixed assets and payroll", "Fixed route bus operations", "Fixed wing and rotary aircraft", "Packed red blood cell transfusions", "Assisted reproductive treatments", "Printed circuit board assemblies",
+  "Added responsibilities included payroll", "Trained the hard way", "Trained the old-fashioned way", "Posted two tours in Iraq", "Demoted two levels", "Cared for by my grandmother", "Trained all stations", "Trained both front and back of house",
+  "Trained multiple machines", "Trained forklifts and pallet jacks", "Trained the register and drive thru", "Trained OSHA standards"
 ];
 // Kept in their own words: what was done is clear to a reader, but the rules can't tell.
 const EITHER = ["Ensured HIPAA compliance", "Vetted applicants", "Trained new staff nurse"];
@@ -110,5 +115,14 @@ test("a bullet the letter can't put an I before never gets the whole letter refu
     const final = letterFrom(["Managed the front desk", "Wrote the weekly schedule", "Ran the night crew", "Sold 40 cars a month", odd].map((bullet) => `${bullet}${end}`));
     assert.match(final.coverLetter, /I managed the front desk\./u);
     assert.ok(!final.coverLetter.includes(said(odd)), final.coverLetter);
+  }
+});
+
+test("a very long word is read quickly", () => {
+  for (const long of ["9".repeat(4000), "_".repeat(4000), "'".repeat(4000), "-".repeat(4000), "A".repeat(4000), `${"9-".repeat(2000)}`]) for (const end of ["", "s", "s 9"]) {
+    const started = performance.now();
+    firstPersonCoverSentence(`Trained ${long}${end}`);
+    firstPersonPlaced(`I trained 12 ${long}${end}`);
+    assert.ok(performance.now() - started < 250, `${long.slice(0, 2)}… took ${Math.round(performance.now() - started)} ms`);
   }
 });
