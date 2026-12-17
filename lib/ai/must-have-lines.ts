@@ -67,6 +67,12 @@ const ABOUT_THE_PERSON = new RegExp([
   "\\brecord\\s+(?:was|is|has\\s+been)\\b[^.]{0,12}\\b(?:expunged|sealed|clean|clear)\\b|\\b(?:filed|declared)\\s+(?:for\\s+)?bankruptcy\\b(?!\\s+\\p{L}+s\\b)|^\\W*(?:I\\s+(?:had|have|got)\\s+)?(?:no|an?|one|two|\\d)\\b[^.]{0,15}\\b(?:DUIs?|DWIs?|felon(?:y|ies)|misdemeanou?rs?)\\b",
   "\\bI\\s+(?:had|have|need|needed|got)\\s+(?:\\p{L}+\\s+){0,3}(?:surgery|transplant|booster|vaccine|(?:flu|covid)\\s+(?:shot|jab))\\b",
   "^\\W*my\\s+(?:husband|wife|spouse|partner|fianc\\p{L}+|kids?|child|children|son|daughter|baby|mother|father|mom|dad|mum|parents?|family|lease|apartment|house|home|passport|visa|record|credit|health|doctor|car|truck|commute|weekends|availability)\\b(?!['’]s)",
+  // Family, health, immigration and a record, said of oneself; "treated 40 cancer patients" is work.
+  "\\b(?:I\\s+(?:am|was|have|had)|I['’](?:m|ve)|^\\W*(?:am|had|have|been))\\b[^.]{0,30}\\b(?:child(?:ren)?|kids|boys|girls|sons|daughters|mom|mum|dad|mother|father|parent|survivor|addict|sober|cancer|diabet\\p{L}*|disabilit\\p{L}*|knee|hip|stroke|depression|anxiety|DACA|refugee|immigrant|asylum)\\b",
+  "\\b(?:in|from|on)\\s+(?:prison|jail|probation|parole)\\b|\\bapplied\\s+for\\s+(?:asylum|citizenship|a\\s+(?:visa|green\\s+card))\\b|\\b(?:H-?1B|visa|EAD|green\\s+card)\\s+holder\\b|\\b(?:now|currently|still)\\s+on\\s+(?:an?\\s+)?(?:H-?1B|OPT|CPT|EAD|visa)\\b",
+  "\\bI\\s+(?:got|was|fell|became)\\s+(?:sick|ill|injured|hurt)\\b|%\\s+disabled\\b|\\brecovered\\s+from\\b[^.]{0,20}\\b(?:injury|illness|surgery|addiction|cancer)\\b",
+  "\\b(?:took|on|during|after)\\s+(?:my\\s+|an?\\s+)?(?:FMLA|medical|sick|maternity|paternity)\\s+leave\\b|\\b(?:fired\\s+me|got\\s+fired|was\\s+fired|let\\s+me\\s+go)\\b|\\bfiled\\s+for\\s+(?:divorce|unemployment|disability)\\b|\\bunemployment\\b(?=\\W*(?:$|every|for|in|last))|\\bdropped\\s+out\\b|\\bspeeding\\s+tickets?\\b|\\b(?:years?|months?)\\s+(?:of\\s+)?(?:probation|parole)\\b|\\bafter\\s+(?:an|my)\\s+arrest\\b|\\bfood\\s+stamps\\b|\\braised\\s+(?:\\S+\\s+)?(?:kids|children|boys|girls|sons|daughters)\\b",
+  "\\bmy\\s+(?:own\\s+|sick\\s+|late\\s+)?(?:kids?|children|dad|mom|mum|mother|father|wife|husband|daughter|son|doctor|car|house)\\b(?!['’]s)|\\bon\\s+(?:an?\\s+|my\\s+)?(?:H-?1B|OPT|CPT|EAD|work\\s+visa)\\W*$|\\blooking\\s+for\\s+[$£€]?\\d|[$£€]\\d[\\d,.]*\\s*(?:/|an?\\s|per\\s)\\s*h(?:ou)?r\\W*$|\\bmy\\s+(?:stroke|diagnosis|surgery|illness|injury|disability|divorce|number\\s+is|phone)\\b",
   "\\b(?:made|make|earned|earn|want|need|asking|looking\\s+for|paid)\\s+(?:about\\s+|around\\s+|at\\s+least\\s+)?[$£€]\\d[\\d,.]*k?\\s*(?:[.;/]|$|(?:at\\s+my|an?|per|in\\s+my|last)\\b)|\\bweeks?['’]?\\s+notice\\b"
 ].join("|"), "iu");
 export function saysEligible(sentence: string) {
@@ -78,25 +84,21 @@ export function showsExperience(sentence: string) {
 }
 
 // Pre-merge review, 2026-12-16: "I'm on H-1B." went into both documents, because only its wording was
-// checked. What a line is for is in its requirement: one about visas, place, schedule or pay is
-// answered, not shown, so nothing typed for it is forced in. A requirement for work with such things
-// ("Experience managing travel programs") is like any other. A wrong guess only leaves a line
-// optional, as every saved line was before.
-const ASKS_ELIGIBILITY = new RegExp([
-  "\\b(?:authori[sz]\\p{L}*|eligible|eligibility|permitted|right)\\s+to\\s+work\\b|\\bemployment\\s+(?:authori|eligib)|\\b(?:able|ability)\\s+to\\s+work\\s+in\\s+(?:the\\s+)?(?:U\\.?[SK]|United|EU|Canad|Austral)|\\bU\\.?S\\.?\\s+person\\b|\\bpassport\\b|\\bwork\\s+(?:authori[sz]ation|permit)|\\blegally\\b|\\bvisas?\\b|\\bsponsorship\\b|\\bcitizen|\\bgreen\\s+card|\\bpermanent\\s+resident|\\bclearance\\b|\\bbackground\\s+check|\\bdrug\\s+(?:test|screen)",
-  "\\b(?:able|ability|willing\\p{L}*|must|open|requires?|can|comfortable|some|occasional|frequent|light|overnight|domestic|international|regular)\\b[^.;]{0,25}\\btravel|\\btravel\\p{L}*\\b[^.;]{0,25}(?:\\d\\s*%|\\b(?:required|needed|expected)\\b)|%\\s+(?:\\p{L}+\\s+)?travel|^\\W*travel\\s*[:(]",
-  "\\b(?:extensive|minimal|moderate|local|statewide|national|nationwide|regional)\\s+travel\\b|^\\W*travel\\p{L}*(?:\\W*$|\\s+(?:to|between|up|nationwide|locally|as)\\b)|\\btravel\\p{L}*\\b[^.;]{0,25}\\d\\s*percent|\\d\\s*percent\\s+(?:\\p{L}+\\s+)?travel",
-  "^\\W*local\\b|\\blocal\\s+(?:candidates?|residents?|applicants?)\\b|\\b(?:a|an)\\s+\\p{L}+\\s+resident\\b|\\bresidents?\\s+(?:of|only)\\b|^\\W*on-?\\s?site\\b|^\\W*in[- ]office\\b|\\bwork\\s+(?:from|at|in|out\\s+of)\\s+(?:our|the)\\b|\\b(?:HQ|headquarters)\\b",
-  "\\b(?:day|night|evening|weekend|rotating|swing|graveyard|overnight|[23](?:nd|rd)|second|third|\\d+[- ]hour)\\s+shifts?\\b|\\b(?:open|weekend|evening|night|holiday)\\s+availability|\\bflexible\\s+(?:schedule|hours)|^\\W*(?:full|part)[- ]time\\W*$|\\b(?:E[SD]?T|P[SD]?T|C[SD]T|M[SD]T|GMT|Eastern|Pacific|Central|Mountain)(?:\\s+time)?(?:\\s+zone)?\\s+hours\\b",
-  "\\b(?:18|21)\\s*\\+|\\bat\\s+least\\s+(?:18|21)\\b|\\bcriminal\\b|\\bfelon|\\bconvictions?\\b|\\bDBS\\b|\\bcredit\\s+check|\\bdriving\\s+(?:record|licen[cs]e)|\\bvaccinated\\b|\\bvaccinations?\\s+(?:is\\s+)?(?:required|status)|\\bphysically\\b|\\bstand(?:ing)?\\s+for\\b|\\b(?:able|ability)\\s+to\\s+(?:lift|stand)\\b|\\bown(?:s|ing)?\\s+a\\s+(?:car|vehicle)\\b|\\bown\\s+transport|\\binternet\\s+(?:at\\s+home|connection)",
-  "^\\W*(?:pay|salary|compensation|commission)\\b|[$£€]\\d[\\d,.]*k?\\s*(?:/|per\\s|an?\\s)\\s*(?:hr|hour|year|yr|annum)",
-  "\\brelocat|\\bcommut|\\b(?:located|based|living|live|resid(?:e|es|ing))\\s+(?:in|near|within)\\b|\\bwithin\\s+\\d+\\s+(?:miles|minutes)|\\b(?:our|the)\\s+(?:\\p{L}+\\s+){0,2}office\\s*(?:[.,;(]|$)",
-  "\\b(?:work\\p{L}*|days?|roles?|position|fully|required|must)\\b[^.;]{0,25}\\b(?:on-?site|in[- ]office|in[- ]person|remotely|from\\s+home)\\b|\\b(?:on-?site|in[- ]office|in[- ]person|remote|hybrid)\\s+(?:roles?|position|work|schedule|days?|required)\\b|^\\W*(?:fully\\s+)?remote\\s*(?:[(,;:]|$)",
-  "\\b(?:work|available|availability|willing\\p{L}*|able|ability|flexib\\p{L}*|comfortable|must|required)\\b[^.;]{0,40}\\b(?:shifts?|weekends?|nights?|evenings?|overtime|holidays?|hours|on[- ]?call|time\\s*zones?|(?:full|part)[- ]time)\\b|\\b(?:shift|on[- ]?call)\\b[^.;]{0,20}\\b(?:required|rotation)\\b",
-  "\\bavailab\\p{L}*\\s+to\\s+start|\\bstart\\s+(?:date|immediately)|\\b(?:salary|compensation|pay)\\s*(?:range|expectations?|requirements?|rate|:)|\\bhourly\\s+rate",
-  "\\bdriver['’]?s?['’]?\\s+licen[cs]e|\\b(?:own|reliable|personal)\\s+(?:\\p{L}+\\s+){0,2}(?:vehicle|car|transport\\p{L}*)\\b|\\byears\\s+(?:old|of\\s+age)\\b|\\bor\\s+older\\b|\\blift\\p{L}*\\s+(?:up\\s+to\\s+)?\\d|\\d\\s*(?:lbs?|pounds)\\b"
-].join("|"), "iu");
-const ASKS_SKILL = /\b(?:experienced?|proficien\p{L}*|knowledge|expertise|background\s+in|track\s+record|skills?|skilled|familiar\p{L}*)\b/iu;
+// checked. What a line is for is in its requirement: one about visas, place, schedule, health or pay
+// is answered, not shown, so nothing typed for it is forced in. Postings word these in endless ways
+// ("Nights and weekends", "US based"), so one such word is enough, unless the requirement asks for
+// experience or work with it ("Experience managing travel programs"). A wrong guess only leaves a
+// line optional, as every saved line was before.
+const PERSONAL_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[
+  "visas?|sponsor\\p{L}*|citizen\\p{L}*|nationals?|nationality|green\\s+card|h-?1b|opt|ead|authori[sz]ation|authori[sz]ed|eligib\\p{L}*|permitted|right\\s+to\\s+work|legally|passport|permit|itar|clearance|clearable",
+  "travel\\p{L}*|trips?|relocat\\p{L}*|commut\\p{L}*|on-?\\s?site|in-?\\s?office|in-?\\s?person|(?<!(?:microsoft|ms)\\s)office|hybrid|remote(?:ly)?|from\\s+home|hq|headquarters|client\\s+sites?|customer\\s+sites?",
+  "u\\.?s\\.?a?\\.?|u\\.?k\\.?|eu|united\\s+(?:states|kingdom)|canad\\p{L}*|resid(?:e|es|ing|ent|ents|ency|ence)|local|locally|locat(?:ed|ion)|based|near|nearby|close\\s+to|proximity|ties\\s+to|get\\s+to|must\\s+be\\s+in|metro|area|within|live|lives|living|miles",
+  "\\d\\s+(?:days|weeks|nights)\\s+(?:an?|per)\\s+(?:week|month)|on\\s+the\\s+road|road\\s+warrior|early\\s+(?:start|morning)s?|days\\s+only|i-?9|e-?verify|shifts?|weekends?|nights?|evenings?|weekdays?|overnights?|holidays?|overtime|on-?\\s?call|hours|schedules?|flexib\\p{L}*|availab\\p{L}*|full-?\\s?time|part-?\\s?time|time\\s*zones?|[ecmp][sd]?t|eastern|pacific|start\\s+(?:date|immediately)|notice",
+  "background\\s+(?:checks?|screen\\p{L}*)|criminal|crime|felon\\p{L}*|convict\\p{L}*|dbs|credit\\s+(?:checks?|history)|drugs?|driver['’]?s?['’]?|driving|vehicle|car|transport(?:ation)?|internet",
+  "bond(?:ed|able)|fingerprint\\p{L}*|(?:non-?)?smok\\p{L}*|mvr|gaps?|attendance|punctual\\p{L}*|graveyard|seasonal|\\d\\s*[ap]m|own\\s+(?:tools|insurance|equipment)|clean\\s+licen[cs]e|cleared|tb|allerg\\p{L}*|(?:mon|tues|wednes|thurs|fri|satur|sun)days?",
+  "18|21|older|age|salary|pay|compensation|commission|wages?|hourly|vaccin\\p{L}*|immuni[sz]\\p{L}*|booster|covid\\p{L}*|physical(?:ly)?|stand|standing|lift\\p{L}*|pounds|lbs"
+].join("|")})(?![\\p{L}\\p{N}])|[$£€]\\d|%`, "iu");
+const ASKS_SKILL = /\d\s*\+?\s*(?:years|yrs)['’]?\s+(?:of|as|in|leading|managing|working)\b|\b(?:experienced?|proficien\p{L}*|knowledge|expertise|background\s+in|track\s+record|skills?|skilled|familiar\p{L}*)\b/iu;
 // "Denver, CO" and "Chicago-based" name a place and nothing else.
 const PLACE_ONLY = /^\W*\p{Lu}[\p{L}.]+(?:\s+\p{Lu}[\p{L}.]+){0,2}(?:\s*,\s*\p{Lu}{2}\W*$|-based\W*$)/u;
 // A posting often joins both ("… communication skills and ability to travel"), so each part is read
@@ -104,15 +106,16 @@ const PLACE_ONLY = /^\W*\p{Lu}[\p{L}.]+(?:\s+\p{Lu}[\p{L}.]+){0,2}(?:\s*,\s*\p{L
 const NEXT_PART = /[;()]|(?<!\b\p{L})\.\s|(?:,\s*(?:and\s+)?|\s+(?:and|with|plus|&)\s+)(?=(?:(?:strong|excellent|good|great|proven|solid|an?|the|valid)\s+)*(?:able|ability|willing|must|communication|written|verbal|be|have|authori[sz]|eligib|reliable|flexib|availab|experience|driver|right)\p{L}*\b)/iu;
 // "Manage our regional office", "Process visa applications": work with such things, unless it says how
 // much of it ("support travel up to 25%").
-const ASKS_WORK = /^\W*(?:(?:must\s+be\s+)?(?:able|ability)\s+to\s+)?(?:administer|analy[sz]e|book|build|coordinate|create|design|develop|lead|manage|organi[sz]e|oversee|plan|prepare|process|run|sell|support|teach|train|write)\b(?![^]*(?:\d\s*(?:%|percent)|\bup\s+to\b|\bshifts?\b))/iu;
+const ASKS_WORK = /^\W*(?:(?:must\s+be\s+)?(?:able|ability)\s+to\s+)?(?:administer|analy[sz]e|book|build|coordinate|create|design|develop|lead|manage|organi[sz]e|oversee|plan|prepare|process|run|sell|support|teach|train|write)\b(?![^]*(?:\d\s*(?:%|percent)|\bup\s+to\b|\b(?:shifts?|weekends?|nights?|evenings?|holidays?|hours|on[- ]call)\b))/iu;
 export function asksEligibility(requirement: string) {
-  return PLACE_ONLY.test(requirement) || requirement.split(NEXT_PART).some((part) => ASKS_ELIGIBILITY.test(part) && !ASKS_SKILL.test(part) && !ASKS_WORK.test(part));
+  return PLACE_ONLY.test(requirement) || requirement.split(NEXT_PART).some((part) => PERSONAL_WORDS.test(part) && !ASKS_SKILL.test(part) && !ASKS_WORK.test(part));
 }
 
 // The independent review of that rule: it still let in what it had not thought of ("I was born in
 // Leeds.", "I think so"). So a line is forced in only when it clearly tells of work, or speaks of
 // what its requirement asks for; everything else stays optional.
 const WORKED_WITHOUT_SAYING_AT_WHAT = /^(?:need|want|live|plan|hope|expect|like|love|prefer|happen|seem|turn|move|retire|relocat|commut|marr|interest|excit|bas|locat|requir|suppos|accustom|tir|list|mention|attach|stat|relat|bless|thrill|delight|pleas)(?:d|ed|ied)$/u;
+const NOTHING_TO_SHOW = /^\W*(?:I\s+)?(?:failed|hated|struggled|applied\s+(?:to|at|for)|asked|tried|answered\s+in|discussed\s+with|(?:learned|studied|practi[cs]ed|covered)\s+(?:on|at|in|by)|worked\s+with\s+someone|helped\s+out|took\s+(?:an?\s+)?(?:\S+\s+)?class)\b|\bon\s+youtube\b|\bless\s+than\s+(?:an?|one|1)\s|[?:]\s*(?:yes|no|not)\b|\?\s*$|\b(?:zero|0)\s+(?:years?|yrs?|experience|\p{Lu})|^\W*(?:hardly|minimal|unfamiliar|lacking|almost|barely|need|would\s+need|will\s+be|can\s+learn|I\s+(?:can|could)\s+learn|I\s+wish|watched|played\s+around)\b|\bnot\s+(?:much|my\s+strong)|\b(?:once|weak|poor|limited|above|below|elsewhere)\W*$|\b(?:in|on|see|per|with)\s+(?:my\s+|the\s+)?(?:resume|résumé|cv|cover\s+letter|application|linkedin)\b/iu;
 const TALK = /\b(?:refresher|rusty|beginner|a\s+(?:little|bit)|not\s+sure)\b|\b(?:love|like|want|willing|eager|keen|hop(?:e|ing)|trying|plan(?:ning)?|open)\s+(?:to|on)\s+learn|^\W*(?:I(?:['’]m|\s+am)\s+)?(?:currently\s+|still\s+|now\s+)?learning\b|\bI(?:['’]d|\s+would)\b/iu;
 const OPENER = /^\W*(?:I(?:['’]ve|\s+have)?\s+|we\s+|my\s+team\s+|our\s+team\s+)?(?:(?:also|then|later|personally|directly|successfully|previously|once|\p{L}+ly)\s+)?/iu;
 const PRESENT = new Set("speak read write teach code hold know drive volunteer design own run lead play sing cook hire train treat".split(" "));
@@ -135,7 +138,8 @@ function namesADeed(sentence: string) {
 }
 // A count of something, a credential, or a job held: "L2 support for 40 bank branches", "Forklift
 // certified", "Five years as a line cook".
-const NAMES_WORK = /\b(?:\d[\d,.]*[kKmM]?\+?|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:(?!(?:and|or|of|in|at|for|to)\b)\p{L}+\s+){0,2}(?!(?:years|yrs|months|weeks|days|hours|hrs|mins|minutes|times|miles|kids|nights|weekends|percent)\b)\p{L}{3,}s\b|\b(?:certifi(?:ed|cate|cation)|licen[cs]ed|degree|diploma|bachelor|master|associate|PMP|CPR|GED|RN|CPA)(?:['’]?s)?\b|\bas\s+an?\s+\p{L}{3,}|\b(?:was|am)\s+(?:an?|the)\s+(?:\p{L}+\s+){0,3}\p{L}{3,}/iu;
+const COUNTS_THINGS = /\b(?:\d[\d,.]*[kKmM]?\+?|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:(?!(?:and|or|of|in|at|for|to)\b)\p{L}+\s+){0,2}(?!(?:years|yrs|months|weeks|days|hours|hrs|mins|minutes|times|miles|kids|nights|weekends|percent)\b)(?:\p{L}{3,}s|people|staff|women|men)\b/iu;
+const NAMES_WORK = /\b(?:certifi(?:ed|cate|cation)|licen[cs]ed|degree|diploma|bachelor|master|associate|PMP|CPR|GED|RN|CPA)(?:['’]?s)?\b|\bas\s+an?\s+\p{L}{3,}|\bwas\s+(?:an?|the)\s+(?:\p{L}+\s+){1,5}(?:at|for|in|of)\s/iu;
 const ASKED_FOR_NOTHING = new Set("must able work job jobs role team time times year minimum least required require united states other including etc new good great excellent daily based level related relevant more than using used use we our you your will can need needs requirement".split(" "));
 // A word of the requirement: "demos" for "demonstrations", "managed" for "management".
 export function speaksOf(requirement: string, sentence: string) {
@@ -149,14 +153,23 @@ export function speaksOf(requirement: string, sentence: string) {
 // in): it opens with one that stands alone, and one of them tells of work or of the requirement.
 export function worthShowing(sentences: readonly string[], requirement: string) {
   const shown = sentences.filter(showsExperience);
-  return shown.length > 0 && standsAlone(sentences[0]!) && standsAlone(shown[0]!) && !TALK.test(shown[0]!) && shown.some((sentence) =>
-    tellsOfWork(sentence) || namesADeed(sentence) || NAMES_WORK.test(sentence) || NO_BUT_EXPERIENCE.test(sentence) || speaksOf(requirement, sentence));
+  return shown.length > 0 && standsAlone(sentences[0]!) && standsAlone(shown[0]!) && !TALK.test(shown[0]!) && !NOTHING_TO_SHOW.test(shown[0]!) && shown.some((sentence) =>
+    tellsOfWork(sentence) || namesADeed(sentence) || NAMES_WORK.test(sentence) || (COUNTS_THINGS.test(sentence) && /\S+\s+\S+\s+\S+\s+\S/u.test(sentence)) || NO_BUT_EXPERIENCE.test(sentence) || speaksOf(requirement, sentence));
 }
-// What follows a Yes must do both: tell of work (or count it), and speak of the requirement.
+// After a Yes the owner decided on silence (2026-12-12), so what follows it needs more: a requirement
+// with nothing personal in it at all, an answer with nothing personal either, and work that speaks of
+// the requirement, or, for one that asks for experience, counts what was done.
+const PERSONAL_ANSWER = /\b(?:h-?1b|opt|cpt|ead|visa|green\s+card|citizen\p{L}*|passport|sponsor\p{L}*|residen\p{L}+|relocat\p{L}*|commut\p{L}*|travel(?:l?ed|l?ing)?|lived?|living|salary|looking\s+for|asking|available|availability|free|vaccinat\p{L}*|tested\s+(?:negative|positive)|raised\s+in|type\s+[12]|can\s+(?:start|begin|move|relocate)|fired|quit|leave|born|raised\s+(?:\S+\s+)?(?:kids|children|boys|girls|sons|daughters)|phone|email|call\s+me)\b|\d{3}[-.\s]\d{4}\b|@|\bmy\s+(?:own\s+)?(?:wife|husband|partner|kids?|children|son|daughter|mom|dad|mother|father|family|health|back|knee)\b/iu;
+const COUNTS_YEARS_OF_IT = /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?(?:\d+\+?|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:years?|yrs?)['’]?\s+(?:as|of|in|with)\s|^\W*(?:I\s+)?was\s+an?\s+(?:\p{L}+\s+){1,4}for\s+\S+\s+(?:years?|yrs?)\b/iu;
+// A requirement that is only a name may be a place, so "I worked in Denver" for "Denver" stays out;
+// "I built 3 tools in Python" for "Python" doesn't.
+const ONLY_A_NAME = /^\P{L}*\p{Lu}[\p{L}.]*(?:[\s,/]+(?:(?:or|and)\s+)?\p{Lu}[\p{L}.]*){0,3}\P{L}*$/u;
+const WAS_THERE = /^\W*(?:I(?:['’]ve|\s+have)?\s+)?(?:(?:also|previously)\s+)?(?:worked|was|were|been|lived|stayed|spent|studied)\b[^.]{0,30}?\b(?:in|at|near)\s+\p{Lu}/u;
 export function worthKeepingAfterYes(sentence: string, requirement: string) {
-  return worthShowing([sentence], requirement) && speaksOf(requirement, sentence) &&
-    (tellsOfWork(sentence) || /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:fluent|bilingual|native|certified|licensed)\b/iu.test(sentence) || /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?(?:\d|two|three|four|five|six|seven|eight|nine|ten|twelve)/iu.test(sentence) ||
-      (/\d/u.test(sentence) && speaksOf(requirement, sentence.trim().split(/\s+/u)[0] ?? "")));
+  if ((ONLY_A_NAME.test(requirement) && WAS_THERE.test(sentence)) || PLACE_ONLY.test(requirement) || PERSONAL_WORDS.test(requirement) || PERSONAL_ANSWER.test(sentence) || !worthShowing([sentence], requirement)) return false;
+  if (!speaksOf(requirement, sentence)) return ASKS_SKILL.test(requirement) && (COUNTS_YEARS_OF_IT.test(sentence) || (tellsOfWork(sentence) && COUNTS_THINGS.test(sentence)));
+  return tellsOfWork(sentence) || COUNTS_YEARS_OF_IT.test(sentence) || /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:fluent|bilingual|native|certified|licensed)\b/iu.test(sentence) ||
+    /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?\d/iu.test(sentence) || (/\d/u.test(sentence) && speaksOf(requirement, sentence.trim().split(/\s+/u)[0] ?? ""));
 }
 
 // The same review: testers type in a box under each requirement, and "I've done this for 5 years."

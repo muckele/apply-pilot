@@ -1046,7 +1046,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     const [excerpt, ...more] = applicationDocumentAtomicStrings(sentence);
     if (!excerpt || more.length) return [];
     const text = asSentence(excerpt);
-    const claim = /\bI\b/u.test(text) ? text : needsOnlyAnI(text) ? `I ${text[0]!.toLocaleLowerCase()}${text.slice(1)}` : null;
+    const claim = /\bI\b/u.test(text) ? text : needsOnlyAnI(text) ? `I ${/^\p{Lu}{2}/u.test(text) ? text : `${text[0]!.toLocaleLowerCase()}${text.slice(1)}`}` : null;
     const entry = claim === null ? null : { claim, citations: [{ ref, excerpt }] };
     return entry && coverClaimPasses(payload, entry) ? [{ ref, entry }] : [];
   };

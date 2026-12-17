@@ -690,7 +690,8 @@ test("a line typed for a requirement about visas, place, schedule or pay is neve
     ["Extensive travel", "I ran trade shows in 12 states."], ["Local candidates only", "I grew up in Aurora."], ["Denver, CO", "I grew up in Aurora."], ["On-site in Austin", "I moved to Austin in 2020."],
     ["Must work from our Austin HQ", "I worked in Austin for 4 years."], ["Weekend availability required", "Worked 40 weekends last year."], ["12-hour shifts", "Worked twelves for 5 years."], ["Flexible schedule", "My kids are grown."],
     ["Must be 18+", "I turned 21 in March."], ["Clean criminal record", "One DUI in 2014"], ["Must pass a credit check", "I filed bankruptcy in 2016."], ["Must be able to stand for long periods", "I had knee surgery in 2022."],
-    ["COVID-19 vaccination required", "Got 3 boosters."], ["Pay: $22/hr", "I made $25 at my last job."], ["Must own a car", "Bought a Honda in 2019."]
+    ["COVID-19 vaccination required", "Got 3 boosters."], ["Pay: $22/hr", "I made $25 at my last job."], ["Must own a car", "Bought a Honda in 2019."],
+    ["Non-smoker", "quit smoking in 2015"], ["Must pass fingerprinting", "Fingerprinted in 2015"], ["Clean MVR", "Drove 12 years without a ticket"], ["No gaps in employment", "Worked since 2008"], ["Dependable attendance", "missed 4 days in 5 years"], ["4am start", "opened at 4am for 3 years"]
   ] as const) {
     const payload = crediting([line], [requirement]);
     assert.deepEqual([line, mustHaveRefs(payload)], [line, []]);
@@ -701,7 +702,10 @@ test("a line typed for a requirement about visas, place, schedule or pay is neve
 
 test("a visa status or an expected salary is never forced in, whatever the requirement", () => {
   for (const line of ["I'm on H-1B.", "On OPT until 2027.", "I have an EAD.", "GC holder", "Citizen", "Expected salary is $120,000.", "I'm 45 minutes from the office.", "I was born in Ohio.", "I moved to Austin in 2020.", "I filed bankruptcy in 2016.", "I had knee surgery in 2022.",
-    "My husband watches the kids.", "I made $95,000 at my last job.", "I want $30/hr", "2 weeks notice", "I was laid off in March.", "I'm local", "20 min commute"]) {
+    "My husband watches the kids.", "I made $95,000 at my last job.", "I want $30/hr", "2 weeks notice", "I was laid off in March.", "I'm local", "20 min commute",
+    "I have 3 children", "I am a single mom of 3 boys", "I am a cancer survivor", "I am a recovering addict", "Had knee replacement in 2019", "Served 2 years in prison", "I am a DACA recipient", "Applied for asylum in 2019",
+    "Filed for divorce in 2021", "Cared for my sick mother in 2020", "raised 4 kids of my own", "2 speeding tickets in 2018", "Served 2 years probation, done in 2019", "dropped out to have my daughter",
+    "Recovered from a knee injury in 2021", "Served in the Army 8 years, 30% disabled", "Used Python at Contoso until I got sick"]) {
     assert.deepEqual([line, forced("Experience with software sales", line)], [line, false]);
   }
 });
@@ -721,7 +725,7 @@ test("a requirement about work that only mentions travel, pay or schedules still
     ["Experience with H-1B and green card cases", "I filed 60 H-1B petitions."],
     ["Proficient in Microsoft Office", "I built Excel models for 30 stores."], ["Microsoft Office", "I built Excel models for 30 stores."], ["5+ years leading remote teams", "I led a remote team of 9 designers."],
     ["Coordinate travel for executives", "I booked travel for a team of 12."], ["Run payroll for hourly staff", "Ran payroll for 200 hourly staff."], ["Build our hybrid cloud platform", "Built a hybrid cloud on AWS for 3 banks."],
-    ["Lead on-site installations for clients", "I led 40 installations at hospitals."], ["Manage our regional office", "ran a 12 person office in Tulsa"], ["Ability to manage complex travel arrangements", "booked flights & hotels for 5 execs"],
+    ["Lead on-site installations for clients", "I led 40 installations at hospitals."], ["Manage our regional office", "ran a 12 person office in Tulsa"], ["Experience working nights in a hospital", "Worked nights on a 40 bed unit for 3 years"], ["Ability to manage complex travel arrangements", "booked flights & hotels for 5 execs"],
     ["Process visa applications for clients", "Filed 60 H-1B petitions"], ["Oversee background checks for new hires", "ran background checks on 300 hires a year"]
   ] as const) assert.deepEqual([line, forced(requirement, line)], [line, true]);
 });
@@ -732,7 +736,8 @@ test("an answer that only makes sense beside its question is never forced in", (
     "Did this at Contoso.", "It was my main tool.", "I know them well.", "5 years", "About 3 years at Contoso.", "10+ years of experience", "Expert", "Very comfortable.", "Daily",
     "Since 2019", "See resume", "See my résumé.", "N/A", "Same as above", "I have a lot of experience.", "Absolutely.", "Same thing at Fabrikam", "Two years in my last role", "A few years", "In my current role", "Covered in my resume", "Happy to discuss",
     "But only in school projects.", "And I trained others on it.", "I learn quickly.", "Both at Contoso.", "That's my specialty.", "That is what I do at Contoso.", "More than enough", "My whole career",
-    "I think so", "Over a decade", "A little", "Somewhat", "Indeed", "idk", "maybe", "asdf", "already on my resume", "pls see resume", "5 years at contoso", "One of my strengths", "Love doing it", "I handled that for 3 clinics.", "5 yrs, self taught", "listed under Contoso", "test", "I used that tool daily", "I used to have a security clearance", "I think so. It went well."
+    "I think so", "Over a decade", "A little", "Somewhat", "Indeed", "idk", "maybe", "asdf", "already on my resume", "pls see resume", "5 years at contoso", "One of my strengths", "Love doing it", "I handled that for 3 clinics.", "5 yrs, self taught", "listed under Contoso", "test", "I used that tool daily", "I used to have a security clearance", "I think so. It went well.",
+    "Answered above", "Described in resume", "Uploaded with my application", "Zero Python", "My Python is weak", "Minimal Python", "Less than a year of Python", "Python? Not much", "Python: yes", "Discussed with recruiter", "Answered in question 3", "Learned on the job", "Practiced at home", "Hardly any Python", "Unfamiliar with Python", "Would need Python training", "I can learn Python in 2 weeks", "Python is not my strong suit", "Tried once", "3 classes", "I am a Virgo", "Failed Python in college"
   ]) assert.deepEqual([line, forced("5+ years of Python", line)], [line, false]);
 });
 
@@ -767,8 +772,10 @@ test("experience typed after a Yes is kept without the Yes, and can show its mus
     ["5+ years of Python", "Yes, I used Python at Contoso for 4 years.", "I used Python at Contoso for 4 years."], ["5+ years of Python", "Yes I used Python at Contoso for 4 years.", "I used Python at Contoso for 4 years."],
     ["5+ years of Python", "yes i used python for 4 years", "i used python for 4 years"], ["5+ years of Python", "Yea I used Python for 4 years", "I used Python for 4 years"],
     ["5+ years of Python", "Yes - 4 years of Python at Contoso.", "4 years of Python at Contoso."], ["5+ years of Python", "Yes, I do, I used Python for 4 years", "I used Python for 4 years"],
-    ["5+ years of Python", "Yes I have, 5 yrs with Python", "5 yrs with Python"], ["5+ years of Python", "Yes/I used Python", "I used Python"], ["Spanish", "Yes, fluent in Spanish", "fluent in Spanish"], ["Tableau", "Yep, built 3 dashboards in Tableau.", "Built 3 dashboards in Tableau."], [REQUIREMENTS[0]!, "Yes. I ran demos for two years.", "I ran demos for two years."],
-    [REQUIREMENTS[0]!, "Yes, I do. I ran demos for two years.", "I ran demos for two years."], ["Experience managing people", "Yes, I managed 12 cooks. It taught me a lot.", "I managed 12 cooks. It taught me a lot."],
+    ["5+ years of Python", "Yes I have, 5 yrs with Python", "5 yrs with Python"], ["5+ years of Python", "Yes/I used Python", "I used Python"], ["Python", "Yes, I built 3 tools in Python", "I built 3 tools in Python"], ["Experience in Python", "Yes, I worked in Python for 6 years", "I worked in Python for 6 years"], ["5+ years of Python", "- yes, used Python at 2 startups", "used Python at 2 startups"], ["5+ years of Python", "Absolutely, used Python for 4 yrs", "used Python for 4 yrs"], ["Spanish", "Yes, fluent in Spanish", "fluent in Spanish"], ["Tableau", "Yep, built 3 dashboards in Tableau.", "Built 3 dashboards in Tableau."], [REQUIREMENTS[0]!, "Yes. I ran demos for two years.", "I ran demos for two years."],
+    [REQUIREMENTS[0]!, "Yes, I do. I ran demos for two years.", "I ran demos for two years."], ["Experience managing people", "Yes, I managed 12 cooks. It was before my stroke.", "I managed 12 cooks."],
+    ["Experience managing a team", "Yes, I led 12 people on the night crew", "I led 12 people on the night crew"], ["Nursing experience", "Yes, I was a charge nurse for 6 years", "I was a charge nurse for 6 years"],
+    ["Skilled nursing experience", "Yes, 10 years as a CNA in long term care", "10 years as a CNA in long term care"], ["5+ years of Python", "Yes, I used Python for 4 years. They fired me in March.", "I used Python for 4 years."],
     // Only the first sentence used to be checked.
     ["5+ years of Python", "Yes, I used Python for 4 years. I'm on H-1B.", "I used Python for 4 years."], ["5+ years of Python", "Yes, I used Python for 4 years. Yes I can travel.", "I used Python for 4 years."],
     ["5+ years of Python", "Yes, I used Python for 4 years. Expected salary is $120,000.", "I used Python for 4 years."], ["5+ years of Python", "Yes, I used Python for 4 years. I was laid off in March.", "I used Python for 4 years."]
@@ -783,16 +790,33 @@ test("a Yes with nothing after it but talk stays out", () => {
   for (const typed of [
     "Yes, indeed", "Yes, I think so", "Yes, somewhat", "Yes, a little", "Yes, over a decade", "Yes, since college", "Yes, at my church", "Yes, for personal projects", "Yes, tons of experience", "Yes, as shown on my resume",
     "Yes, thank you", "Yes sir", "Yes, self taught", "Yes, I have a little experience", "Yes, I'd love to learn", "Yes, I'd love to learn Python", "Yes, a little Python", "Yes, learning Python now", "Yes, but i need a Python refresher",
-    "Yes, I was trained", "Yes, certified", "Yes, rusty though", "Yes, it has been a while", "Yes, minimal", "Yes, 5 yrs at walmart", "Yea", "yess", "Yes British passport", "Yes, I owned a dental practice in NY and commuted from CA."
+    "Yes, I was trained", "Yes, certified", "Yes, rusty though", "Yes, it has been a while", "Yes, minimal", "Yes, 5 yrs at walmart", "Yes, failed Python in college", "Yes, I hated Python", "Yes, 0 years Python", "Yes, used Python once", "Yes, applied to 2 Python jobs", "Yes, used Python (see resume)",
+    "Yes, I used Python for 3 yrs (H-1B holder)", "Yes, raised in a Python speaking home", "Yes, I used Python for 3 yrs, can start Monday", "Yes, learned Python on YouTube", "Yes, took a Python class", "- yes, i can travel", "• Yes, I can travel", "\"Yes, I can travel\"", "Yessir", "Absolutely, I can travel", "Yes, I used Python for 3 yrs, my number is 555-0100", "Yes, I used Python for 3 yrs and I can relocate", "Yes, 5 yrs Python, looking for 90k", "Yea", "yess", "Yes, I owned a dental practice in NY and commuted from CA."
   ]) assert.deepEqual([typed, factsOf(crediting([typed], ["5+ years of Python"]))], [typed, [""]]);
 });
 
 test("a long run of letters in a job posting or a saved line is read quickly", () => {
-  for (const piece of ["A", "Ab ", "Ab, ", "to ", "able to ", "Yes ", "1 a "]) {
+  for (const piece of ["A", "İ", "Ab ", "Ab, ", "to ", "able to ", "Yes ", "1 a "]) {
     const long = piece.repeat(Math.ceil(4000 / piece.length)), started = performance.now();
     crediting([`Yes, I used Python. ${long}`, long], [long, "Python"]);
     assert.ok(performance.now() - started < 2000, piece);
   }
+});
+
+test("a visa named beside real work keeps that line optional", () => {
+  for (const line of ["I used Python for 4 years, now on H-1B", "I used Python for 4 years (H-1B holder)", "4 years of Python at Contoso on H-1B", "5 yrs Python, $60/hr", "5 yrs Python, looking for 90k"]) assert.deepEqual([line, forced("5+ years of Python", line)], [line, false]);
+});
+
+test("a name that opens with Yes keeps it", () => {
+  for (const [requirement, typed] of [["Broadcast experience", "YES Network producer 2016-2019"], ["Teaching experience", "Yes Prep, taught 5th grade for 4 years"]] as const) {
+    assert.deepEqual(factsOf(crediting([typed], [requirement])), [typed]);
+  }
+});
+
+test("a line typed in capitals keeps its first letter in the letter", () => {
+  const written = letterWith("MANAGED 8 REPS AND CLOSED 12 DEALS A MONTH");
+  assert.match(written, /I MANAGED 8 REPS AND CLOSED 12 DEALS A MONTH\./u);
+  assert.doesNotMatch(written, /I m/u);
 });
 
 test("a shouted Yes is still an answer", () => {
@@ -809,6 +833,12 @@ test("a Yes to a travel, place or visa requirement stays out, even when it tells
     ["Travel to client sites", "Yes, I owned a dental practice in NY and commuted from CA"], ["Excellent communication skills and ability to travel up to 25%", "Yes, I owned a dental practice in NY and commuted from CA."],
     ["Right to work in the UK", "Yes, I was born in Leeds."], ["Clean criminal record", "Yes, my record was expunged in 2015"], ["Must pass a credit check", "Yes, I filed bankruptcy in 2016"],
     ["Must be able to stand for long periods", "Yes, I had knee surgery in 2022 and it healed"], ["Must be 18+", "Yes, I turned 21 in March"], ["On-site in Austin", "Yes, I moved to Austin in 2020"],
-    ["Chicago-based", "Yes, I moved to Chicago in 2020"], ["Denver, CO", "Yes, I worked in Denver for 4 years"], ["Weekend availability required", "Yes, my husband watches the kids"], ["Night shift", "Yes, worked the night shift for 6 years"]
+    ["Chicago-based", "Yes, I moved to Chicago in 2020"], ["Denver, CO", "Yes, I worked in Denver for 4 years"], ["Weekend availability required", "Yes, my husband watches the kids"], ["Night shift", "Yes, worked the night shift for 6 years"],
+    ["We do not sponsor H-1B", "Yes, I worked on an H-1B for 6 years"], ["We are unable to sponsor candidates", "Yes, sponsored by my wife"], ["Must be US based", "Yes, I worked in the US for 6 years"], ["UK based", "Yes, I own a flat in the UK"],
+    ["Hybrid in Denver", "Yes, Denver resident since 2012"], ["Hybrid (Denver)", "Yes, worked in Denver for 4 years"], ["Near Denver", "Yes, Denver resident since 2012"], ["Denver metro", "Yes, worked in Denver for 4 years"],
+    ["Nights and weekends", "Yes, I have 2 weekends a month free"], ["Weekends and holidays", "Yes, worked 40 weekends last year"], ["Business travel", "Yes, I traveled 3 weeks a month for 4 years"], ["Flexibility to travel", "Yes, I traveled 3 weeks a month for 4 years"],
+    ["COVID vaccine", "Yes, vaccinated in 2021"], ["Denver", "Yes, I worked in Denver for 9 years"], ["Denver, Colorado", "Yes, I worked in Denver for 9 years"], ["Denver or Boulder", "Yes, I worked in Denver for 9 years"], ["Must be in Denver", "Yes, I worked in Denver for 9 years"],
+    ["Close to Denver", "Yes, I worked in Denver for 9 years"], ["3 days a week in Denver", "Yes, I worked in Denver for 9 years"], ["3 weeks a month on the road", "Yes, I drove to 40 client sites a month"], ["I-9 verification", "Yes, I was authorized in 2019"], ["Early start", "Yes, I started at 5am for 3 years"], ["Days only", "Yes, 2 kids so days only"],
+    ["Visits to client sites", "Yes, I visited 40 client sites a year"], ["Experience with frequent travel", "Yes, I traveled 3 weeks a month for 4 years"]
   ] as const) assert.deepEqual([typed, factsOf(crediting([typed], [requirement]))], [typed, [""]]);
 });

@@ -1,6 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { comparableEvidenceText } from "@/lib/ai/evidence-text";
-import { asksEligibility, showsExperience, speaksOf, tellsOfWork, typedSentences, worthKeepingAfterYes, worthShowing, type MustHaveLine } from "@/lib/ai/must-have-lines";
+import { asksEligibility, speaksOf, typedSentences, worthKeepingAfterYes, worthShowing, type MustHaveLine } from "@/lib/ai/must-have-lines";
 
 // PDF text extraction can glue a bullet glyph to its text ("•Started in sales"). Every résumé check
 // recognizes a list marker only when a space follows, so a glued glyph made each bullet a second,
@@ -32,32 +32,30 @@ export function ownerFactForDocuments(fact: string) {
 // the job match. Written answers keep the line without its answer word (ownerFactForDocuments).
 // PR #152 review: the answer counts whatever follows the word ("Yes I can…", "Yes - I live…",
 // "Yep, …"), while "No direct title, but …", "No. 1 seller" and "No-code apps" are not answers.
-const ANSWER_LINE = /^\s*(?:(?:yes+|yea|yep|yeah|yup)\b|(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
+const YES = "[\\s\"'“”‘’•▪◦*–—-]*(?:(?:yes+(?:ir)?|yea|yep|yeah|yup|yah?)\\b|(?:absolutely|definitely|certainly|correct|sure|of\\s+course)(?=\\s*(?:[,.!;:]|$)|\\s+[–—-]))";
+const SAYS_YES = new RegExp(`^${YES}`, "iu");
+const SAYS_NO = /^\s*(?:(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
 // A name that starts with the word ("YES Prep Public Schools: taught …") is not an answer either, but
 // "YES PYTHON FOR 4 YEARS" and, for a right to work, "Yes British passport" are.
 const NAME_WITH_YES = /^\s*(?:YES|Yes)\s+(?!I\b)(\p{Lu}[\p{L}\p{N}'’-]*)(?=[\s\S]*\p{Ll})/u;
 function isAnswer(line: string, requirement: string | null) {
-  if (!ANSWER_LINE.test(line)) return false;
+  if (!SAYS_YES.test(line)) return SAYS_NO.test(line);
   const name = NAME_WITH_YES.exec(line)?.[1];
-  return !name || (requirement !== null && (asksEligibility(requirement) || speaksOf(requirement, name) || !/[:,]|\s\p{Ll}+ed\b/u.test(line)));
+  return !name || (requirement !== null && (asksEligibility(requirement) || speaksOf(requirement, name)));
 }
 // Pre-merge review, 2026-12-16: "Yes, I used Python at Contoso for 4 years." lost the experience with
 // the Yes. The requirement a line was typed for says what the Yes is about: for any but travel, place,
 // a visa and the like, work that speaks of that requirement stays, and only the Yes goes. Anything
 // else stays out, as the decision above has it.
-const YES_LEAD = /^\s*(?:yes+|yea|yep|yeah|yup)\b[\s,.!;:/–—-]*/iu;
+const YES_LEAD = new RegExp(`^${YES}[\\s,.!;:/–—-]*`, "iu");
 const YES_AGAIN = /^(?:I\s+(?:do|did|have|am|can|was|will|would)|indeed|absolutely|definitely|certainly|of\s+course|sure|sir|ma['’]?am|totally|correct)\b(?:\s*[,.;:!–—-]+\s*|\s+(?=I\b))/iu;
 function experienceAfterYes(line: string, requirement: string | null) {
-  if (!requirement || asksEligibility(requirement) || !YES_LEAD.test(line)) return null;
+  if (!requirement || !YES_LEAD.test(line)) return null;
   let said = line.replace(YES_LEAD, "");
   while (YES_AGAIN.test(said)) said = said.replace(YES_AGAIN, "");
-  const [first, ...more] = typedSentences(said);
-  if (!first || !worthKeepingAfterYes(first, requirement)) return null;
-  // The rest of the answer stays up to the first sentence that isn't about the work.
-  const end = more.findIndex((sentence) => ANSWER_LINE.test(sentence) || !showsExperience(sentence) ||
-    !(tellsOfWork(sentence) || /^(?:it|that|this|they|these|those|the|we|my\s+team)\b/iu.test(sentence)));
-  const kept = [first, ...(end < 0 ? more : more.slice(0, end))].join(" ");
-  return `${kept[0]!.toLocaleUpperCase()}${kept.slice(1)}`;
+  // Only its first sentence: what comes after is as often about the owner as about the work.
+  const first = typedSentences(said)[0];
+  return first && worthKeepingAfterYes(first, requirement) ? `${first[0]!.toLocaleUpperCase()}${first.slice(1)}` : null;
 }
 // Each typed line as both documents may show it, or null for an answer they leave out.
 function documentLines(fact: string, requirement: string | null) {
