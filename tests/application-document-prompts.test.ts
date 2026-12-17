@@ -33,7 +33,7 @@ test("resume tailoring uses prompt/cache v14 fact IDs with faithful rewording un
   assert.match(prompt, /3 achievements most relevant to the job/i);
   // Owner decision 2026-12-12: a saved line is used where it fits, never forced in.
   assert.doesNotMatch(prompt, /Use every owner-attested reviewed fact/i);
-  assert.match(prompt, /Use an owner-attested reviewed fact only where it supports this job and says something no kept line already says/i);
+  assert.match(prompt, /Use any other owner-attested reviewed fact only where it supports this job and says something no kept line already says/i);
   assert.match(prompt, /professionalSummary.*one standalone applicant fact or an empty string/is);
   assert.match(prompt, /skillsSection.*rolesOrProjectsToEmphasize.*standalone applicant fact/is);
   assert.match(prompt, /supporting factId/is);

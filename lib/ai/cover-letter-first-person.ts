@@ -240,6 +240,20 @@ export function firstPersonCoverSentence(text: string): string | null {
   return null;
 }
 
+export function opensWithPastAction(text: string) {
+  return ACTIVE_PAST_VERBS.has(bare(text.trim().replace(/^I\s+(?:also\s+)?/u, "").split(/\s+/u)[0] ?? ""));
+}
+
+// Whether a line typed as one sentence needs only an I in front: a past action and, right after it,
+// what it was done to ("Built a …", "Delivered 4 demos …"). Anything else that opens with such a word
+// may say something else with an I ("Raised in Denver", "Managed care coordinator", "Motivated
+// self-starter", "Founded in 2015, Contoso hired me"), so it gets none.
+export function needsOnlyAnI(text: string) {
+  const sentence = text.trim();
+  return opensWithPastAction(sentence) && /^\p{L}+\s+(?:(?:an?|the|my|our)\s|(?!(?:19|20)\d\d\b)[~$]?\d\S*\s+(?!(?:times|minutes|hours|days|weeks|months|years)\b))/u.test(sentence) &&
+    !/\b(?:I|me)\b|,\s+(?:the|an?|my|our|it|this|that|they|we)\b/u.test(sentence);
+}
+
 // A noun-phrase fact whose verb is a passive participle followed by "by" reads as a sentence with
 // was or were before it ("<Team> playbooks adopted by 60+ coordinators: …" -> "… were adopted by
 // …"); were after a plural noun, was otherwise. Null when anything before the participle could be a

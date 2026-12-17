@@ -17,6 +17,7 @@ import {
   type ApplicationDocumentSection
 } from "@/lib/ai/application-document-facts";
 import { applicationDocumentPriorityOpportunities } from "@/lib/ai/application-document-priorities";
+import { jobWords, mustHaveLines, saysEligible, saysNothingNew, showsExperience } from "@/lib/ai/must-have-lines";
 import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 
 // Owner-approved tailoring rule (2026-11-05): a tailored résumé may trim extras but always keeps
@@ -26,7 +27,9 @@ import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
 // - May be trimmed: skills, achievements, projects and bullets, down to the floors below.
 // - Protected: résumé items the job match cited and skills whose words all appear in the job's
 //   requirements. Owner decision 2026-12-12: an owner-attested fact saved for this job is used
-//   where it fits; one Gemini leaves out stays out and is listed as left out.
+//   where it fits; one Gemini leaves out stays out and is listed as left out. Fits means what the
+//   score says (2026-12-16): a must-have the score credits only to saved lines is always shown, by
+//   one of those lines, unless kept lines already say it (lib/ai/must-have-lines.ts).
 // - Whole items only: a kept bullet, achievement, summary line or skill is its complete source
 //   item (reworded faithfully or verbatim), never part of an item split at a semicolon or comma.
 //   A partial rendering is replaced in place by the complete source line.
@@ -107,6 +110,8 @@ type SourceModel = {
   ownerFactHomes: ReadonlyMap<string, OwnerFactHome>;
   // The typed owner line (fact index and line) each owner-attested sentence comes from.
   ownerLineOf: ReadonlyMap<Unit, string>;
+  // Its place in the owner's answer, counting every sentence of the answer.
+  ownerPartOf: ReadonlyMap<Unit, number>;
   // A whole multi-sentence owner line, copied as typed, expresses each of its sentences.
   ownerLineFacts: ReadonlyMap<string, readonly ApplicationDocumentFact[]>;
   sourceHeadingCounts: ReadonlyMap<Section, number>;
@@ -367,6 +372,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
   const applicantCovered = new Set(units.flatMap((unit) => unit.facts.map((fact) => fact.factId)));
   const ownerFactHomes = new Map<string, OwnerFactHome>();
   const ownerLineOf = new Map<Unit, string>();
+  const ownerPartOf = new Map<Unit, number>();
   const ownerLineFacts = new Map<string, readonly ApplicationDocumentFact[]>();
   const reviewedFacts = payload.reviewedEvidence?.facts;
   if (Array.isArray(reviewedFacts)) {
@@ -376,14 +382,17 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
       // Live case 2026-11-09: one owner line naming several employers was a single item, so a line
       // that kept part of it was replaced by the whole first-person paragraph under one job. Each
       // sentence is now its own item, and each of its facts reads under the employer it names.
+      let place = 0;
       nonblankLines(value.fact).forEach((typed, lineIndex) => {
         const typedKey = `${index}:${lineIndex}`;
         const sentences = [...ownerSentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
         if (sentences.length > 1) ownerLineFacts.set(factKey(normalizeApplicationDocumentSourceLine(typed)), factsOf(typed));
         sentences.forEach((sentence, part) => {
+          const at = place++;
           const line = sourceLine(sentence);
           if (line.facts.every((fact) => applicantCovered.has(fact.factId))) return;
           const sentenceNames = namesIn(records, sentence);
+          const named = sentenceNames.length === 1 ? recordsNamed(records, sentenceNames) : [];
           for (const fact of line.facts) {
             // A clause naming no employer belongs where its sentence does ("At A I did X and did Y").
             const own = namesIn(records, fact.excerpt);
@@ -392,11 +401,13 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
           const unit = add({
             ref: `reviewedEvidence.facts[${index}].fact`, kind: "owner_attested_fact", placement: "ADDITIONAL INFORMATION",
             record: null, order: index + (lineIndex * 100 + part) / 10_000, lines: [line],
-            attachRef: cited?.ref ?? (sentenceNames.length === 1 ? recordsNamed(records, sentenceNames)[0]!.ref : null)
+            // Two jobs at one employer: the line does not say which, so it goes under neither.
+            attachRef: cited?.ref ?? (named.length === 1 ? named[0]!.ref : null)
           });
           if (!unit) return;
           unit.facts.forEach((fact) => applicantCovered.add(fact.factId));
           ownerLineOf.set(unit, typedKey);
+          ownerPartOf.set(unit, at);
         });
       });
     });
@@ -444,6 +455,7 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
     skillCategories,
     ownerFactHomes,
     ownerLineOf,
+    ownerPartOf,
     ownerLineFacts,
     sourceHeadingCounts,
     inResumeVoice: (text, citations, under) => {
@@ -502,14 +514,6 @@ function globallyIncluded(output: ResumeOutput) {
   };
 }
 
-const JOB_GENERIC = new Set(
-  "a an the and or of to in for on at by with from as is are be experience experienced proven strong skill skills ability knowledge working years year plus preferred required".split(" ")
-);
-function jobWords(value: string) {
-  return value.toLocaleLowerCase().split(/[^\p{L}\p{N}+#]+/u).filter((word) => word && !JOB_GENERIC.has(word))
-    .map((word) => word.length > 4 ? word.replace(/(?:ing|ed|es|s)$/u, "") : word);
-}
-
 function protectedUnits(model: SourceModel, payload: ApplicationDocumentPayload) {
   const citations = protectedResumeCitations(isRecord(payload.protectedEvidence) ? payload.protectedEvidence.citations : null);
   const resumeUnits = model.units.filter((unit) => unit.ref.startsWith("resume."));
@@ -544,6 +548,49 @@ export function tailoredResumeProtectedFactIds(payload: ApplicationDocumentPaylo
   const selected = protectedUnits(model, payload);
   return uniqueFacts(model.units.filter((unit) => selected.has(unit)).flatMap((unit) => unit.facts))
     .map((fact) => fact.factId);
+}
+
+// The owner-attested sentences still missing from a résumé that must show them: for each must-have
+// the score credits only to saved lines, the experience of one of its lines, when none is all there.
+function missingMustHaveUnits(model: SourceModel, payload: ApplicationDocumentPayload, isKept: (unit: Unit) => boolean) {
+  const missing = new Set<Unit>();
+  const shown = model.units.filter(isKept).map(unitText);
+  const has = (unit: Unit) => isKept(unit) || missing.has(unit);
+  for (const { requirement, refs } of mustHaveLines(payload)) {
+    const lines = refs.map((ref) => model.units.filter((unit) =>
+      unit.kind === "owner_attested_fact" && unit.ref === ref && showsExperience(unitText(unit))));
+    if (lines.some((units) => units.every(has))) continue;
+    const nothingNew = (unit: Unit, before: readonly Unit[]) => {
+      const text = unitText(unit);
+      const names = model.records.flatMap((record) => record.name && containsComparableText(text, record.name) ? [record.name] : []);
+      return saysNothingNew(text, [...shown, ...before.map(unitText)], { requirement, names });
+    };
+    // A line that is partly there comes before another; one the truth check refuses in the owner's
+    // words makes way for another credited one.
+    for (const units of lines.sort((left, right) => Number(right.some(has)) - Number(left.some(has)))) {
+      // A later sentence may lean on the one before it ("I trained 12 reps on it.") or limit it ("Not
+      // as their manager."), so an answer goes in from its first sentence on, and only when every
+      // sentence left out is already shown or just says where or when the owner can work.
+      const added: Unit[] = [];
+      for (const unit of units) {
+        if (has(unit) || model.ownerPartOf.get(unit) !== added.length || nothingNew(unit, added)) break;
+        added.push(unit);
+      }
+      if (!added.length) {
+        if (units.some(has) || units.every((unit) => nothingNew(unit, []))) break;
+        continue;
+      }
+      const leftOut = model.units.filter((unit) => unit.ref === added[0]!.ref && unit.kind === added[0]!.kind && !added.includes(unit));
+      if (leftOut.some((unit) => !has(unit) && !saysEligible(unitText(unit)) && !nothingNew(unit, added))) continue;
+      if (typedLines(model, added).some((group) => group.length > 1 && !restorable(payload, joinedUnits(group)))) continue;
+      for (const unit of added) {
+        missing.add(unit);
+        shown.push(unitText(unit));
+      }
+      break;
+    }
+  }
+  return missing;
 }
 
 function itemKind(unit: Unit): TailoredResumeItemKind {
@@ -996,7 +1043,9 @@ function planRestoration(
   for (const unit of model.units) if (protectedSet.has(unit) && !unit.record) restore(unit);
   fillFloor(model.units.filter((unit) => unit.kind === "skill"), TAILORED_RESUME_FLOORS.skills);
   fillFloor(model.units.filter((unit) => unit.kind === "achievement"), TAILORED_RESUME_FLOORS.achievements);
-  return { plan, wholeRecords, leadingRestores };
+  const mustHave = missingMustHaveUnits(model, payload, willHave);
+  mustHave.forEach(restore);
+  return { plan, wholeRecords, leadingRestores, mustHave };
 }
 
 function insertWholeRecord(model: SourceModel, draft: ResumeDraft, record: SourceRecord) {
@@ -1073,7 +1122,7 @@ function insertRecordUnit(model: SourceModel, draft: ResumeDraft, unit: Unit, le
   draft.insert(at, renderUnit(model, draft, unit, range));
 }
 
-function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit) {
+function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit, last = false) {
   if (unit.attachRef) {
     const record = model.records.find((candidate) => candidate.ref === unit.attachRef);
     const block = record ? draft.recordBlock(record) : null;
@@ -1085,7 +1134,7 @@ function insertSectionUnit(model: SourceModel, draft: ResumeDraft, unit: Unit) {
   }
   const placement = unit.placement ?? "ADDITIONAL INFORMATION";
   const range = draft.ensureSection(placement);
-  const later = model.units.filter((candidate) => candidate.kind === unit.kind && candidate.placement === placement &&
+  const later = last ? [] : model.units.filter((candidate) => candidate.kind === unit.kind && candidate.placement === placement &&
     candidate.order > unit.order).map((candidate) => draft.find(candidate, range.start, range.end)).filter((at) => at >= 0);
   const at = later.length ? Math.min(...later) : draft.contentEnd(range.start, range.end);
   const rendered = renderUnit(model, draft, unit, range);
@@ -1333,6 +1382,28 @@ function withTypedFieldsReworded<T extends object>(output: T, changed: ReadonlyM
   return result as T;
 }
 
+function typedLines(model: SourceModel, units: readonly Unit[]) {
+  return [...new Set(units.map((unit) => model.ownerLineOf.get(unit)))].map((typed) => units.filter((unit) => model.ownerLineOf.get(unit) === typed));
+}
+
+function insertOwnerLines(model: SourceModel, draft: ResumeDraft, units: readonly Unit[], last = false) {
+  const lines = typedLines(model, units).map(joinedUnits).map(({ text, facts }) => ({ text, key: factKey(text), facts }));
+  insertSectionUnit(model, draft, { ...units[0]!, attachRef: null, lines, facts: uniqueFacts(lines.flatMap(({ facts }) => facts)) }, last);
+}
+
+function joinedUnits(members: readonly Unit[]) {
+  return { text: members.map(unitText).join(" "), facts: uniqueFacts(members.flatMap((member) => member.facts)) };
+}
+
+function restorable(payload: ApplicationDocumentPayload, { text, facts }: { text: string; facts: readonly ApplicationDocumentFact[] }) {
+  try {
+    validateRestoredResumeClaimEvidence(payload, [{ claim: text, citations: facts.map(({ ref, excerpt }) => ({ ref, excerpt })) }]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function completeTailoredResume<T extends ResumeOutput>(
   payload: ApplicationDocumentPayload,
   output: T,
@@ -1341,7 +1412,7 @@ export function completeTailoredResume<T extends ResumeOutput>(
   const model = buildSourceModel(payload);
   const draft = new ResumeDraft(model, output);
   normalizeHeadings(model, draft);
-  const { plan, wholeRecords, leadingRestores } = planRestoration(model, payload, draft, revertedFactIds);
+  const { plan, wholeRecords, leadingRestores, mustHave } = planRestoration(model, payload, draft, revertedFactIds);
   const voiced = new Map<string, string>();
   if (!plan.size && draft.lines.join("\n") === output.resumeText) {
     regroupSkills(model, draft, new Set());
@@ -1357,7 +1428,7 @@ export function completeTailoredResume<T extends ResumeOutput>(
   const done = new Set<Unit>();
   for (const unit of model.units) {
     const action = plan.get(unit);
-    if (!action || done.has(unit)) continue;
+    if (!action || done.has(unit) || mustHave.has(unit)) continue;
     if (unit.record && wholeRecords.has(unit.record)) {
       const bullets = insertWholeRecord(model, draft, unit.record);
       [...unit.record.headers, ...unit.record.bullets].forEach((member) => done.add(member));
@@ -1365,14 +1436,17 @@ export function completeTailoredResume<T extends ResumeOutput>(
       continue;
     }
     if (unit.kind === "owner_attested_fact" && action === "insert" && !unit.attachRef) {
-      // Sentences of one typed owner line that belong to no job return together, as typed.
-      const typed = model.ownerLineOf.get(unit);
-      const group = model.units.filter((candidate) => candidate.kind === unit.kind && !candidate.attachRef &&
-        !done.has(candidate) && plan.get(candidate) === "insert" && model.ownerLineOf.get(candidate) === typed);
+      // Sentences that follow each other in one typed owner line and belong to no job return
+      // together, as typed.
+      const first = model.ownerPartOf.get(unit)!;
+      const group: Unit[] = [];
+      for (const candidate of model.units) {
+        if (candidate.kind === unit.kind && !candidate.attachRef && !done.has(candidate) && plan.get(candidate) === "insert" &&
+          !mustHave.has(candidate) && model.ownerLineOf.get(candidate) === model.ownerLineOf.get(unit) &&
+          model.ownerPartOf.get(candidate) === first + group.length) group.push(candidate);
+      }
       group.forEach((member) => done.add(member));
-      const facts = uniqueFacts(group.flatMap((member) => member.facts));
-      const text = group.map(unitText).join(" ");
-      insertSectionUnit(model, draft, { ...unit, lines: [{ text, key: factKey(text), facts }], facts });
+      insertOwnerLines(model, draft, group);
       for (const member of group) items.push({ id: member.id, item: unitItem(member) });
       continue;
     }
@@ -1391,7 +1465,17 @@ export function completeTailoredResume<T extends ResumeOutput>(
   }
   regroupSkills(model, draft, restoredSkills);
   placeInOwnRecords(model, draft);
+  // The answers Gemini left out go in last, when every other line is in its place, so nothing lands
+  // between two lines of one answer. They go under no job: the app can't tell which one an answer is
+  // about ("At A I was laid off, so I built …").
+  for (const ref of new Set([...mustHave].map((unit) => unit.ref))) {
+    const answer = model.units.filter((unit) => mustHave.has(unit) && unit.ref === ref);
+    insertOwnerLines(model, draft, answer, true);
+    for (const member of answer) items.push({ id: member.id, item: unitItem(member) });
+  }
   for (const [before, after] of ownerLinesInResumeVoice(model, draft)) voiced.set(before, after);
+  // A line in résumé voice can read as another record's own bullet ("I updated X." -> "Updated X.").
+  placeInOwnRecords(model, draft);
   orderDatedRecords(model, draft);
 
   if (draft.added.length) validateRestoredResumeClaimEvidence(payload, draft.added);
@@ -1630,6 +1714,9 @@ export function assertTailoredResumeKeepRule(payload: ApplicationDocumentPayload
     if (protectedSet.has(unit) && !kept(unit)) {
       incomplete(unit.ref, "Tailored resume omitted a protected résumé item.");
     }
+  }
+  for (const unit of missingMustHaveUnits(model, payload, kept)) {
+    incomplete(unit.ref, "Tailored resume omitted a saved line that alone shows a must-have.");
   }
   for (const record of model.records) {
     const all = [...record.headers, ...record.bullets];

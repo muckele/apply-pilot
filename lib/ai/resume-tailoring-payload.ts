@@ -1,4 +1,6 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
+import { comparableEvidenceText } from "@/lib/ai/evidence-text";
+import { asksEligibility, speaksOf, typedSentences, worthKeepingAfterYes, worthShowing, type MustHaveLine } from "@/lib/ai/must-have-lines";
 
 // PDF text extraction can glue a bullet glyph to its text ("•Started in sales"). Every résumé check
 // recognizes a list marker only when a space follows, so a glued glyph made each bullet a second,
@@ -13,14 +15,10 @@ export function spaceGluedBulletMarkers(value: string) {
 // "Yes," or "No," lead-in comes off the sentence it opens. Words are only removed; "No. 1 in
 // regional sales", "No customer waited" and "No, but I have used Jira" stay as typed. The saved
 // line and the job match keep the owner's own text.
-const ownerAnswerSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 const ANSWER_LEAD = /^(?:yes|no)\s*[,.!]\s*(?=\p{L})(?!(?:and|but|or|so|though|although)\b)/iu;
 const BARE_ANSWER = /^(?:yes|no)\s*[.!]?$/iu;
-function sentencesOf(line: string) {
-  return [...ownerAnswerSegmenter.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean);
-}
 function withoutAnswerWords(line: string) {
-  return sentencesOf(line).map((sentence) => sentence.replace(ANSWER_LEAD, ""))
+  return typedSentences(line).map((sentence) => sentence.replace(ANSWER_LEAD, ""))
     .filter((sentence) => sentence && !BARE_ANSWER.test(sentence)).join(" ");
 }
 export function ownerFactForDocuments(fact: string) {
@@ -32,11 +30,48 @@ export function ownerFactForDocuments(fact: string) {
 // line that opens with a Yes or No answer is about the question (travel, location, a visa), so it
 // stays out entirely; the owner's other lines of the same saved answer stay. It still counts for
 // the job match. Written answers keep the line without its answer word (ownerFactForDocuments).
-export function ownerFactWithoutAnswers(fact: string) {
-  return fact.split(/\r?\n/u).filter((line) => {
-    const first = sentencesOf(line)[0] ?? "";
-    return !ANSWER_LEAD.test(first) && !BARE_ANSWER.test(first);
-  }).map(withoutAnswerWords).join("\n").trim();
+// PR #152 review: the answer counts whatever follows the word ("Yes I can…", "Yes - I live…",
+// "Yep, …"), while "No direct title, but …", "No. 1 seller" and "No-code apps" are not answers.
+const YES = "[\\s\"'“”‘’•▪◦*–—-]*(?:(?:yes+(?:ir)?|yea|yep|yeah|yup|yah?)\\b|(?:absolutely|definitely|certainly|correct|sure|of\\s+course)(?=\\s*(?:[,.!;:]|$)|\\s+[–—-]))";
+const SAYS_YES = new RegExp(`^${YES}`, "iu");
+const SAYS_NO = /^\s*(?:(?:no|nope|nah)\s*(?:$|I(?=\s|['’])|(?:[,.!?;:–—]|(?<=\s)-)\s*(?:$|(?=\p{L})(?!(?:and|but|or|so|though|although)\b))))/iu;
+// A name that starts with the word ("YES Prep Public Schools: taught …") is not an answer either, but
+// "YES PYTHON FOR 4 YEARS" and, for a right to work, "Yes British passport" are.
+const NAME_WITH_YES = /^\s*(?:YES|Yes)\s+(?!I\b)(\p{Lu}[\p{L}\p{N}'’-]*)(?=[\s\S]*\p{Ll})/u;
+function isAnswer(line: string, requirement: string | null) {
+  if (!SAYS_YES.test(line)) return SAYS_NO.test(line);
+  const name = NAME_WITH_YES.exec(line)?.[1];
+  return !name || (requirement !== null && (asksEligibility(requirement) || speaksOf(requirement, name)));
+}
+// Pre-merge review, 2026-12-16: "Yes, I used Python at Contoso for 4 years." lost the experience with
+// the Yes. The requirement a line was typed for says what the Yes is about: for any but travel, place,
+// a visa and the like, work that speaks of that requirement stays, and only the Yes goes. Anything
+// else stays out, as the decision above has it.
+const YES_LEAD = new RegExp(`^${YES}[\\s,.!;:/–—-]*`, "iu");
+const YES_AGAIN = /^(?:I\s+(?:do|did|have|am|can|was|will|would)|indeed|absolutely|definitely|certainly|of\s+course|sure|sir|ma['’]?am|totally|correct)\b(?:\s*[,.;:!–—-]+\s*|\s+(?=I\b))/iu;
+function experienceAfterYes(line: string, requirement: string | null) {
+  if (!requirement || !YES_LEAD.test(line)) return null;
+  let said = line.replace(YES_LEAD, "");
+  while (YES_AGAIN.test(said)) said = said.replace(YES_AGAIN, "");
+  // Only its first sentence: what comes after is as often about the owner as about the work.
+  const first = typedSentences(said)[0];
+  return first && worthKeepingAfterYes(first, requirement) ? `${first[0]!.toLocaleUpperCase()}${first.slice(1)}` : null;
+}
+// Each typed line as both documents may show it, or null for an answer they leave out.
+function documentLines(fact: string, requirement: string | null) {
+  return fact.split(/\r?\n/u).map((line) =>
+    isAnswer(line, requirement) ? experienceAfterYes(line, requirement) : withoutAnswerWords(line));
+}
+export function ownerFactWithoutAnswers(fact: string, requirement: string | null = null) {
+  return documentLines(fact, requirement).filter((line) => line !== null).join("\n").trim();
+}
+
+// The requirement a saved line was typed for, when its id names one (lib/jobs/current-job-match.ts).
+function typedFor(job: unknown, record: Record<string, unknown>) {
+  const [, list, at] = /^(requirement|preferred):(\d+)$/u.exec(String(record.gapId)) ?? [];
+  const listed = (job as Record<string, unknown> | null)?.[list === "preferred" ? "preferredQualifications" : "requirements"];
+  const text: unknown = list && Array.isArray(listed) ? listed[Number(at)] : null;
+  return typeof text === "string" && text.trim() ? text : null;
 }
 
 function spaceGluedBulletsDeep<T>(value: T): T {
@@ -108,7 +143,7 @@ export function buildApplicationDocumentPayload(
     projectedEvidence.facts = pickRecords(source.facts, [
       "gapId", "fact", "provenance", "sourceRef"
     ], []).map((record) => typeof record.fact === "string"
-      ? { ...record, fact: leaveOutAnswers ? ownerFactWithoutAnswers(record.fact) : ownerFactForDocuments(record.fact) }
+      ? { ...record, fact: leaveOutAnswers ? ownerFactWithoutAnswers(record.fact, typedFor(job, record)) : ownerFactForDocuments(record.fact) }
       : record);
   }
 
@@ -124,19 +159,59 @@ export function buildApplicationDocumentPayload(
     ]),
     reviewedEvidence: projectedEvidence
   };
-  // Only tailoring passes match protection; other documents keep their previous payload shape.
-  const protectedCitations = pick(protectedEvidence, ["citations"]);
-  if (protectedCitations) {
+  // Only tailoring passes match protection; other documents keep their previous payload shape, and
+  // so does a job whose score credits no saved line.
+  const protection = protectedEvidence as { citations?: unknown; mustHaveLines?: readonly CreditedLines[] } | null;
+  const shownByLines = mustHaveLinesFor(protection?.mustHaveLines ?? [], job, reviewedEvidence, projectedEvidence);
+  if (protection && ("citations" in protection || shownByLines.length)) {
     payload.protectedEvidence = {
-      citations: protectedResumeCitations(protectedCitations.citations)
-        .map((citation) => ({ ...citation, excerpt: spaceGluedBulletMarkers(citation.excerpt) }))
+      ...("citations" in protection ? {
+        citations: protectedResumeCitations(protection.citations)
+          .map((citation) => ({ ...citation, excerpt: spaceGluedBulletMarkers(citation.excerpt) }))
+      } : {}),
+      ...(shownByLines.length ? { mustHaveLines: shownByLines } : {})
     };
   }
   return payload;
 }
 
-// Résumé items cited as applicant evidence by the job match. Owner-attested facts and job
-// references are never protected: they stay optional for tailoring.
+// A must-have the job match credits only to saved lines, with those lines as the owner saved them.
+export type CreditedLines = Readonly<{ requirement: string; lines: readonly string[] }>;
+
+// The same must-haves with each line as its reference in this payload. Only a line worth showing on
+// its own counts, and none typed for, or credited to, a requirement about visas, place, schedule or
+// pay. What is left of a saved answer does not count either: the Yes or No line the documents leave
+// out met the requirement.
+function mustHaveLinesFor(
+  credited: readonly CreditedLines[],
+  job: unknown,
+  saved: unknown,
+  projected: Record<string, unknown> | null
+): MustHaveLine[] {
+  const recordsOf = (value: unknown) => {
+    const facts = value && typeof value === "object" ? (value as { facts?: unknown }).facts : null;
+    return (Array.isArray(facts) ? facts : []).map((item: Record<string, unknown> | null) =>
+      ({ ...item, fact: typeof item?.fact === "string" ? item.fact : "" }) as Record<string, unknown> & { fact: string });
+  };
+  const typed = recordsOf(saved);
+  const keys = typed.map(({ fact }) => comparableEvidenceText(fact));
+  const shown = recordsOf(projected);
+  const counts = (index: number, requirement: string) => {
+    if (index < 0) return false;
+    const asked = typedFor(job, typed[index]!);
+    return !(asked && asksEligibility(asked)) && worthShowing(typedSentences(shown[index]?.fact ?? ""), `${requirement}\n${asked ?? ""}`) &&
+      !documentLines(typed[index]!.fact, asked).includes(null);
+  };
+  return credited.flatMap(({ requirement, lines }) => {
+    if (asksEligibility(requirement)) return [];
+    const refs = lines.map((line) => keys.indexOf(comparableEvidenceText(line)))
+      .flatMap((index) => counts(index, requirement) ? [`reviewedEvidence.facts[${index}].fact`] : []);
+    return refs.length ? [{ requirement, refs }] : [];
+  });
+}
+
+// Résumé items cited as applicant evidence by the job match. Job references and owner-attested
+// facts are never protected here; mustHaveLines above says which must-haves need one of those facts.
 export function protectedResumeCitations(value: unknown) {
   if (!Array.isArray(value)) return [];
   const seen = new Set<string>();
