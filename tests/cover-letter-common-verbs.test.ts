@@ -62,6 +62,19 @@ test("an I never stands before what was done to the applicant, or a title", () =
   assert.deepEqual([...WAS_DONE_TO, ...EITHER].filter((fact) => firstPersonPlaced(said(fact)) || firstPersonCoverSentence(fact) === said(fact)), []);
 });
 
+// Live case 2026-12-16: "I configure software workflows …" left a letter, while "I configured …" stays.
+test("an I the letter already has may stand before the same work in the present, where the word is seldom a name", () => {
+  const now = ["Configure software workflows and train users through launch", "Inspect rooftop units", "Verify all invoices", "Calibrate scales each morning", "Diagnose engine faults"];
+  assert.deepEqual(now.filter((fact) => !firstPersonPlaced(said(fact), { present: true }) || firstPersonPlaced(said(fact))), []);
+  // Names of things, titles and past roles open with the other words.
+  const not = ["Record profits three years in a row", "Display ads for 12 brands", "Print ads and brochures", "Open houses every weekend", "Plant operations and safety", "File systems and backups", "Stock options", "Book reviews",
+    "Field offices in 3 states", "Grade 5 students", "Intern at Contoso", "Cook at a diner", "Volunteer at a food bank, 2015 to 2017", "Train conductor", "Train all stations", "Film editor", "Configure by hand",
+    "Train crews for BNSF", "Install projects for 12 sites", "Remodel projects", "Weigh stations on I-80", "Collect calls from inmates", "Assist leaders in the NBA", "Compile errors in builds", "Troubleshoot guides"];
+  assert.deepEqual(not.filter((fact) => firstPersonPlaced(said(fact), { present: true })), []);
+  // The app adds none of its own there.
+  assert.deepEqual(now.filter((fact) => firstPersonCoverSentence(fact) !== null), []);
+});
+
 test("a verb that takes an I here is still read as passive after was and were", () => {
   for (const [verb, next] of [["cooked", "daily"], ["cared", "for"], ["trained", "in"], ["hired", "as"]] as const) assert.equal(isPassiveParticiple(verb, next), true, verb);
 });

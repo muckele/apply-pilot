@@ -192,25 +192,36 @@ function didIt([first = "", ...rest]: readonly string[]): boolean {
   return opensWithObject(verb, rest);
 }
 
+// Present work an I already in the letter may stand before ("I configure software workflows …") when
+// the fact is from a current role, on the same evidence as the past form. Only words seldom used as
+// the name of a thing: "Record profits", "Train crews", "Weigh stations" and "Intern at …" start like
+// work.
+const PRESENT_WORK = new Set((
+  "adjust assess calculate calibrate compose configure diagnose disinfect educate encourage enforce enroll ensure explain fabricate finalize gather greet inspect instruct interpret " +
+  "obtain persuade procure proofread replace retrieve sanitize sterilize transcribe vaccinate verify"
+).split(" "));
+const pastOf = (word: string) => word.endsWith("y") ? `${word.slice(0, -1)}ied` : `${word}${word.endsWith("e") ? "d" : "ed"}`;
+
 // The words after an added I: an active verb (one -ly adverb may come first), "was" before a
 // passive participle, or am/have/had/"do not", whose own placement the claim grammar checks.
-function verbFollowsI(words: readonly string[]) {
+function verbFollowsI(words: readonly string[], present: boolean) {
   const all = words.map(bare);
   const adverb = (all[0] ?? "").length > 3 && (all[0] ?? "").endsWith("ly") ? 1 : 0;
   const [first = "", second = "", third = ""] = all.slice(adverb);
   if (first === "was") return isPassiveParticiple(second, third);
   if (first === "am" || first === "have" || first === "had") return true;
   if (first === "do" || first === "does") return second === "not";
-  return (isActiveCoverVerb(first) || didIt(words.slice(adverb))) && second !== "by";
+  return (isActiveCoverVerb(first) || didIt(words.slice(adverb)) ||
+    (present && PRESENT_WORK.has(first) && didIt([pastOf(first), ...words.slice(adverb + 1)]))) && second !== "by";
 }
 
 // Whether the sentence has an I where the verb rule puts one: at its start or after up to three
 // leading framing phrases, directly before a verb the applicant performs.
-export function firstPersonPlaced(text: string): boolean {
+export function firstPersonPlaced(text: string, { present = false }: { present?: boolean } = {}): boolean {
   let rest = text.trim();
   for (let frames = 0; frames <= MAX_FRAMES; frames += 1) {
     const subject = rest.match(/^i\s+/iu);
-    if (subject) return verbFollowsI(rest.slice(subject[0].length).split(/\s+/u));
+    if (subject) return verbFollowsI(rest.slice(subject[0].length).split(/\s+/u), present);
     const frame = rest.match(FRAME);
     if (!frame) return false;
     rest = rest.slice(frame[0].length);

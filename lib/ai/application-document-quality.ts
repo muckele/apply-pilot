@@ -1,6 +1,7 @@
 import { PublicApiError } from "@/lib/api-errors";
 import { validateCoverLetterWriting, validateResumePriorityOrder } from "@/lib/ai/application-document-writing-quality";
 import {
+  applicationDocumentAtomicStrings,
   buildApplicationDocumentFactCatalog,
   isApplicationDocumentSectionHeading
 } from "@/lib/ai/application-document-facts";
@@ -145,20 +146,23 @@ export { coverLetterRemovals, type CoverLetterRemoval } from "@/lib/ai/applicati
 // cites one work record opens with that record's lead line (D033; placeLeadLines), then the truth
 // and structure checks run on the result before it is cached or saved. When the grouped letter
 // fails a check, the letter in Gemini's order is checked instead, so grouping never costs a
-// letter that would otherwise pass. Neither do saved lines the repair adds (PR #152 review): when
-// the letter with them is refused, the letter without them is checked.
+// letter that would otherwise pass. Neither do saved lines the repair adds (PR #152 review), nor
+// what it keeps since 2026-12-16 (keepMore): when the letter with them is refused, the letter
+// without them is checked.
 export function finalizeCoverLetter<T extends CoverLetterQualityOutput>(
   payload: ApplicationDocumentPayload,
   output: T
 ): T {
-  const value = repairCoverLetterEvidence(payload, output);
-  try {
-    return checkCoverLetter(payload, output, value);
-  } catch (error) {
-    const asWritten = repairCoverLetterEvidence(payload, output, { addSavedLines: false });
-    if (!(error instanceof PublicApiError) || asWritten.coverLetter === value.coverLetter) throw error;
-    return checkCoverLetter(payload, output, asWritten);
+  let refusal: unknown;
+  for (const options of [{}, { addSavedLines: false }, { keepMore: false }, { addSavedLines: false, keepMore: false }]) {
+    try {
+      return checkCoverLetter(payload, output, repairCoverLetterEvidence(payload, output, options));
+    } catch (error) {
+      if (!(error instanceof PublicApiError)) throw error;
+      refusal = error;
+    }
   }
+  throw refusal;
 }
 
 function checkCoverLetter<T extends CoverLetterQualityOutput>(payload: ApplicationDocumentPayload, output: T, value: T): T {
@@ -234,8 +238,11 @@ export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
   const headerFacts = new Set(sourceHeaderLines(payload).map(comparable));
   const availableSubstantiveFacts = facts.filter((fact) => !headerFacts.has(comparable(fact.excerpt)));
   const requiredClaimCount = Math.min(3, availableSubstantiveFacts.length);
+  // A whole sentence may hold several facts.
   const distinctClaims = new Set(substantiveClaims.map((entry) => comparable(entry.claim)));
-  if (distinctClaims.size < requiredClaimCount) {
+  const distinctFacts = new Set(substantiveClaims.flatMap((entry) => entry.citations.flatMap((citation) =>
+    applicationDocumentAtomicStrings(citation.excerpt).map((fact) => `${citation.ref}\n${comparable(fact)}`))));
+  if (Math.max(distinctClaims.size, distinctFacts.size) < requiredClaimCount) {
     incomplete("claimsUsed", "Cover letter does not use enough distinct available applicant evidence.");
   }
 
