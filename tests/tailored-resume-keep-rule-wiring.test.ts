@@ -147,6 +147,8 @@ test("the tailored-resume route binds protection into both evidence reads and st
   const allReads = handlers.match(/readApplicationDocumentEvidence\([^)]*\)/gu) ?? [];
   assert.equal(allReads.length, 4);
   for (const read of allReads) assert.match(read, /leaveOutAnswers: true/u);
+  // Both documents are told which must-haves only saved lines show, in all four reads.
+  for (const read of allReads) assert.match(read, /showMustHaveLines: true/u);
   assert.match(handlers, /metadata: \{[^}]*claimEvidence: tailored\.claimEvidence[^}]*leftOut/u);
   assert.match(handlers, /metadata: \{[^}]*reverted: tailored\.reverted \?\? \[\]/u);
 });

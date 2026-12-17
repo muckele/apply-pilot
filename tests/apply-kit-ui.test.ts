@@ -231,6 +231,8 @@ test("a cover letter that needs review blocks recording until it is reviewed or 
     assert.equal(element<HTMLButtonElement>(container, "[data-confirm-applied]").disabled, true);
     await click(element(container, "[data-include-cover]"));
     assert.equal(container.querySelector("[data-applied-blocker]"), null);
+    assert.equal(element<HTMLButtonElement>(container, "[data-confirm-applied]").disabled, true, "the tick was for the other documents");
+    await click(element(container, "[data-attest]"));
     await click(element(container, "[data-confirm-applied]"));
     const body = JSON.parse(String(requests[0]!.init.body));
     assert.equal(body.coverLetterVersionId, null);

@@ -26,6 +26,7 @@ import { CopyButton } from "@/components/apply-kit/copy-button";
 import { DocumentReviewPanel } from "@/components/document-review-panel";
 import { Panel, PanelHeader, PrimaryButton, SecondaryButton } from "@/components/ui";
 import { useInPageConfirm } from "@/components/ui/in-page-confirm";
+import { useFollowedDefault } from "@/components/ui/use-followed-default";
 import { fetchWithAiCostConfirmation } from "@/lib/ai/browser-request";
 import { prefillEffortMinutes } from "@/lib/applications/apply-return";
 import { MAX_EFFORT_MINUTES, parseEffortMinutesInput } from "@/lib/applications/self-reported-effort";
@@ -228,15 +229,16 @@ type ReturnMoment = { openedAt: number; returnedAt: number };
 
 export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; answeredYes?: boolean }) {
   const router = useRouter();
-  const [resumeId, setResumeId] = useState(view.selectedResumeId);
-  const [coverId, setCoverId] = useState(view.selectedCoverLetterId ?? view.coverLetters[0]?.id ?? null);
-  const [includeCover, setIncludeCover] = useState(view.selectedCoverLetterId !== null);
+  const [confirming, setConfirming] = useState(false);
+  // The selection stays put while the "I applied" confirmation is open: it says what was sent.
+  const [resumeId, setResumeId] = useFollowedDefault(view.selectedResumeId, confirming);
+  const [coverId, setCoverId] = useFollowedDefault(view.selectedCoverLetterId ?? view.coverLetters[0]?.id ?? null, confirming);
+  const [includeCover, setIncludeCover] = useFollowedDefault(view.selectedCoverLetterId !== null, confirming);
   const [busy, setBusy] = useState<Busy>(null);
   const [message, setMessage] = useState<string | null>(null);
   const generateConfirm = useInPageConfirm();
-  const [confirming, setConfirming] = useState(false);
   const [recorded, setRecorded] = useState(false);
-  const [attested, setAttested] = useState(false);
+  const [attestedFor, setAttestedFor] = useState<string | null>(null);
   const [appliedError, setAppliedError] = useState<{ text: string; fixHref: string | null } | null>(null);
   const [effortInput, setEffortInput] = useState("");
   const [effortPrefilled, setEffortPrefilled] = useState<number | null>(null);
@@ -257,6 +259,10 @@ export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; an
     resume && !resume.exportReady ? { text: `Résumé v${resume.versionNumber} needs attention before it can be recorded as sent.`, href: "#review-resume" } : null,
     cover && !cover.exportReady ? { text: `Cover letter v${cover.versionNumber} needs attention. Review it, or untick "Include this cover letter".`, href: "#review-cover-letter" } : null
   ].filter((item): item is { text: string; href: string } => item !== null);
+  // The tick is for the documents shown when it was made; any change to them clears it.
+  const shownDocuments = `${resume?.id} ${resume?.contentHash}\n${cover?.id} ${cover?.contentHash}`;
+  const attested = attestedFor === shownDocuments;
+  if (attestedFor !== null && !attested) setAttestedFor(null);
   const effort = parseEffortMinutesInput(effortInput);
   const resumedPrompt = pending && pending.openedEventId !== dismissedOpenedEventId && !awaitingReturn ? pending : null;
   const showReturnCard = !confirming && (liveReturn !== null || resumedPrompt !== null);
@@ -302,7 +308,7 @@ export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; an
 
   function startConfirming(prefill: number | null) {
     setConfirming(true);
-    setAttested(false);
+    setAttestedFor(null);
     setAppliedError(null);
     setEffortInput(prefill === null ? "" : String(prefill));
     setEffortPrefilled(prefill);
@@ -676,7 +682,7 @@ export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; an
                 ) : null}
               </div>
               <label className="flex items-start gap-2 text-sm text-slate-800">
-                <input type="checkbox" checked={attested} onChange={(event) => setAttested(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-slate-300" data-attest />
+                <input type="checkbox" checked={attested} onChange={(event) => setAttestedFor(event.target.checked ? shownDocuments : null)} className="mt-0.5 h-4 w-4 rounded border-slate-300" data-attest />
                 I submitted this application on the employer&apos;s site.
               </label>
               {appliedError ? (

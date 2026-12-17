@@ -25,6 +25,7 @@ import {
   type TailoredResumeClaimsOutput
 } from "@/lib/ai/application-document-claims";
 import { arrangeCoverLetterByRecord } from "@/lib/ai/cover-letter-arrangement";
+import { mustHaveLines, type MustHaveLine } from "@/lib/ai/must-have-lines";
 import { leadLineOccurrences, placeLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
 type ResumeQualityOutput = {
@@ -80,10 +81,39 @@ function isStructuralCoverParagraph(payload: ApplicationDocumentPayload, paragra
 // The whole tailored-résumé check, as tailorResume runs it: lines whose wording fails the truth
 // check are reverted to source wording, then the unchanged truth checks, the keep rule and the
 // truth checks again run on the completed résumé before it is cached or saved.
+// Saved lines that alone show a must-have are added when the résumé can take them, and never cost a
+// paid résumé that passes without them (PR #152 review): when it is refused, it is checked again
+// without them, then each one that still passes goes back in. The rest are listed as left out.
 export function finalizeTailoredResume<T extends TailoredResumeClaimsOutput>(
   payload: ApplicationDocumentPayload,
   output: T
 ): T {
+  const lines = mustHaveLines(payload);
+  const withLines = (kept: readonly MustHaveLine[]) =>
+    checkTailoredResume({ ...payload, protectedEvidence: { ...payload.protectedEvidence, mustHaveLines: kept } }, output);
+  try {
+    return checkTailoredResume(payload, output);
+  } catch (error) {
+    if (!(error instanceof PublicApiError) || !lines.length) throw error;
+    let checked = withLines([]);
+    let kept: MustHaveLine[] = [];
+    for (const line of lines) {
+      // When the line that would show a must-have can't go in, another credited one may.
+      for (const option of [line, ...line.refs.slice(1).map((ref) => ({ ...line, refs: [ref] }))]) {
+        try {
+          checked = withLines([...kept, option]);
+          kept = [...kept, option];
+          break;
+        } catch (refusal) {
+          if (!(refusal instanceof PublicApiError)) throw refusal;
+        }
+      }
+    }
+    return checked;
+  }
+}
+
+function checkTailoredResume<T extends TailoredResumeClaimsOutput>(payload: ApplicationDocumentPayload, output: T): T {
   const reverted = completeSplitFactParts(payload, revertUnverifiedResumeLines(payload, output));
   const final = validateTailoredResumeClaims(
     payload,
@@ -115,12 +145,23 @@ export { coverLetterRemovals, type CoverLetterRemoval } from "@/lib/ai/applicati
 // cites one work record opens with that record's lead line (D033; placeLeadLines), then the truth
 // and structure checks run on the result before it is cached or saved. When the grouped letter
 // fails a check, the letter in Gemini's order is checked instead, so grouping never costs a
-// letter that would otherwise pass.
+// letter that would otherwise pass. Neither do saved lines the repair adds (PR #152 review): when
+// the letter with them is refused, the letter without them is checked.
 export function finalizeCoverLetter<T extends CoverLetterQualityOutput>(
   payload: ApplicationDocumentPayload,
   output: T
 ): T {
   const value = repairCoverLetterEvidence(payload, output);
+  try {
+    return checkCoverLetter(payload, output, value);
+  } catch (error) {
+    const asWritten = repairCoverLetterEvidence(payload, output, { addSavedLines: false });
+    if (!(error instanceof PublicApiError) || asWritten.coverLetter === value.coverLetter) throw error;
+    return checkCoverLetter(payload, output, asWritten);
+  }
+}
+
+function checkCoverLetter<T extends CoverLetterQualityOutput>(payload: ApplicationDocumentPayload, output: T, value: T): T {
   const arranged = arrangeCoverLetterByRecord(payload, value);
   const candidates = arranged === value ? [value] : [arranged, value];
   for (const [index, candidate] of candidates.entries()) {

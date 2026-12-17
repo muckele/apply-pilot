@@ -67,6 +67,7 @@ import {
   type ApplicationDocumentPayload
 } from "@/lib/ai/application-document-claims";
 import { finalizeTailoredResume } from "@/lib/ai/application-document-quality";
+import { mustHaveLinesPrompt } from "@/lib/ai/must-have-lines";
 import {
   tailoredResumeLeftOut,
   tailoredResumeProtectedFactIds,
@@ -1361,7 +1362,7 @@ export const tailoredResumeProviderSchema: z.ZodType<
 export function buildTailoredResumeSystemPrompt(payload: ApplicationDocumentPayload) {
   const priorities = applicationDocumentPriorityOpportunities(payload).map(({ ref, leadingFactIds }) => ({ ref, leadingFactIds }));
   const protectedFactIds = tailoredResumeProtectedFactIds(payload);
-  return buildApplicationDocumentSystemPrompt(`${resumeTailorPrompt.trim()}\n\nConditional within-record priority opportunities: ${JSON.stringify(priorities)}\nProtected factIds (never trim): ${JSON.stringify(protectedFactIds)}`, payload);
+  return buildApplicationDocumentSystemPrompt(`${resumeTailorPrompt.trim()}\n\nConditional within-record priority opportunities: ${JSON.stringify(priorities)}\nProtected factIds (never trim): ${JSON.stringify(protectedFactIds)}\n${mustHaveLinesPrompt(payload)}`, payload);
 }
 
 export function buildTailoredResumeGeminiJsonSchema(payload: ApplicationDocumentPayload) {

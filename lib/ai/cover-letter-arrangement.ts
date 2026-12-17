@@ -1,4 +1,5 @@
 import {
+  coverLetterAddedLines,
   getCoverLetterUncitedLines,
   type ApplicationDocumentClaimEvidence,
   type ApplicationDocumentPayload
@@ -22,6 +23,10 @@ import { withoutLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 // A sentence counts toward an employer when it cites that work-history record or begins with the
 // employer's name ("At <Org>, …", "<Org> playbooks …"). A job-requirement lead-in moves with the
 // sentence after it; closing courtesy lines stay at the end.
+//
+// PR #152 review: a saved line the app added stays its own paragraph. "At <Org> I was laid off, so I
+// built …" and "<Org> was my biggest customer when …" open with an employer they are not about, and
+// made the sentences placed after them read that way.
 //
 // Live case 2026-11-16: the closing paragraph stacked eight of the owner's saved lines. Since then:
 //   - a saved line's next sentence stays with the employer its previous sentence names, when Gemini
@@ -99,6 +104,8 @@ function namesCompany(sentence: string, company: string) {
   return company.length >= 2 && new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(company)}(?![\\p{L}\\p{N}])`, "u").test(sentence);
 }
 
+const NO_EMPLOYER = { group: { kind: "other" as const, key: "other", rank: 0 }, naming: 2 as const };
+
 function groupOf(entry: ApplicationDocumentClaimEvidence, employers: readonly Employer[]) {
   const ref = entry.citations.find((citation) => !citation.ref.startsWith("job."))?.ref ?? "";
   const named = namedEmployer(entry.claim, employers);
@@ -115,7 +122,7 @@ function groupOf(entry: ApplicationDocumentClaimEvidence, employers: readonly Em
   if (named) {
     return { group: { kind: "employer" as const, key: named.employer.key, rank: named.employer.rank }, naming: named.naming };
   }
-  return { group: { kind: "other" as const, key: "other", rank: 0 }, naming: 2 as const };
+  return NO_EMPLOYER;
 }
 
 const byPosition = (left: Unit, right: Unit) => left.position - right.position;
@@ -141,14 +148,19 @@ function sameSentences(paragraph: string, sentences: readonly string[]) {
 // Employer lead lines (D033) are left out while sentences move; the finalizer puts each back at the
 // start of its record's paragraph.
 export function arrangeCoverLetterByRecord<T extends CoverLetterOutput>(payload: ApplicationDocumentPayload, output: T): T {
+  const added = coverLetterAddedLines(output);
   const coverLetter = withoutLeadLines(payload, output.coverLetter);
-  if (coverLetter === output.coverLetter) return arrange(payload, output);
+  if (coverLetter === output.coverLetter) return arrange(payload, output, added);
   const stripped = { ...output, coverLetter };
-  const arranged = arrange(payload, stripped);
+  const arranged = arrange(payload, stripped, added);
   return arranged === stripped ? output : arranged;
 }
 
-function arrange<T extends CoverLetterOutput>(payload: ApplicationDocumentPayload, output: T): T {
+function arrange<T extends CoverLetterOutput>(
+  payload: ApplicationDocumentPayload,
+  output: T,
+  added: ReadonlySet<ApplicationDocumentClaimEvidence>
+): T {
   const exempt = new Set(getCoverLetterUncitedLines(payload).map(sentenceKey));
   const claimByText = new Map<string, ApplicationDocumentClaimEvidence>();
   for (const entry of output.claimsUsed) {
@@ -181,7 +193,7 @@ function arrange<T extends CoverLetterOutput>(payload: ApplicationDocumentPayloa
   let pending: string[] = [];
   for (const [position, item] of run.entries()) {
     if (item.claim) {
-      const { group, naming } = groupOf(item.claim, employers);
+      const { group, naming } = added.has(item.claim) ? NO_EMPLOYER : groupOf(item.claim, employers);
       const savedLine = item.claim.citations.find((citation) => /^reviewedEvidence\.facts\[\d+\]\.fact$/u.test(citation.ref))?.ref ?? null;
       units.push({ sentences: [...pending, item.text], position, paragraph: item.paragraph, group, naming, claim: item.text, savedLine });
       pending = [];

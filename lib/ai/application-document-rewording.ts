@@ -221,12 +221,32 @@ function listFailure(claim: string, citations: readonly Citation[]): FaithfulRew
   return expressed ? null : "fact_not_expressed";
 }
 
+// PR #152 review: a saved line of several sentences goes back in the owner's exact words, and the
+// pieces below can't hold a number like "2,000". A claim that is nothing but parts of that line,
+// each whole and in order, joined only where a claim may be split below, says only what they say.
+function quotesSavedLine(claim: string, citations: readonly Citation[]) {
+  if (!citations.every(({ ref }) => ref.startsWith("reviewedEvidence."))) return false;
+  let rest = claim.trim();
+  for (const { excerpt } of citations) {
+    const quoted = excerpt.trim().replace(/[.;]+$/u, "");
+    if (!quoted) return false;
+    if (!rest.startsWith(quoted)) rest = rest.replace(/^(?:and|but|while|then)\s+/iu, "");
+    if (!rest.startsWith(quoted)) return false;
+    rest = rest.slice(quoted.length);
+    if (rest && !/^(?:[.;,:]|\s+(?:and|but|while|then)\s)/iu.test(rest)) return false;
+    rest = rest.replace(/^[.;,:\s]+/u, "");
+  }
+  return rest === "";
+}
+
 export function faithfulRewordingFailure(claim: string, citations: readonly Citation[]): FaithfulRewordingFailure | null {
   if (!citations.length) return "fact_not_expressed";
   if (citations.some((citation) => citation.kind === null)) return "not_rewordable";
   if (citations.every((citation) => citation.kind === "list")) return listFailure(claim, citations);
   if (!citations.every((citation) => citation.kind === "narrative") ||
     new Set(citations.map((citation) => citation.ref)).size > 1) return "cross_record";
+
+  if (quotesSavedLine(claim, citations)) return null;
 
   const claimTokens = tokens(claim);
   const clauses: Clause[] = citations.flatMap((citation, index) =>

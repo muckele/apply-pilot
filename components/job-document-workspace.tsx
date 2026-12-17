@@ -5,6 +5,7 @@ import Link from "next/link";
 import { DocumentReviewPanel, documentReviewStatus } from "@/components/document-review-panel";
 import { FormattedDocumentPreview } from "@/components/formatted-document-preview";
 import { PdfFontChoice, ActualPdfPreview } from "@/components/pdf-export-options";
+import { useFollowedDefault } from "@/components/ui/use-followed-default";
 import { defaultPdfFont, pdfFontLabels, type PdfFont } from "@/lib/documents/pdf-font";
 import type { DocumentReviewView } from "@/lib/documents/document-review";
 import { defaultResumeFormat, type ResumeFormat } from "@/lib/documents/resume-format";
@@ -19,7 +20,7 @@ export type JobCoverLetterOption = {id:string;title:string;content:string;eviden
 type ExportFormat="markdown"|"docx"|"pdf";
 
 export function JobDocumentWorkspace({resumeVersions,coverLetters,evidenceInvalidated=false}:{resumeVersions:JobResumeVersionOption[];coverLetters:JobCoverLetterOption[];evidenceInvalidated?:boolean}) {
-  const [kind,setKind]=useState<"resume"|"cover">("resume"),[resumeId,setResumeId]=useState(resumeVersions[0]?.id??""),[coverId,setCoverId]=useState(coverLetters[0]?.id??"");
+  const [kind,setKind]=useState<"resume"|"cover">("resume"),[resumeId,setResumeId]=useFollowedDefault(resumeVersions[0]?.id??""),[coverId,setCoverId]=useFollowedDefault(coverLetters[0]?.id??"");
   const root=useRef<HTMLDivElement>(null);
   const [drafts,setDrafts]=useState<Record<string,{baseText:string;text:string}>>({});
   const resume=resumeVersions.find(item=>item.id===resumeId)??resumeVersions[0]??null,cover=coverLetters.find(item=>item.id===coverId)??coverLetters[0]??null;
