@@ -899,7 +899,10 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // Owner decision D033: letters that passed before the tense and subject rules may now fail them.
   // Such a claim is rewritten from its own cited fact (in the first person or with was/were when
   // the rules allow, or in the fact's own words when the fact is a whole sentence) instead of
-  // being removed; it is removed only when no such wording passes.
+  // being removed; it is removed only when no such wording passes. Pre-beta review, 2026-12-16: a
+  // résumé bullet is whole whether or not it ends with a full stop.
+  const bullets = new Set((Array.isArray(payload.resume?.workHistory) ? payload.resume.workHistory : []).flatMap((record: { bullets?: unknown } | null) =>
+    Array.isArray(record?.bullets) ? record.bullets.map((bullet: unknown) => comparable(normalizeApplicationDocumentSourceLine(String(bullet)))) : []));
   const salvage = (entry: ApplicationDocumentClaimEvidence) => {
     for (const citation of entry.citations.filter((value) => !value.ref.startsWith("job."))) {
       const source = normalizeApplicationDocumentSourceLine(citation.excerpt);
@@ -907,7 +910,9 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       const own = { claim: asSentence(source), citations: [citation] };
       const reworded = firstPerson(own);
       if (reworded !== own) return reworded;
-      if (wholeSentence && coverClaimPasses(payload, own)) return own;
+      // The letter is refused whole for a bullet like "Led by example." without an I
+      // (validateCoverLetterWriting), so that one is left out instead.
+      if ((wholeSentence || bullets.has(comparable(source))) && !applicationDocumentFactStartsWithAction(source) && coverClaimPasses(payload, own)) return own;
     }
     return null;
   };

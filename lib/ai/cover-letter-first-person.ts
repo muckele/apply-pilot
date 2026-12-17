@@ -39,6 +39,88 @@ const ACTIVE_PAST_VERBS = new Set([
   "upsold", "used", "utilized", "validated", "won", "worked", "wrote"
 ]);
 
+// Pre-beta review, 2026-12-16: "I trained four new baristas." lost its I, or left the letter, because
+// only the verbs above took one. Those below take one too, but only when the words after them show
+// what the applicant did it to. "Trained in CPR", "Hired straight out of school", "Trained barista"
+// and "Awarded the top prize" don't, so they stay in their own words: a wrong I is worse than none.
+const WORKED_ON_VERBS = new Set((
+  "added adjusted answered appraised approved arrested assessed assisted attended baked bathed billed booked braided brewed briefed calculated calibrated canvassed captured catered changed charted checked cleaned cleared " +
+  "coded collected compiled composed configured converted cooked corrected counseled counselled counted cut decorated diagnosed disinfected dispatched dispensed displayed drew dressed educated encouraged enforced " +
+  "enrolled ensured escorted explained fabricated fielded filed filled filmed finalized fixed followed formatted formed found gathered gave graded greeted groomed harvested held hired hosted illustrated " +
+  "inspected installed instructed interpreted interviewed inventoried kept landscaped loaded logged made met mopped mowed moved notarized nursed observed obtained opened ordered packed painted patrolled " +
+  "persuaded photographed picked planted plated played poured priced prepped printed proctored procured proofread published purchased rebooted recorded recovered recruited referred remodeled removed renovated repaired " +
+  "replaced restocked restored retained retrieved sanitized scanned screened sent set sewed soldered sorted sterilized stocked studied submitted supplied surveyed swept tended took trained transcribed transferred " +
+  "transported treated triaged trimmed troubleshot tuned tutored typed updated vaccinated verified visited washed weighed welcomed welded wired"
+).split(" "));
+// "Made a partner" and "Held a prisoner of …" name what the applicant became, not what they made.
+const ONLY_COUNTED = new Set(["made"]);
+const WORKED_WITH_VERBS = new Set("attended cared communicated cooked interacted interned lectured liaised participated responded specialized spoke traveled travelled volunteered".split(" "));
+const WITH = new Set("about across at between for from in on to with".split(" "));
+// With a count after them these were still done to the applicant ("Assigned 40 accounts", "Employed
+// 12 summers"), or describe a person ("Experienced"), as the passive verbs below do.
+const RECEIVED_VERBS = new Set((
+  "accepted accredited admitted allotted allowed appointed assigned awarded based certified cited commissioned considered credited crowned declared dedicated deemed demoted denied designated dubbed elected employed " +
+  "entitled entrusted expected experienced exposed featured furloughed gifted granted guaranteed handed honored honoured injured involved issued licensed limited loaned located named needed nicknamed nominated " +
+  "offered ordained owed permitted posted promised qualified ranked rated registered required retired rewarded seasoned situated skilled stationed talented tasked titled voted"
+).split(" "));
+
+const TIME = /^(?:times?|min(?:ute)?s?|h(?:ou)?rs?|days?|nights?|w(?:ee)?ks?|weekends?|mo(?:nth)?s?|mths?|quarters?|seasons?|semesters?|terms?|springs?|summers?|falls?|autumns?|winters?|y(?:ea)?rs?|decades?|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)$/u;
+// "the night shift" is a thing; "the night before" is not.
+const TIME_OR_THING = /^(?:day|night|weekend|season|spring|summer|fall|autumn|winter)$/u;
+const NUMBER = /^(?:~?\d[\d,.]*[kmb]?\+?|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|dozens|hundreds|thousands)$/iu;
+const YEAR = /^(?:19|20)\d\d\D*$/u;
+const POINTED_AT = new Set("a all an both each every her his its many multiple my our several the their various".split(" "));
+const PHRASE_ENDS = new Set((
+  "about above across after against ahead along alongside amid among amongst and around as at back because before behind below beside between beyond but by down during for from he i if in inside into just near of off on once only onto or out over " +
+  "per she since so than that then they through throughout to together toward towards twice under until up upon using via we when where which while who with within without"
+).split(" "));
+// Names of things that open like something done: "Fixed income securities", "Packed red blood cells".
+const NAMES_A_THING = /^(?:added (?:responsibilit|duties)|assisted (?:living|reproductive)|fixed[- ](?:assets?|costs?|income|price[sd]?|rates?|routes?|wing)|packed red|printed circuit)/u;
+// These are also done to the applicant, so "and" after one needs a verb done to other people.
+const ALSO_DONE_TO_ME = new Set("enrolled hired moved recruited trained transferred".split(" "));
+const DONE_TO_OTHERS = new Set("coached directed disciplined evaluated fired guided hired interviewed led managed mentored onboarded oversaw recruited scheduled supervised supported taught trained".split(" "));
+const PEOPLE = /(?:staff|people|personnel|men|teams?|crews?|hires|reps|techs|medics|cooks|chefs|clerks|aides|nurses|interns|agents|guards|baristas|hosts|temps|students|residents|athletes|clients|kids|children|dogs|horses|cnas|rns|emts|leads|associates|representatives|professionals|apprentices|analysts|partners|\p{L}{2,}(?:ers|ors|ists|ees|ants))$/u;
+// End in s without being more than one thing.
+const NOT_PLURAL = /(?:ss|us|is|['’]s)$|^(?:abroad|always|besides|christmas|overseas|perhaps|sales|series|sometimes|\p{L}+wards)$/u;
+const UNCOUNTED = new Set((
+  "blood bread cash children coffee data equipment food furniture hair inventory laundry mail men merchandise paperwork payroll people personnel software staff stock traffic women"
+).split(" "));
+const namesMany = (word: string) => {
+  const last = bare(word.split("/")[0]!);
+  // "EMTs" is more than one; "EMS" is not.
+  return UNCOUNTED.has(last) || (last.length > 2 && last.endsWith("s") && !NOT_PLURAL.test(last) && /\p{Ll}/u.test(word));
+};
+
+// Whether these words open with what the applicant worked on: "30 patients a day", "the weekly
+// schedule", "product videos".
+function opensWithObject(verb: string, words: readonly string[]) {
+  const listed = WORKED_ON_VERBS.has(verb);
+  // "set up 40 booths", "took over the night shift", "answered promptly all calls".
+  let rest = /^(?:up|out|\p{L}+ly)$/iu.test(words[0] ?? "") || (verb === "took" && words[0] === "over") ? words.slice(1) : words;
+  // An amount of money is what was found or collected, whatever follows it.
+  if (listed && /^~?[$€£]\d/u.test(rest[0] ?? "")) return true;
+  if (/^(?:over|about|around|nearly|almost)$/iu.test(rest[0] ?? "") && NUMBER.test(rest[1] ?? "")) rest = rest.slice(1);
+  else if (/^(?:more than|up to|at least) /iu.test(rest.join(" ").slice(0, 10)) && NUMBER.test(rest[2] ?? "")) rest = rest.slice(2);
+  const counted = NUMBER.test(rest[0] ?? "") && !YEAR.test(rest[0]!);
+  const pointedAt = POINTED_AT.has(bare(rest[0] ?? ""));
+  if (counted || pointedAt) rest = rest.slice(/^of$/iu.test(rest[1] ?? "") && /^[dht]\p{L}+s$/iu.test(rest[0]!) ? 2 : 1);
+  const phrase: string[] = [];
+  for (const word of rest) {
+    if (!bare(word) || PHRASE_ENDS.has(bare(word)) || POINTED_AT.has(bare(word)) || NUMBER.test(word)) break;
+    phrase.push(word);
+    if (/[,;:.!?)]$/u.test(word)) break;
+  }
+  while (/^(?:daily|overnight|online|on-?site|\p{L}{3,}ly)$/iu.test(bare(phrase.at(-1) ?? "")) && phrase.length > 1) phrase.pop();
+  // "two summers", "the week after …", "a total of 12 years" say how long, not what.
+  const isTime = (word: string, at: number) => TIME.test(word) && (at === phrase.length - 1 || !TIME_OR_THING.test(word));
+  if (!phrase.length || phrase.some((word, at) => isTime(bare(word.split("/")[0]!), at)) || /^(?:total|combined|living|last|past|next|same)$/iu.test(bare(phrase[0]!))) return false;
+  if (/^ways?$/u.test(bare(phrase.at(-1)!))) return false;
+  // "Trained all stations" is as often what the applicant learned.
+  if (verb === "trained" && !PEOPLE.test(bare(phrase.at(-1)!.split("/")[0]!))) return false;
+  if (pointedAt) return listed && !ONLY_COUNTED.has(verb);
+  return (counted || listed) && namesMany(phrase.at(-1)!);
+}
+
 // Verbs résumés use in the passive before a preposition ("Recognized for …", "Promoted to …"). With
 // that preposition after them they read "I was <verb> …"; otherwise no I is added.
 const PASSIVE_VERBS = new Set([
@@ -65,7 +147,14 @@ const BE_OR_HAVE = new Set(["am", "are", "be", "been", "being", "had", "has", "h
 const FRAME = /^(?:at|in|for|during|after|before|while|when|with|across|on|over|from|within|throughout|through|since|as)\s[^,;:.!?]{1,120},\s+/iu;
 const MAX_FRAMES = 3;
 
-const bare = (word: string) => word.toLocaleLowerCase().replace(/[^\p{L}-]+$/u, "");
+// Without what follows its last letter. Read from the end: a pattern for it took seconds on a long
+// run of digits or underscores.
+const bare = (word: string) => {
+  const letters = [...word.toLocaleLowerCase()];
+  let end = letters.length;
+  while (end > 0 && !/[\p{L}-]/u.test(letters[end - 1]!)) end -= 1;
+  return letters.slice(0, end).join("");
+};
 const lowerFirst = (value: string) => /^\p{Lu}(?!\p{Lu})/u.test(value) ? `${value[0]!.toLocaleLowerCase()}${value.slice(1)}` : value;
 
 export function isPastParticiple(word: string) {
@@ -86,6 +175,23 @@ export function isActiveCoverVerb(word: string) {
   return regular.some((value) => value && ACTIVE_PAST_VERBS.has(value)) || applicationDocumentFactStartsWithAction(word);
 }
 
+// Whether the words after this verb show that the applicant did it.
+function didIt([first = "", ...rest]: readonly string[]): boolean {
+  const verb = bare(first);
+  // "Trained: CPR, first aid" is a heading.
+  if (/[,;:.!?]$/u.test(first) || PASSIVE_VERBS.has(verb) || RECEIVED_VERBS.has(verb)) return false;
+  if (NAMES_A_THING.test([first, ...rest.slice(0, 1)].join(" ").toLocaleLowerCase())) return false;
+  if (WORKED_WITH_VERBS.has(verb) && WITH.has(bare(rest[0] ?? ""))) return bare(rest[1] ?? "") !== "by";
+  if (!WORKED_ON_VERBS.has(verb) && !/^\p{L}{2,}[^e\P{L}]ed$/u.test(verb)) return false;
+  // "Trained and supervised new hires", not "Trained and certified in CPR".
+  if (WORKED_ON_VERBS.has(verb) && /^(?:and|&)$/iu.test(rest[0] ?? "")) {
+    const second = bare(rest[1] ?? "");
+    if (ALSO_DONE_TO_ME.has(verb) && !DONE_TO_OTHERS.has(second)) return false;
+    return !PASSIVE_VERBS.has(second) && !RECEIVED_VERBS.has(second) && isPastParticiple(second) && opensWithObject(verb, rest.slice(2));
+  }
+  return opensWithObject(verb, rest);
+}
+
 // The words after an added I: an active verb (one -ly adverb may come first), "was" before a
 // passive participle, or am/have/had/"do not", whose own placement the claim grammar checks.
 function verbFollowsI(words: readonly string[]) {
@@ -95,7 +201,7 @@ function verbFollowsI(words: readonly string[]) {
   if (first === "was") return isPassiveParticiple(second, third);
   if (first === "am" || first === "have" || first === "had") return true;
   if (first === "do" || first === "does") return second === "not";
-  return isActiveCoverVerb(first) && second !== "by";
+  return (isActiveCoverVerb(first) || didIt(words.slice(adverb))) && second !== "by";
 }
 
 // Whether the sentence has an I where the verb rule puts one: at its start or after up to three
@@ -121,10 +227,11 @@ export function firstPersonCoverSentence(text: string): string | null {
   let prefix = "";
   let rest = sentence;
   for (let frames = 0; frames <= MAX_FRAMES; frames += 1) {
-    const [verb = "", next = ""] = rest.split(/\s+/u, 2).map(bare);
+    const words = rest.split(/\s+/u);
+    const [verb = "", next = ""] = words.map(bare);
     if (PASSIVE_VERBS.has(verb) && PASSIVE_PREPOSITIONS.has(next)) return `${prefix}I was ${lowerFirst(rest)}`;
     const leading = !prefix && !PASSIVE_VERBS.has(verb) && applicationDocumentFactStartsWithAction(rest);
-    if ((leading || ACTIVE_PAST_VERBS.has(verb)) && next !== "by") return `${prefix}I ${lowerFirst(rest)}`;
+    if ((leading || ACTIVE_PAST_VERBS.has(verb) || didIt(words)) && next !== "by") return `${prefix}I ${lowerFirst(rest)}`;
     const frame = rest.match(FRAME);
     if (!frame) return null;
     prefix += frame[0];

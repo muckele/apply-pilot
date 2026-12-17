@@ -796,10 +796,10 @@ test("a Yes with nothing after it but talk stays out", () => {
 });
 
 test("a long run of letters in a job posting or a saved line is read quickly", () => {
-  for (const piece of ["A", "İ", "Ab ", "Ab, ", "to ", "able to ", "Yes ", "1 a "]) {
+  for (const piece of ["A", "İ", "Éa", "É. ", "Ab ", "Ab, ", "to ", "able to ", "Yes ", "1 a "]) {
     const long = piece.repeat(Math.ceil(4000 / piece.length)), started = performance.now();
     crediting([`Yes, I used Python. ${long}`, long], [long, "Python"]);
-    assert.ok(performance.now() - started < 2000, piece);
+    assert.ok(performance.now() - started < 500, piece);
   }
 });
 

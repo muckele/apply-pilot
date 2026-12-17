@@ -99,8 +99,9 @@ const PERSONAL_WORDS = new RegExp(`(?<![\\p{L}\\p{N}])(?:${[
   "18|21|older|age|salary|pay|compensation|commission|wages?|hourly|vaccin\\p{L}*|immuni[sz]\\p{L}*|booster|covid\\p{L}*|physical(?:ly)?|stand|standing|lift\\p{L}*|pounds|lbs"
 ].join("|")})(?![\\p{L}\\p{N}])|[$£€]\\d|%`, "iu");
 const ASKS_SKILL = /\d\s*\+?\s*(?:years|yrs)['’]?\s+(?:of|as|in|leading|managing|working)\b|\b(?:experienced?|proficien\p{L}*|knowledge|expertise|background\s+in|track\s+record|skills?|skilled|familiar\p{L}*)\b/iu;
-// "Denver, CO" and "Chicago-based" name a place and nothing else.
-const PLACE_ONLY = /^\W*\p{Lu}[\p{L}.]+(?:\s+\p{Lu}[\p{L}.]+){0,2}(?:\s*,\s*\p{Lu}{2}\W*$|-based\W*$)/u;
+// "Denver, CO" and "Chicago-based" name a place and nothing else. Not \W first: it matches "İ" too,
+// and a long word then takes a second to read.
+const PLACE_ONLY = /^[^\p{L}\w]*\p{Lu}[\p{L}.]+(?:\s+\p{Lu}[\p{L}.]+){0,2}(?:\s*,\s*\p{Lu}{2}\W*$|-based\W*$)/u;
 // A posting often joins both ("… communication skills and ability to travel"), so each part is read
 // on its own.
 const NEXT_PART = /[;()]|(?<!\b\p{L})\.\s|(?:,\s*(?:and\s+)?|\s+(?:and|with|plus|&)\s+)(?=(?:(?:strong|excellent|good|great|proven|solid|an?|the|valid)\s+)*(?:able|ability|willing|must|communication|written|verbal|be|have|authori[sz]|eligib|reliable|flexib|availab|experience|driver|right)\p{L}*\b)/iu;
