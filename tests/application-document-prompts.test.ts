@@ -89,7 +89,7 @@ test("cover generation uses an applicant-neutral v14 atomic fact contract", () =
   // employer (Gemini's order when the grouped letter fails a check) and the employer lead lines.
   assert.match(implementation, /validate: \(draft\) => finalizeCoverLetter\(payload, draft\)/);
   const finalizer = source("lib/ai/application-document-quality.ts");
-  assert.match(finalizer, /const value = repairCoverLetterEvidence\(payload, output\);/);
+  assert.match(finalizer, /checkCoverLetter\(payload, output, repairCoverLetterEvidence\(payload, output, options\)\)/);
   assert.match(finalizer, /arrangeCoverLetterByRecord\(payload, value\)/);
   assert.match(finalizer, /const candidates = arranged === value \? \[value\] : \[arranged, value\];/);
   // D033: each one-record paragraph opens with its employer lead line before the checks run.

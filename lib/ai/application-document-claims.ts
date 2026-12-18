@@ -338,6 +338,8 @@ function coverInsertionFailure(
 ): string | null {
   const claimWords = claimTokens(claim, yearRanges);
   const sourceWords = claimTokens(excerpt, yearRanges);
+  const parts = applicationDocumentAtomicStrings(excerpt);
+  const whole = parts.length > 1;
   const optional = (token: string) => coverLetterOptionalWords.has(token);
   // Optional words between consecutive factual words (gap k precedes the k-th factual word).
   const sourceGaps: string[][] = [[]];
@@ -346,6 +348,7 @@ function coverInsertionFailure(
     else sourceGaps.push([]);
   }
   let gap = 0;
+  let addedI = 0;
   for (const [index, token] of claimWords.entries()) {
     if (!optional(token)) {
       gap += 1;
@@ -356,6 +359,9 @@ function coverInsertionFailure(
       sourceGaps[gap]!.splice(existing, 1);
       continue;
     }
+    if (token === "i") addedI += 1;
+    // A whole source sentence of several facts (2026-12-16) takes nothing but an I.
+    if (whole && token !== "i") return "whole_sentence_reworded";
     const next = claimWords[index + 1] ?? "";
     const after = claimWords[index + 2] ?? "";
     if ((token === "am" || token === "is" || token === "are") && !presentSource) return "present_tense_unsupported";
@@ -365,7 +371,17 @@ function coverInsertionFailure(
     }
   }
   const added = claimWords.filter((token) => token === "i").length - sourceWords.filter((token) => token === "i").length;
-  if (added > 1 || (added === 1 && !firstPersonPlaced(claim))) return "first_person_position";
+  if (added > 1 || (added === 1 && !firstPersonPlaced(claim, { present: presentSource }))) return "first_person_position";
+  // That I reads before every later part with no I of its own, so none may be done to the applicant:
+  // in "Trained new hires; promoted to shift lead" it would make the promotion the applicant's doing.
+  if (whole && added === 1 && parts.slice(1).some((part) => {
+    const words = wordsOf(part);
+    return !/\bI\b/u.test(part) && !firstPersonPlaced(`I ${part}`, { present: presentSource }) &&
+      (words.some((word, index) => isPassiveParticiple(word, words[index + 1] ?? "")) || /\b(?:laid off|let go)\b/iu.test(part));
+  })) return "first_person_position";
+  // An I of the fact's own stays where it is: "…sales reps, who I trained" is not "…, who trained".
+  const leftI = sourceGaps.map((gap) => gap.filter((token) => token === "i").length);
+  if (leftI.slice(1).some(Boolean) || (leftI[0]! > 0 && addedI > 0)) return "first_person_position";
   return null;
 }
 
@@ -374,7 +390,7 @@ function coverInsertionFailure(
 function presentTenseSource(ref: string, resolved: unknown, excerpt: string) {
   if (/^(?:resume\.summary|resume\.skills\[\d+\]|profile\.skillsToEmphasize\[\d+\])$/u.test(ref)) return true;
   if (/^resume\.workHistory\[\d+\]$/u.test(ref) && isCurrentWorkRecord(resolved)) return true;
-  return /\b(?:am|is|are)\b/iu.test(excerpt);
+  return applicationDocumentAtomicStrings(excerpt).length === 1 && /\b(?:am|is|are)\b/iu.test(excerpt);
 }
 
 function semanticClauses(value: string) {
@@ -400,6 +416,14 @@ function containsStandaloneEvidence(value: unknown, excerpt: string): boolean {
     return Object.values(value).some((item) => containsStandaloneEvidence(item, excerpt));
   }
   return false;
+}
+
+// Each sentence of a source as the applicant typed it. The fact catalog cuts one at ";" and before a
+// verb ("handled refunds and managed cash drawers"), which can change what it says.
+function sourceSentences(value: unknown) {
+  return primitiveEvidenceTexts(value).flatMap((text) => text.split(/\r?\n/u))
+    .flatMap((line) => [...sentenceSegmenter.segment(normalizeApplicationDocumentSourceLine(line))].map(({ segment }) => segment.trim()))
+    .filter(Boolean);
 }
 
 function containsExactEvidenceLine(value: unknown, line: string): boolean {
@@ -527,7 +551,8 @@ function validateClaimEvidence(
         applicantEvidence.push({
           excerpt,
           contexts: sourceTexts.flatMap((sourceText) => evidenceContexts(sourceText, excerpt)),
-          standalone: containsStandaloneEvidence(resolved, citation.excerpt),
+          standalone: containsStandaloneEvidence(resolved, citation.excerpt) ||
+            (options.coverLetterGrammar === true && sourceSentences(resolved).some((sentence) => standaloneKey(sentence) === standaloneKey(citation.excerpt))),
           eligible: referenceCanSupportApplicantClaim(citation.ref),
           yearRanges: sourceYearRanges(citation.ref, resolved, citation.excerpt),
           presentSource: presentTenseSource(citation.ref, resolved, citation.excerpt)
@@ -804,7 +829,8 @@ function coverSentencesRequiringEvidence(payload: ApplicationDocumentPayload, te
 // Live case 2026-11-06: the first cover letter generated live was rejected whole, after the paid
 // call, because one sentence had no supporting fact. Owner decision the same day (the rule the
 // tailored résumé got): before the unchanged checks run, a sentence that is exactly one source fact
-// is bound to that fact; a claim whose wording fails the truth check is removed with its sentence;
+// is bound to that fact, and since 2026-12-16 one that is a whole source sentence to that sentence;
+// a claim whose wording fails the truth check is otherwise removed with its sentence;
 // any other sentence nothing supports is removed; a claim describing text the letter does not
 // contain is dropped; and an owner-attested fact the letter would miss goes back in verbatim at the
 // end of the last evidence paragraph. Every removal is reported. Citation defects are not touched:
@@ -867,10 +893,16 @@ function wordsOf(value: string) {
 export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   payload: ApplicationDocumentPayload,
   output: T,
-  { addSavedLines = true }: { addSavedLines?: boolean } = {}
+  { addSavedLines = true, keepMore = true }: { addSavedLines?: boolean; keepMore?: boolean } = {}
 ): T {
   const removed: CoverLetterRemoval[] = [];
-  const removedKeys = new Set<string>();
+  // Without keepMore, as before 2026-12-16: no whole sentence is looked for, a cited sentence that
+  // fails is removed, and so is an I added before present work ("I configure …").
+  const addsPresentI = ({ claim, citations }: ApplicationDocumentClaimEvidence) => !keepMore && firstPersonPlaced(claim, { present: true }) &&
+    !firstPersonPlaced(claim) && !citations.some(({ excerpt }) => /\bI\b/u.test(excerpt));
+  const passes = (entry: ApplicationDocumentClaimEvidence) => !addsPresentI(entry) && coverClaimPasses(payload, entry);
+  // Claims whose wording fails for the fact they cite.
+  const failed = new Map<string, CoverLetterRemoval>();
 
   // As the prompt asks: a sentence for an action fact reads in the first person ("Built a
   // dashboard." -> "I built a dashboard."), when the truth check accepts that wording. Owner's
@@ -891,7 +923,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     for (const wording of wordings) {
       if (!wording) continue;
       const candidate = { ...entry, claim: wording };
-      if (coverClaimPasses(payload, candidate)) return candidate;
+      if (passes(candidate)) return candidate;
     }
     return entry;
   };
@@ -912,24 +944,24 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       if (reworded !== own) return reworded;
       // The letter is refused whole for a bullet like "Led by example." without an I
       // (validateCoverLetterWriting), so that one is left out instead.
-      if ((wholeSentence || bullets.has(comparable(source))) && !applicationDocumentFactStartsWithAction(source) && coverClaimPasses(payload, own)) return own;
+      if ((wholeSentence || bullets.has(comparable(source))) && !applicationDocumentFactStartsWithAction(source) && passes(own)) return own;
     }
     return null;
   };
 
   const renamed = new Map<string, string>();
   let claims = output.claimsUsed.flatMap((entry) => {
-    const failure = coverClaimWordingFailure(payload, entry);
+    const failure = coverClaimWordingFailure(payload, entry) ?? (addsPresentI(entry) ? "tense_or_subject" : null);
     if (!failure) return [entry];
     const rewritten = failure === "tense_or_subject" ? salvage(entry) : null;
     if (rewritten) {
       renamed.set(comparable(entry.claim), rewritten.claim);
       return [rewritten];
     }
-    removed.push({ text: entry.claim.trim(), reason: failure });
-    removedKeys.add(comparable(entry.claim));
+    failed.set(comparable(entry.claim), { text: entry.claim.trim(), reason: failure });
     return [];
   });
+  const failedSentences = new Set([...failed.keys()].map(sentenceKey));
   claims = claims.map((entry) => {
     const next = firstPerson(entry);
     if (next === entry) return next;
@@ -943,14 +975,29 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // Employer lead lines (D033) are kept here; the finalizer moves or removes any out of place.
   const exempt = new Set([...getCoverLetterUncitedLines(payload), ...getCoverLetterLeadLines(payload).map((lead) => lead.line)]
     .map(sentenceKey));
-  // A sentence that is exactly one source fact (within the cover-letter claim grammar) is bound to it.
+  // A sentence that is exactly one source fact (within the cover-letter claim grammar) is bound to
+  // it, and so is one that is a whole source sentence of several facts.
+  const companies = (Array.isArray(payload.resume?.workHistory) ? payload.resume.workHistory : []).flatMap((record: { company?: unknown } | null) =>
+    typeof record?.company === "string" && record.company.trim().length >= 2 ? [record.company.trim()] : []);
+  const sources = [...facts, ...keepMore ? [...new Set(facts.map((fact) => fact.ref))].flatMap((ref) =>
+    [...new Set(sourceSentences(resolveReference(payload, ref)))].filter((excerpt) => {
+      // Second review: a later part naming an employer ("…; while at Fabrikam, …") stays cut there,
+      // or the grouping by employer would put the sentences after it under that employer.
+      const parts = applicationDocumentAtomicStrings(excerpt);
+      return parts.length > 1 && !parts.slice(1).some((part) => /^[Aa]t\s+\p{Lu}/u.test(part) || companies.some((company) => containsWhole(part, company)));
+    }).map((excerpt) => ({ ref, excerpt, whole: true }))) : []];
   const bind = (sentence: string) => {
     const sentenceWords = new Set(wordsOf(sentence));
-    for (const fact of facts) {
+    for (const fact of sources) {
       const factWords = wordsOf(fact.excerpt);
       if (!factWords.length || !factWords.every((word) => sentenceWords.has(word))) continue;
       const entry = { claim: sentence, citations: [{ ref: fact.ref, excerpt: fact.excerpt }] };
-      if (coverClaimPasses(payload, entry)) return firstPerson(entry);
+      if (!passes(entry)) continue;
+      const bound = firstPerson(entry);
+      // A whole sentence stays only with an I: as typed without one it reads as a fragment, and the
+      // letter is refused for work said with no I (validateCoverLetterWriting).
+      if ("whole" in fact && !/\bI\b/u.test(bound.claim)) continue;
+      return bound;
     }
     return null;
   };
@@ -969,7 +1016,35 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     return entries.every(Boolean) ? entries as ApplicationDocumentClaimEvidence[] : null;
   };
 
+  const repairSentence = (segment: string) => {
+      const sentence = segment.trim();
+      const trailing = segment.slice(segment.trimEnd().length);
+      const renamedTo = renamed.get(comparable(sentence));
+      if (renamedTo) return `${renamedTo}${trailing}`;
+      if (!sentence || exempt.has(sentenceKey(sentence)) || supported.has(comparable(sentence))) return segment;
+      // Live case 2026-12-16: a claim cites one fact, so a sentence holding two, word for word as the
+      // applicant typed it, failed and was removed. It stays when a source has it whole; it is never
+      // cut, since half of it can say something else.
+      if (!keepMore && failed.has(comparable(sentence))) return "";
+      const cited = failedSentences.has(sentenceKey(sentence));
+      const bound = bind(sentence);
+      if (bound) {
+        claims.push(bound);
+        supported.add(comparable(bound.claim));
+        return `${bound.claim}${trailing}`;
+      }
+      const split = cited && keepMore ? null : splitIntoFacts(sentence);
+      if (split) {
+        claims.push(...split);
+        split.forEach((entry) => supported.add(comparable(entry.claim)));
+        return `${split.map((entry) => entry.claim).join(" ")}${trailing}`;
+      }
+      if (!cited) removed.push({ text: sentence, reason: "no_source_cited" });
+      return "";
+  };
   const lines: string[] = [];
+  const stayed: string[] = [];
+  const dropped = new Set<string>();
   for (const line of output.coverLetter.split(/\r?\n/u)) {
     const trimmed = line.trim();
     if (!trimmed || exempt.has(sentenceKey(trimmed))) {
@@ -977,38 +1052,32 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       continue;
     }
     const kept = [...sentenceSegmenter.segment(trimmed)].map(({ segment }) => {
-      const sentence = segment.trim();
-      const trailing = segment.slice(segment.trimEnd().length);
-      const renamedTo = renamed.get(comparable(sentence));
-      if (renamedTo) return `${renamedTo}${trailing}`;
-      if (!sentence || exempt.has(sentenceKey(sentence)) || supported.has(comparable(sentence))) return segment;
-      if (removedKeys.has(comparable(sentence))) return "";
-      const bound = bind(sentence);
-      if (bound) {
-        claims.push(bound);
-        supported.add(comparable(bound.claim));
-        return `${bound.claim}${trailing}`;
+      const result = repairSentence(segment);
+      if (segment.trim()) {
+        if (result.trim()) stayed.push(sentenceKey(segment));
+        else dropped.add(sentenceKey(segment));
       }
-      const split = splitIntoFacts(sentence);
-      if (split) {
-        claims.push(...split);
-        split.forEach((entry) => supported.add(comparable(entry.claim)));
-        return `${split.map((entry) => entry.claim).join(" ")}${trailing}`;
-      }
-      removed.push({ text: sentence, reason: "no_source_cited" });
-      return "";
+      return result;
     }).join("").replace(/\s{2,}/gu, " ").trim();
     if (kept) lines.push(kept);
   }
+  // A claim that failed is listed once, unless its sentence stayed, as written or with an I, or it
+  // is part of one that did.
+  removed.unshift(...[...new Map([...failed.values()].map((removal) => [sentenceKey(removal.text), removal]))]
+    .flatMap(([key, removal]) => stayed.includes(key) || (!dropped.has(key) && stayed.some((sentence) => containsWhole(sentence, key))) ? [] : [removal]));
   // Live case 2026-11-06 (second attempt): "Do not repeat an applicant fact to fill the letter".
   // Each fact is used once and one job-requirement lead-in at most (the prompt's own limit); a
-  // later repeat is removed, whether Gemini wrote it or the binding above produced it.
+  // later repeat is removed, whether Gemini wrote it or the binding above produced it. So is part of
+  // a sentence the letter has whole.
   const leadIn = /^(?:your posting highlights|the role calls for)\b/iu;
-  const sourceOf = (entry: ApplicationDocumentClaimEvidence) =>
-    entry.citations.map((citation) => `${citation.ref}\n${comparable(citation.excerpt)}`).join("\n");
+  const factsOf = (entry: ApplicationDocumentClaimEvidence) => entry.citations.flatMap((citation) =>
+    applicationDocumentAtomicStrings(citation.excerpt).map((fact) => `${citation.ref}\n${comparable(fact)}`));
   const claimByText = new Map<string, ApplicationDocumentClaimEvidence>();
   for (const entry of claims) if (!claimByText.has(comparable(entry.claim))) claimByText.set(comparable(entry.claim), entry);
-  const usedSources = new Set<string>();
+  const usedFacts = new Set<string>();
+  // A part of a whole sentence, under whichever job: two jobs can list the same words.
+  const partOf = (fact: string) => standaloneKey(fact.slice(fact.indexOf("\n") + 1));
+  const inWhole = new Set(claims.map(factsOf).filter((own) => own.length > 1).flat().map(partOf));
   let leadIns = 0;
   const once = lines.flatMap((line) => {
     const trimmed = line.trim();
@@ -1024,12 +1093,12 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       }
       const entry = claimByText.get(comparable(sentence));
       if (!entry) return segment;
-      const source = sourceOf(entry);
-      if (usedSources.has(source)) {
+      const own = factsOf(entry);
+      if (own.every((fact) => usedFacts.has(fact) || (own.length === 1 && inWhole.has(partOf(fact))))) {
         removed.push({ text: sentence, reason: "repeated_fact" });
         return "";
       }
-      usedSources.add(source);
+      own.forEach((fact) => usedFacts.add(fact));
       return segment;
     }).join("").replace(/\s{2,}/gu, " ").trim();
     return kept ? [kept] : [];
@@ -1053,7 +1122,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
     const text = asSentence(excerpt);
     const claim = /\bI\b/u.test(text) ? text : needsOnlyAnI(text) ? `I ${/^\p{Lu}{2}/u.test(text) ? text : `${text[0]!.toLocaleLowerCase()}${text.slice(1)}`}` : null;
     const entry = claim === null ? null : { claim, citations: [{ ref, excerpt }] };
-    return entry && coverClaimPasses(payload, entry) ? [{ ref, entry }] : [];
+    return entry && passes(entry) ? [{ ref, entry }] : [];
   };
   // What the applicant did, with a number or for a named employer, goes before a line that only
   // repeats the ad's own words; then the words it shares with the requirements decide.
@@ -1134,13 +1203,13 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // without its final period), which covers no sentence.
   const sentences = new Set(coverLetter.split(/\r?\n/u)
     .flatMap((line) => [...sentenceSegmenter.segment(line.trim())].map(({ segment }) => comparable(segment))));
-  const sentenceSources = new Set(claims.filter((entry) => sentences.has(comparable(entry.claim))).map(sourceOf));
-  const listedSources = new Set<string>();
+  const sentenceFacts = new Set(claims.filter((entry) => sentences.has(comparable(entry.claim))).flatMap(factsOf));
+  const listedFacts = new Set<string>();
   claims = claims.filter((entry) => {
-    const source = sourceOf(entry);
-    if (!containsWhole(coverLetter, entry.claim) || listedSources.has(source)) return false;
-    if (sentenceSources.has(source) && !sentences.has(comparable(entry.claim))) return false;
-    listedSources.add(source);
+    const own = factsOf(entry);
+    if (!containsWhole(coverLetter, entry.claim) || own.every((fact) => listedFacts.has(fact))) return false;
+    if (own.every((fact) => sentenceFacts.has(fact)) && !sentences.has(comparable(entry.claim))) return false;
+    own.forEach((fact) => listedFacts.add(fact));
     return true;
   });
   if (coverLetter === output.coverLetter && claims.length === output.claimsUsed.length &&
