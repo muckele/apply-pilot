@@ -126,6 +126,18 @@ test("the landing route renders its content and working conversion links", async
   await page.close();
 });
 
+test("privacy, terms and the extension page open signed out, and fit a phone", async () => {
+  const page = await browser.newPage({ viewport: { width: 375, height: 812 } });
+  for (const [path, heading] of [["/privacy", "Privacy policy"], ["/terms", "Terms of use"], ["/extension", "Add Apply Pilot to Chrome"]]) {
+    const response = await page.goto(`${origin}${path}`, { waitUntil: "domcontentloaded" });
+    assert.equal(response?.status(), 200, path);
+    assert.equal(new URL(page.url()).pathname, path);
+    assert.equal(await page.getByRole("heading", { level: 1 }).innerText(), heading);
+    await assertNoHorizontalOverflow(page, path);
+  }
+  await page.close();
+});
+
 test("signup and login render their distinct Google OAuth presentations", async () => {
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
 
