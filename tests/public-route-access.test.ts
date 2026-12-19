@@ -43,14 +43,14 @@ function restoreEnvironment(name: string, value: string | undefined) {
   }
 }
 
-for (const path of ["/", "/login", "/signup", "/signup?source=landing"]) {
+for (const path of ["/", "/login", "/signup", "/signup?source=landing", "/privacy", "/terms", "/extension"]) {
   test(`anonymous requests pass through for the exact public page ${path}`, () => {
     assertPassThrough(path);
   });
 }
 
 test("public-page descendants remain protected", () => {
-  for (const path of ["/login/", "/login/anything", "/signup/", "/signup/anything"]) {
+  for (const path of ["/login/", "/login/anything", "/signup/", "/signup/anything", "/privacy/anything", "/terms/anything", "/extension/anything"]) {
     assertLoginRedirect(path);
   }
 });

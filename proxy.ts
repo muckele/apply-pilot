@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 // The companion sign-in page and its code exchange must work without a session: they are
 // how the companion's automated window, which Google refuses, gets one.
-const publicPagePaths = new Set(["/", "/login", "/signup", "/companion-sign-in"]);
+const publicPagePaths = new Set(["/", "/login", "/signup", "/companion-sign-in", "/privacy", "/terms", "/extension"]);
 
 const publicApiPrefixes = [
   "/api/auth",

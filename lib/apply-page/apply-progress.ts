@@ -39,6 +39,8 @@ export type ApplyProgressInput = {
   runOutOfDate: boolean;
   /** The employer's form page answered 404 or 410, so Apply can't open it (only the Apply page checks). */
   applyPageGone?: boolean;
+  /** False when the employer's form is on a site the extension can't fill, so nothing promises it will. */
+  siteSupported?: boolean;
   applied: boolean;
 };
 
@@ -60,6 +62,9 @@ const NOW_TEXT: Record<ApplyStepNumber, string> = {
   6: "Confirm what you sent.",
 };
 
+const CANT_FILL_NOW =
+  "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.";
+
 // Step 5's status line, as the run moves while the user is in the employer's tab.
 const FILLING_NOW = "Apply Pilot is filling the employer's form in the other tab.";
 const FILLED_NOW = "Filled. Check the form in the other tab, finish anything left, then press the employer's Submit yourself.";
@@ -78,10 +83,10 @@ const PREPARED_STATES: ReadonlySet<string> = new Set([
   "COMPLETED_BY_USER"
 ]);
 
-function applyStepNow(run: NonNullable<ApplyProgressInput["run"]>): string {
+function applyStepNow(run: NonNullable<ApplyProgressInput["run"]>, siteSupported: boolean): string {
   if (run.state === "READY_FOR_USER_SUBMISSION" || run.companionState === "HUMAN_ONLY") return FILLED_NOW;
   if (run.state === "FILLING") return FILLING_NOW;
-  return NOW_TEXT[5];
+  return siteSupported ? NOW_TEXT[5] : CANT_FILL_NOW;
 }
 
 // A prepared run waiting for Apply whose documents changed since: back to step 4 to prepare again.
@@ -135,7 +140,7 @@ export function deriveApplyProgress(input: ApplyProgressInput): ApplyProgress {
           : current === 4 && preparedButOutOfDate(input)
             ? OUT_OF_DATE_NOW
           : current === 5 && input.run
-            ? applyStepNow(input.run)
+            ? applyStepNow(input.run, input.siteSupported ?? true)
             : current === 1 && input.matchOutOfDate
               ? UPDATE_MATCH_NOW
               : NOW_TEXT[current],

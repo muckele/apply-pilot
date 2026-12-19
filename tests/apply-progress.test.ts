@@ -61,6 +61,14 @@ test("the guide is the one-press flow: six steps, with Apply as step 5 (QA-5)", 
   }
 });
 
+test("on a site Apply Pilot can't fill, step 5 says to copy the answers instead", () => {
+  const run = { state: "READY", companionState: null };
+  const p = derive({ siteSupported: false, run });
+  assert.equal(p.current, 5);
+  assert.equal(p.now, "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.");
+  assert.match(derive({ siteSupported: true, run }).now, /fills itself/);
+});
+
 test("a run prepared with things to check is step 5 too", () => {
   // Prepare commits REVIEW_REQUIRED whenever the plan has evidence gaps; Apply fills it all the same.
   assert.equal(derive({ run: { state: "REVIEW_REQUIRED", companionState: null } }).current, 5);

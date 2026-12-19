@@ -37,15 +37,19 @@ export function PainPointsScreen({
   );
 }
 
-// The extension isn't built yet (QA-4), so this says so plainly and moves on.
+// Optional: Continue works without it, and the link opens in a new tab so the sign-up stays put.
 export function ChromeScreen({ onContinue, controls }: { onContinue: () => void; controls: FrameControls }) {
   return (
     <ScreenFrame
       {...controls}
       question="Add Apply Pilot to Chrome"
-      hint="The Chrome extension that fills employer forms in your own browser isn't ready yet. Until then, each job's Apply page gives you your answers to copy."
+      hint="When you press Apply on a job, the extension fills the employer's form with your answers, on the job sites it supports. You check it and press Submit. It works in Chrome on a computer. You can add it now or later."
       primary={{ label: "Continue", onClick: onContinue }}
-    />
+    >
+      <a className="public-button public-button-secondary" href="/extension" target="_blank" rel="noopener noreferrer">
+        Get the extension
+      </a>
+    </ScreenFrame>
   );
 }
 

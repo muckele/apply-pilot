@@ -1014,6 +1014,12 @@
 .signup-summary { display: grid; gap: 14px; margin: 0; }
 .signup-summary h2 { margin: 0 0 6px; color: var(--public-muted); font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .signup-summary ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: #d4ddd9; }
+.public-text p, .public-text li { color: #c8d0cd; font-size: 16px; line-height: 1.6; }
+.public-text p { margin: 16px 0 0; }
+.public-text h2 { margin: 34px 0 0; color: var(--public-text); font-size: 21px; letter-spacing: -.02em; }
+.public-text ul, .public-text ol { display: grid; gap: 8px; margin: 14px 0 0; padding-left: 22px; list-style: disc; }
+.public-text ol { gap: 14px; list-style: decimal; }
+.public-text a:not(.public-button), .signup-check a { color: var(--public-mint); text-decoration: underline; text-underline-offset: 3px; }
 .signup-resume-text { max-height: 340px; overflow: auto; margin: 0; border: 1px solid var(--public-border); border-radius: 8px; padding: 16px; color: #d4ddd9; background: rgba(3, 13, 10, .6); font: inherit; font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
 
 @media (max-width: 700px) {
