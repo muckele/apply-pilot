@@ -61,6 +61,7 @@ export default async function ApplyJobPage({ params, searchParams }: Props) {
         tailorServer={{ quote: buildDocumentCreationQuote(), generationAvailable: isDocumentGenerationAvailable() }}
         appOrigin={await companionAppOrigin()}
         applyHref={prepare.run ? applyGoHref({ secret: process.env.AUTH_SECRET, userId, runId: prepare.run.id, now: new Date() }) : null}
+        runsLocally={process.env.NODE_ENV !== "production"}
         answeredYes={answeredYes}
       />
     </>

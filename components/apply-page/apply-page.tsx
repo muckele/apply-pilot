@@ -42,6 +42,8 @@ export type ApplyPageProps = {
   appOrigin: string | null;
   /** The ticketed /apply-go link for the prepared run (null when the server can't sign one). */
   applyHref?: string | null;
+  /** The app runs on this computer. Only then does step 5 offer the terminal companion. */
+  runsLocally?: boolean;
   answeredYes?: boolean;
 };
 
@@ -58,7 +60,7 @@ export function matchResultLine(fit: number, confidence: number | null): string 
   return `${head} ${letter === "B" ? B_GRADE_NOTE : NOT_A_GOOD_FIT}`;
 }
 
-export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, answeredYes = false }: ApplyPageProps) {
+export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, runsLocally = false, answeredYes = false }: ApplyPageProps) {
   const [pendingFactChanges, setPendingFactChanges] = useState(false);
   // Pressing Apply also opens "Apply on my own", so the copy-and-paste answers are there without the extension.
   const [applyPressed, setApplyPressed] = useState(false);
@@ -188,15 +190,19 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
           <p className="job-note">Your résumé or cover letter changed after Prepare. Press Prepare again in step 4, then Apply here.</p>
         ) : prepare.run && runState !== null && BROWSER_RUN_STATES.has(runState) ? (
           <>
-            {applyHref ? <ApplyButton href={applyHref} jobId={jobId} onOpened={() => setApplyPressed(true)} /> : null}
             {applyHref ? (
+              <ApplyButton href={applyHref} jobId={jobId} siteSupported={prepare.siteSupported} onOpened={() => setApplyPressed(true)} />
+            ) : runsLocally ? (
+              <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
+            ) : (
+              <p className="job-note">Apply Pilot can&apos;t open this form right now. Use Apply on my own below.</p>
+            )}
+            {applyHref && runsLocally ? (
               <details className="job-disclosure">
                 <summary>Or use the Apply Pilot browser from a terminal</summary>
                 <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
               </details>
-            ) : (
-              <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
-            )}
+            ) : null}
           </>
         ) : (
           <p className="job-note">After Prepare, press Apply here.</p>

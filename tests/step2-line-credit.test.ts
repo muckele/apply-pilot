@@ -275,7 +275,7 @@ test("the job list shows an out-of-date score as out of date", () => {
 test("an out-of-date score keeps step 1 current and says Update my score", () => {
   const progress = applyProgressFromFacts({
     hasMasterResume: true, estimateBasis: "OUT_OF_DATE", application: null,
-    documents: { resume: "none", cover: "none" }, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false
+    documents: { resume: "none", cover: "none" }, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false, applyHost: null
   });
   assert.equal(progress.current, 1);
   assert.equal(progress.now, "Update my score");

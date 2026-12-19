@@ -13,6 +13,7 @@ import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
 import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
 import { buildReadyList, type ReadyLine } from "@/lib/apply-page/ready-list";
+import { isSupportedApplicationHost } from "@/lib/browser-extension/targets";
 import type { FitEstimateBasis } from "@/lib/jobs/fit-estimate";
 import type { JobDetail } from "@/lib/jobs/job-detail";
 import { prisma } from "@/lib/prisma";
@@ -33,6 +34,8 @@ export type ApplyProgressFacts = {
   run: { state: string } | null;
   /** The prepared run's documents changed after Prepare (preparedRunOutOfDate). */
   runOutOfDate: boolean;
+  /** The host Apply opens: the run's once one exists, else the job's apply link. */
+  applyHost: string | null;
 };
 
 export type AttachedDocuments = { resume: AttachedDocument; cover: AttachedDocument };
@@ -56,6 +59,7 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
     automationAvailable: facts.automationAvailable,
     run: facts.run ? { state: facts.run.state, companionState: null } : null,
     runOutOfDate: facts.runOutOfDate,
+    siteSupported: isSupportedApplicationHost(facts.applyHost ?? ""),
     applied: facts.application ? !NOT_APPLIED_STATUSES.has(facts.application.status) : false
   };
 }
@@ -64,6 +68,8 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
 export type PrepareStepState = {
   /** The run's host once a run exists, else the host the job's apply link gives ("" when none is usable). */
   applyHost: string;
+  /** The extension can fill forms on that host. */
+  siteSupported: boolean;
   readyList: ReadyLine[];
   fillMode: AutomationPolicyDto["mode"];
   run: { id: string; state: string; blockingReason: string | null; errorCategory: string | null } | null;
@@ -94,6 +100,7 @@ export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState
   const applyHost = facts.run?.applyHost ?? facts.jobApplyHost ?? "";
   return {
     applyHost,
+    siteSupported: isSupportedApplicationHost(applyHost),
     fillMode: facts.policy.mode,
     run: facts.run
       ? { id: facts.run.id, state: facts.run.state, blockingReason: facts.run.blockingReason, errorCategory: facts.run.errorCategory }
@@ -177,7 +184,8 @@ async function loadProgressFacts(userId: string, detail: JobDetail) {
     coverRequired: policy.coverLetterRequired,
     automationAvailable: isApplicationAutomationEnabled(),
     run,
-    runOutOfDate
+    runOutOfDate,
+    applyHost: run?.applyHost ?? detail.applyHost
   };
   return { documents, policy, run, runOutOfDate, progress: applyProgressFromFacts(progressFacts), progressInput: applyProgressInputFromFacts(progressFacts) };
 }
