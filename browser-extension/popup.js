@@ -3,7 +3,19 @@
 const PANEL_CHANNEL = "apply-pilot-panel/v1";
 const byId = (id) => document.getElementById(id);
 const panels = ["job", "settings"];
+const WENT_WRONG = "Something went wrong in Apply Pilot. Wait a minute, then try again.";
 let savedJobPath = null;
+
+// An error whose words are meant for the user. Any other (Chrome's own, say) reads as WENT_WRONG.
+class PlainError extends Error {
+  constructor(message, code = null) {
+    super(message);
+    this.code = code;
+  }
+}
+
+const plainMessage = (error) => (error instanceof PlainError ? error.message : WENT_WRONG);
+const showError = (error) => setStatus(plainMessage(error), true);
 
 function setStatus(message, isError = false) {
   const status = byId("status");
@@ -21,11 +33,7 @@ function selectPanel(name) {
 
 async function ask(request) {
   const response = await chrome.runtime.sendMessage({ channel: PANEL_CHANNEL, ...request });
-  if (response && response.error) {
-    const error = new Error(response.message || response.error);
-    error.code = response.error;
-    throw error;
-  }
+  if (response && response.error) throw new PlainError(response.message || WENT_WRONG, response.error);
   return response;
 }
 
@@ -125,11 +133,12 @@ function extractJobFromPage() {
 async function extractActiveJob() {
   setStatus("Reading the active tab...");
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id || !tab.url || !/^https?:/.test(tab.url)) throw new Error("Open a public HTTP or HTTPS job page first.");
-
-  const results = await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractJobFromPage });
-  const job = results[0]?.result;
-  if (!job) throw new Error("No job information could be read from this page.");
+  // Chrome refuses some pages (its own, the Web Store): those can't be read either.
+  const results = tab?.id && /^https?:/.test(tab.url || "")
+    ? await chrome.scripting.executeScript({ target: { tabId: tab.id }, func: extractJobFromPage }).catch(() => null)
+    : null;
+  const job = results?.[0]?.result;
+  if (!job) throw new PlainError("Apply Pilot can't read this page. Open a job post in this tab, then try again.");
 
   byId("title").value = job.title || "";
   byId("company").value = job.company || "";
@@ -163,8 +172,7 @@ async function saveJob(event) {
         datePosted: byId("date-posted").value || undefined,
         salaryMin: byId("salary-min").value ? Number(byId("salary-min").value) : undefined,
         salaryMax: byId("salary-max").value ? Number(byId("salary-max").value) : undefined,
-        description: byId("description").value,
-        runMatch: byId("run-match").checked
+        description: byId("description").value
       }
     });
     savedJobPath = json.path;
@@ -175,55 +183,67 @@ async function saveJob(event) {
   }
 }
 
-async function showConnection() {
-  const status = await ask({ request: "STATUS" });
-  byId("app-url").value = status.appOrigin;
-  byId("connection").textContent = status.connected
-    ? `Connected to ${status.appOrigin}.`
-    : `Not connected to ${status.appOrigin} yet.`;
-  return status;
+// What Setup says about the connection, and the one button that goes with it.
+function showConnection(message, button) {
+  byId("connection").textContent = message;
+  for (const id of ["open-app", "connect", "sign-out"]) byId(id).classList.toggle("hidden", id !== button);
 }
 
+function showConnected() {
+  showConnection("Connected. Press Apply on a job's Apply page and the form fills itself.", "sign-out");
+}
+
+function showTryAgain(error) {
+  byId("connect").textContent = "Try again";
+  showConnection(plainMessage(error), "connect");
+}
+
+// Signs the extension in from this browser's own Apply Pilot session.
 async function connect() {
-  setStatus("Connecting...");
+  showConnection("Connecting to Apply Pilot…", null);
   try {
     await ask({ request: "CONNECT" });
-    byId("open-app").classList.add("hidden");
-    await showConnection();
-    setStatus("Connected. Press Apply on a job's Apply page and the form fills itself.");
+    showConnected();
+    return true;
   } catch (error) {
-    if (error.code === "SIGNED_OUT") {
-      byId("open-app").classList.remove("hidden");
-      throw new Error("Sign in to Apply Pilot in this browser first, then press Connect again.");
-    }
-    throw error;
+    if (error.code === "SIGNED_OUT") showConnection("Sign in to Apply Pilot in this browser, then open this again.", "open-app");
+    else showTryAgain(error);
+    return false;
   }
+}
+
+function showSignedOut() {
+  byId("connect").textContent = "Connect";
+  showConnection("The extension is signed out. It connects again when you press Connect, save a job or press Apply.", "connect");
+}
+
+async function openInApplyPilot(path) {
+  const { appOrigin } = await ask({ request: "STATUS" });
+  await chrome.tabs.create({ url: `${appOrigin}${path}` });
 }
 
 async function initialize() {
   for (const panel of panels) byId(`${panel}-tab`).addEventListener("click", () => selectPanel(panel));
-  byId("extract").addEventListener("click", () => extractActiveJob().catch((error) => setStatus(error.message, true)));
-  byId("job-form").addEventListener("submit", (event) => saveJob(event).catch((error) => setStatus(error.message, true)));
-  byId("connect").addEventListener("click", () => connect().catch((error) => setStatus(error.message, true)));
-  byId("sign-out").addEventListener("click", () => ask({ request: "SIGN_OUT" })
-    .then(showConnection)
-    .then(() => setStatus("This browser is signed out of the extension."))
-    .catch((error) => setStatus(error.message, true)));
+  byId("extract").addEventListener("click", () => extractActiveJob().catch(showError));
+  byId("job-form").addEventListener("submit", (event) => saveJob(event).catch(showError));
+  byId("connect").addEventListener("click", connect);
+  byId("sign-out").addEventListener("click", () => ask({ request: "SIGN_OUT" }).then(showSignedOut).catch(showError));
   byId("save-origin").addEventListener("click", () => ask({ request: "SET_APP_ORIGIN", appOrigin: byId("app-url").value.trim().replace(/\/$/, "") })
-    .then(showConnection)
-    .then(() => setStatus("Address saved. Press Connect."))
-    .catch((error) => setStatus(error.message, true)));
-  byId("open-app").addEventListener("click", async () => {
-    const { appOrigin } = await ask({ request: "STATUS" });
-    await chrome.tabs.create({ url: `${appOrigin}/login` });
-  });
-  byId("open-job").addEventListener("click", async () => {
-    const { appOrigin } = await ask({ request: "STATUS" });
-    if (savedJobPath) await chrome.tabs.create({ url: `${appOrigin}${savedJobPath}` });
-  });
+    .then(connect)
+    .catch(showError));
+  byId("open-app").addEventListener("click", () => openInApplyPilot("/login").catch(showError));
+  byId("open-job").addEventListener("click", () => openInApplyPilot(savedJobPath).catch(showError));
 
-  const status = await showConnection();
-  selectPanel(status.connected ? "job" : "settings");
+  const status = await ask({ request: "STATUS" });
+  byId("app-url").value = status.appOrigin;
+  byId("address").classList.toggle("hidden", !status.development);
+  if (status.connected) return showConnected();
+  if (status.signedOut) showSignedOut();
+  else if (await connect()) return;
+  selectPanel("settings");
 }
 
-initialize().catch((error) => setStatus(error.message, true));
+initialize().catch((error) => {
+  showTryAgain(error);
+  selectPanel("settings");
+});

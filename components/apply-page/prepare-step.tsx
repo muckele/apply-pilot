@@ -59,7 +59,7 @@ const REPORTED_AI_BLOCKS: ReadonlySet<string> = new Set([
   "AI_BUDGET_EXCEEDED", "AI_REQUEST_COST_LIMIT", "AI_COST_CONFIRMATION_REQUIRED", "AI_DUPLICATE_IN_PROGRESS"
 ]);
 const NO_LINK = "This job has no secure (https) application link, so Apply Pilot can't prepare it. You can still apply on your own.";
-const OUT_OF_DATE = "Your résumé or cover letter changed after this application was prepared. Prepare again so Apply uses the ones attached now.";
+const OUT_OF_DATE = "Your résumé, cover letter or this job's link changed after this application was prepared. Prepare again so Apply uses the current ones.";
 const NOT_CANCELLED = "The earlier preparation wasn't cancelled, so nothing was prepared. The page is refreshing; then try again.";
 const CANCEL_UNCONFIRMED = "Cancelling the earlier preparation wasn't confirmed, so nothing new was prepared. The page is refreshing; then try again.";
 

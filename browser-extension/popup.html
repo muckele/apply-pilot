@@ -46,24 +46,22 @@
           </div>
           <label>Salary maximum<input id="salary-max" type="number" min="0" step="1000" /></label>
           <label>Job description<textarea id="description" rows="10" maxlength="50000" required></textarea></label>
-          <label class="check"><input id="run-match" type="checkbox" /> Run AI match after saving</label>
           <button id="save" class="primary full" type="submit">Save reviewed job</button>
         </form>
         <button id="open-job" class="secondary full hidden" type="button">Open the saved job in Apply Pilot</button>
       </section>
 
       <section id="settings-panel" class="panel">
-        <p id="connection" class="hint">Checking the connection…</p>
-        <p class="hint">Sign in to Apply Pilot in this Chrome window, then press Connect. There is no code to copy: the extension signs itself in from your Apply Pilot session, for 8 hours at a time.</p>
-        <button id="connect" class="primary full" type="button">Connect</button>
-        <button id="open-app" class="secondary full hidden" type="button">Open Apply Pilot to sign in</button>
-        <details class="advanced">
-          <summary>Apply Pilot address</summary>
+        <p id="connection" class="hint">Connecting to Apply Pilot…</p>
+        <button id="open-app" class="primary full hidden" type="button">Sign in to Apply Pilot</button>
+        <button id="connect" class="primary full hidden" type="button">Connect</button>
+        <button id="sign-out" class="secondary full hidden" type="button">Sign this browser out</button>
+        <details id="address" class="advanced hidden">
+          <summary>Apply Pilot address (for development)</summary>
           <label>Address<input id="app-url" type="url" placeholder="https://apply-pilot-sepia.vercel.app" /></label>
           <p class="hint">Apply Pilot itself, or Apply Pilot running on this computer (http://localhost:3000).</p>
           <button id="save-origin" class="secondary full" type="button">Use this address</button>
         </details>
-        <button id="sign-out" class="secondary full" type="button">Sign this browser out</button>
       </section>
 
       <p id="status" role="status" aria-live="polite"></p>

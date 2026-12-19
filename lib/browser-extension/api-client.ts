@@ -48,6 +48,10 @@ async function errorFrom(response: Response): Promise<ExtensionApiError> {
   );
 }
 
+// The server answers 401 both to a signed-out browser and to an account that isn't on the invite
+// list, and tells them apart only in words (lib/user-context.ts; a test keeps the two in step).
+const NOT_INVITED_ANSWER = "Account is not approved for this private deployment";
+
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 
@@ -59,15 +63,25 @@ export function createExtensionApiClient(input: Readonly<{
   if (!isAllowedAppOrigin(input.appOrigin)) throw new Error("Unsupported Apply Pilot origin.");
   const origin = input.appOrigin;
 
+  // fetch rejects only when no answer came back: offline, or Apply Pilot couldn't be reached.
+  async function call(url: string, init: RequestInit): Promise<Response> {
+    try {
+      return await input.fetch(url, init);
+    } catch {
+      throw new ExtensionApiError(0, "UNREACHABLE", "Apply Pilot couldn't be reached.");
+    }
+  }
+
   async function mintToken(): Promise<string> {
-    const response = await input.fetch(`${origin}/api/browser-extension/session`, {
+    const response = await call(`${origin}/api/browser-extension/session`, {
       method: "POST",
       credentials: "include",
       cache: "no-store",
       redirect: "error"
     });
     if (response.status === 401) {
-      throw new ExtensionApiError(401, "SIGNED_OUT", "Sign in to Apply Pilot in this browser.");
+      const { message } = await errorFrom(response);
+      throw new ExtensionApiError(401, message === NOT_INVITED_ANSWER ? "NOT_INVITED" : "SIGNED_OUT", message);
     }
     if (!response.ok) throw await errorFrom(response);
     const body = await response.json() as { token?: unknown; expiresAt?: unknown };
@@ -79,7 +93,7 @@ export function createExtensionApiClient(input: Readonly<{
   }
 
   async function send(token: string, method: string, path: string, body?: unknown, extraHeaders: Record<string, string> = {}): Promise<Response> {
-    return input.fetch(`${origin}${path}`, {
+    return call(`${origin}${path}`, {
       method,
       credentials: "omit",
       cache: "no-store",
@@ -117,10 +131,23 @@ export function createExtensionApiClient(input: Readonly<{
       await input.tokenStore.clear();
       if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => undefined);
     },
-    captureJob: (job: Record<string, unknown>) =>
-      request<{ job: { title: string; company: string }; path: string }>("POST", "/api/browser-capture", job),
-    applies: (runId: string, ticket: string) =>
-      request<{ run: ArmedRun }>("POST", "/api/browser-extension/applies", { runId, ticket }),
+    // The token may be from before the website changed accounts. A saved job goes to whoever is
+    // signed in there now, so each save signs in afresh.
+    async captureJob(job: Record<string, unknown>) {
+      await mintToken();
+      return request<{ job: { title: string; company: string }; path: string }>("POST", "/api/browser-capture", job);
+    },
+    // An application that isn't the token's account's may be the signed-in one's: ask once more as them.
+    async applies(runId: string, ticket: string) {
+      const press = () => request<{ run: ArmedRun }>("POST", "/api/browser-extension/applies", { runId, ticket });
+      try {
+        return await press();
+      } catch (error) {
+        if (!(error instanceof ExtensionApiError) || error.code !== "RUN_NOT_FOUND") throw error;
+        await mintToken();
+        return press();
+      }
+    },
     getRun: (runId: string) => request<{ run: { state: string; stateVersion: number } }>("GET", run(runId)),
     publishInspection: (runId: string, body: {
       expectedStateVersion: number;

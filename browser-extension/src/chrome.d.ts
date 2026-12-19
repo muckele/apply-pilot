@@ -6,6 +6,9 @@ declare namespace chrome {
     type MessageSender = { id?: string; tab?: tabs.Tab; frameId?: number; url?: string; origin?: string; documentId?: string };
     function sendMessage(message: unknown): Promise<unknown>;
     function getURL(path: string): string;
+    function getPlatformInfo(): Promise<unknown>;
+    function getManifest(): { host_permissions?: string[] };
+    const onInstalled: { addListener(callback: (details: { reason: string }) => void): void };
     const onMessage: {
       addListener(
         callback: (message: unknown, sender: MessageSender, sendResponse: (response: unknown) => void) => boolean | void
@@ -32,7 +35,7 @@ declare namespace chrome {
   }
   namespace storage {
     type Area = {
-      get(keys: string | string[]): Promise<Record<string, unknown>>;
+      get(keys: string | string[] | null): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
       remove(keys: string | string[]): Promise<void>;
     };

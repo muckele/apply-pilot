@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { isDevelopmentCopy, isSelectableAppOrigin } from "@/lib/browser-extension/app-origin";
 import { createExtensionApiClient, isAllowedAppOrigin } from "@/lib/browser-extension/api-client";
 
 function memoryStore(initial: string | null = null) {
@@ -77,6 +78,44 @@ test("re-mints once after a 401, then gives up", async () => {
   ]);
 });
 
+// A signed out of the website and B signed in, while the extension still held A's token.
+test("after the website's account changes, Apply and Save both use the account signed in now", async () => {
+  const calls: string[] = [];
+  const client = (store: ReturnType<typeof memoryStore>) => createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: store,
+    fetch: async (url, init) => {
+      const bearer = (init.headers as Record<string, string> | undefined)?.authorization ?? "";
+      calls.push(`${url.slice(url.lastIndexOf("/") + 1)} ${bearer}`.trim());
+      if (url.endsWith("/session")) return json(201, { token: "jmc_b", expiresAt: "2026-12-01T20:00:00.000Z" });
+      if (url.endsWith("/browser-capture")) return json(201, { job: { title: "T", company: "C" }, path: "/jobs/1" });
+      return bearer === "Bearer jmc_b" ? json(200, { run: { id: "r" } }) : json(404, { error: "no", code: "RUN_NOT_FOUND" });
+    }
+  });
+  const store = memoryStore("jmc_a");
+  assert.deepEqual(await client(store).applies("clz8w7m9a0002qwer1234tyui", "t"), { run: { id: "r" } });
+  assert.deepEqual(calls.splice(0), ["applies Bearer jmc_a", "session", "applies Bearer jmc_b"]);
+  assert.equal(store.peek(), "jmc_b");
+
+  await client(memoryStore("jmc_a")).captureJob({ title: "T" });
+  assert.deepEqual(calls.splice(0), ["session", "browser-capture Bearer jmc_b"]);
+});
+
+test("an application that isn't in the signed-in account is refused after one fresh sign-in", async () => {
+  let sent = 0;
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_a"),
+    fetch: async (url) => {
+      if (url.endsWith("/session")) return json(201, { token: "jmc_b", expiresAt: "2026-12-01T20:00:00.000Z" });
+      sent += 1;
+      return json(404, { error: "no", code: "RUN_NOT_FOUND" });
+    }
+  });
+  await assert.rejects(client.applies("clz8w7m9a0002qwer1234tyui", "t"), { code: "RUN_NOT_FOUND" });
+  assert.equal(sent, 2);
+});
+
 test("a signed-out browser is reported as SIGNED_OUT, and API errors keep their code", async () => {
   const signedOut = createExtensionApiClient({
     appOrigin: "http://localhost:3000",
@@ -91,6 +130,29 @@ test("a signed-out browser is reported as SIGNED_OUT, and API errors keep their 
     fetch: async () => json(403, { error: "Fill is not allowed by the current automation policy.", code: "FILL_POLICY_DENIED" })
   });
   await assert.rejects(gated.acquireFill("clz8w7m9a0002qwer1234tyui", 3), { status: 403, code: "FILL_POLICY_DENIED" });
+});
+
+// lib/user-context.ts answers 401 to both, and only its words tell them apart.
+test("an account that isn't invited is told apart from a signed-out browser", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const notInvited = "Account is not approved for this private deployment";
+  assert.ok((await readFile("lib/user-context.ts", "utf8")).includes(`new UnauthorizedError("${notInvited}")`), "the server still says it this way");
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore(),
+    fetch: async () => json(401, { error: notInvited })
+  });
+  await assert.rejects(client.mintToken(), { status: 401, code: "NOT_INVITED" });
+});
+
+test("a request that never reached Apply Pilot has its own code, never the browser's words", async () => {
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async () => { throw new TypeError("Failed to fetch"); }
+  });
+  await assert.rejects(client.getRun("clz8w7m9a0002qwer1234tyui"), { name: "ExtensionApiError", code: "UNREACHABLE" });
+  await assert.rejects(client.mintToken(), { name: "ExtensionApiError", code: "UNREACHABLE" });
 });
 
 test("completion is the user's own attestation", async () => {
@@ -205,4 +267,19 @@ test("the form read carries the Apply press's ticket, which is the consent to dr
   assert.equal((publishes[0].init.headers as Record<string, string>)["x-apply-ticket"], "1767225600.ticket");
   assert.equal("x-apply-ticket" in (publishes[1].init.headers as Record<string, string>), false);
   assert.equal(JSON.parse(String(publishes[0].init.body)).applyTicket, undefined);
+});
+
+// The packaging step drops "http://localhost/*" from the Chrome Web Store copy's manifest.
+test("only an unpacked development copy can be pointed at Apply Pilot on this computer", () => {
+  const unpacked = { host_permissions: ["https://apply-pilot-sepia.vercel.app/*", "http://localhost/*"] };
+  const store = { host_permissions: ["https://apply-pilot-sepia.vercel.app/*"] };
+  assert.equal(isDevelopmentCopy(unpacked), true);
+  assert.equal(isDevelopmentCopy(store), false);
+  assert.equal(isDevelopmentCopy({}), false);
+  assert.equal(isSelectableAppOrigin("http://localhost:3000", unpacked), true);
+  assert.equal(isSelectableAppOrigin("http://localhost:3000", store), false);
+  for (const copy of [unpacked, store]) {
+    assert.equal(isSelectableAppOrigin("https://apply-pilot-sepia.vercel.app", copy), true);
+    assert.equal(isSelectableAppOrigin("https://evil.example", copy), false);
+  }
 });

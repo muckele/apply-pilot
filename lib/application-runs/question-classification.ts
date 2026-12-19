@@ -67,7 +67,7 @@ export type ApplicationAnswerDispositionReason =
 //    question asked the other way round ("Can you work without sponsorship?") is never answered
 //    from the saved yes or no. Older readings go stale and are read again, now with the
 //    react-select marker.
-export const CLASSIFIER_VERSION = 7 as const;
+export const CLASSIFIER_VERSION = 8 as const;
 
 type ClassifierFieldType =
   | "TEXT"
@@ -4803,6 +4803,13 @@ function hasLocationContextRisk(input: ClassificationInput): boolean {
     (help.length > 0 && !isLocationFormatContext(help));
 }
 
+// Version 8 (security review, 2026-12-18): a link asked for beside somebody else's name ("Professional
+// reference", "Who referred you?") is that person's, as their email already was. One word is enough.
+function isSomebodyElsesLink(input: ClassificationInput): boolean {
+  return [input.question, input.sectionHeading, input.helpText].some((words) =>
+    tokenize(words).some((token) => isNonApplicantOwnerToken(token, [...SAVED_ANSWER_NON_APPLICANT_OWNERS, "referred"])));
+}
+
 function classifyProjectedApplicationQuestion(input: ClassificationInput): ClassificationResult {
   const result = classifyProjectedApplicationQuestionUnchecked(input);
   // Version 7 (security review note): a Country question whose help or heading is about moving or
@@ -4811,7 +4818,9 @@ function classifyProjectedApplicationQuestion(input: ClassificationInput): Class
   return (result.semanticFieldKey === "contact.location" || result.semanticFieldKey === "contact.address.country") &&
     hasLocationContextRisk(input)
     ? ambiguousMatch()
-    : result;
+    : result.classification === "PROFESSIONAL_LINK" && isSomebodyElsesLink(input)
+      ? ambiguousMatch()
+      : result;
 }
 
 function classifyProjectedApplicationQuestionUnchecked(input: ClassificationInput): ClassificationResult {

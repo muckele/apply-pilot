@@ -13,9 +13,9 @@ export const EXTENSION_TOKEN_SCOPES = ["JOB_CAPTURE", APPLICATION_RUN_FILL_SCOPE
 export const EXTENSION_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 export const MAX_ACTIVE_EXTENSION_TOKENS = 3;
 
-// Derived from the public `key` in browser-extension/manifest.json (a test checks it), so the
-// unpacked self-beta keeps one ID on every machine. The Chrome Web Store ID (QA-6) is added
-// through APPLY_PILOT_EXTENSION_IDS.
+// Derived from the public `key` in browser-extension/manifest.json (a test checks it), so a copy
+// installed by hand keeps one ID on every machine. The Chrome Web Store gives its copy another
+// ID, added through APPLY_PILOT_EXTENSION_IDS before anyone can sign in from it.
 export const UNPACKED_EXTENSION_ID = "pjhmhcgokpjogapiojdkeiljjifecnhd";
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;

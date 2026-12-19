@@ -89,6 +89,24 @@ export function parseExecutionTargetUrl(value: string): ExecutionTarget | null {
   return { url, host };
 }
 
+const RETIRED_GREENHOUSE_HOST = "boards.greenhouse.io";
+const CURRENT_GREENHOUSE_HOST = "job-boards.greenhouse.io";
+
+// The form a job's own link leads to today. Greenhouse still lists jobs under its old board
+// address and redirects each one to the same path on its new one (checked 2026-12-18), so a run
+// aimed at the old address would never match the page that opens. Everything after this stays
+// exact: the run, the allowed host and the page must all be this one address.
+export function parseJobApplicationTarget(value: string): ExecutionTarget | null {
+  const target = parseExecutionTargetUrl(value);
+  if (
+    target === null || target.host !== RETIRED_GREENHOUSE_HOST || target.url.port !== "" ||
+    !/^\/[A-Za-z0-9_-]+\/jobs\/\d+\/?$/.test(target.url.pathname)
+  ) return target;
+  const current = new URL(target.url.toString());
+  current.hostname = CURRENT_GREENHOUSE_HOST;
+  return parseExecutionTargetUrl(current.toString());
+}
+
 // ---------------------------------------------------------------------------
 // C. Label-boundary matching (exact or subdomain; never substring/wildcard)
 // ---------------------------------------------------------------------------
@@ -115,7 +133,12 @@ export type HostPolicy = {
 
 export function isHostBlocked(host: string, policy: Pick<HostPolicy, "blockedHosts">): boolean {
   const normalizedHost = normalizeHostname(host);
-  return isProhibitedJobBoardHost(normalizedHost) || isHostInPolicyList(normalizedHost, policy.blockedHosts);
+  // Greenhouse's two addresses open the same form, so blocking either one blocks both.
+  const addresses = normalizedHost === RETIRED_GREENHOUSE_HOST || normalizedHost === CURRENT_GREENHOUSE_HOST
+    ? [RETIRED_GREENHOUSE_HOST, CURRENT_GREENHOUSE_HOST]
+    : [normalizedHost];
+  return addresses.some((address) =>
+    isProhibitedJobBoardHost(address) || isHostInPolicyList(address, policy.blockedHosts));
 }
 
 export function isHostAllowedForExecution(host: string, policy: HostPolicy): boolean {

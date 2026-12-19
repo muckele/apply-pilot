@@ -416,6 +416,14 @@ function installProtectedBrowserWorld(input: Readonly<{
       const token = raw.trim().toLowerCase();
       return token.length > 0 ? token : null;
     }][0];
+    // Lever's hosted application pages. Their markup ties almost no question to its control, so on
+    // these hosts only the reader uses Lever's own question boxes (leverQuestion), and the writer
+    // sends the change event Lever's own script listens for.
+    const isLeverPage = [(): boolean => {
+      const location = protectedWindow.location;
+      return location.protocol === "https:" &&
+        (location.hostname === "jobs.lever.co" || location.hostname === "jobs.eu.lever.co");
+    }][0];
     const reportedRequired = [(context: OperationContext, element: Element): boolean =>
       element.hasAttribute("required") || ariaTokenFor(context, element, "aria-required") === "true"][0];
     const isNativeCustomCombobox = [(context: OperationContext, element: Element): boolean => {
@@ -1185,13 +1193,14 @@ function installProtectedBrowserWorld(input: Readonly<{
         field: RawField;
         control: Element;
         choices: Element[];
-        section: HTMLFieldSetElement | null;
+        section: Element | null;
       };
 
       const encoder = new TextEncoder();
       const semanticReferenceIds = new Set<string>();
       const nativeLabelControls = new Set<Element>();
-      const nativeLabels = new Set<HTMLLabelElement>();
+      // Labels, and on Lever the .application-label that asks the question.
+      const nativeLabels = new Set<Element>();
       const documentLabels: HTMLLabelElement[] = [];
       const exceedsCodePointLimit = [(value: string, maximum: number): boolean => {
         let count = 0;
@@ -1316,7 +1325,12 @@ function installProtectedBrowserWorld(input: Readonly<{
         nearestSection(control, form) ?? semanticGroup(control)][0];
 
       const isVisible = [(element: Element): boolean => {
+        // No box, no need to look further up: a closed dropdown's options cost one step each. Text that
+        // runs over many lines has a box for each, and the browser's work to list them is paid for.
         if (!element.isConnected) return false;
+        const boxes = element.getClientRects().length;
+        if (boxes === 0) return false;
+        charge(context, boxes - 1);
         let current: Node | null | false = element;
         while (current && current !== document) {
           charge(context);
@@ -1334,14 +1348,18 @@ function installProtectedBrowserWorld(input: Readonly<{
           ) return false;
           current = composedParent(current);
         }
-        if (current !== document) return false;
-        return element.getClientRects().length > 0;
+        return current === document;
       }][0];
       const isEffectivelyDisabled = [(element: Element): boolean => element.matches(":disabled")][0];
       const inputKind = [(input: HTMLInputElement): string => input.type.toLowerCase()][0];
+      // Read once per reading: every question with choices compares its name with every other choice's.
+      const groupingNames = new Map<HTMLInputElement, string>();
       const groupingName = [(input: HTMLInputElement): string => {
+        const known = groupingNames.get(input);
+        if (known !== undefined) return known;
         const value = input.getAttribute("name") ?? "";
         chargeString(context, value);
+        groupingNames.set(input, value);
         return value;
       }][0];
       const isIgnoredInput = [(input: HTMLInputElement): boolean =>
@@ -1363,6 +1381,10 @@ function installProtectedBrowserWorld(input: Readonly<{
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           charge(context);
           if (node instanceof Element) visit(node);
+          // An option that holds one piece of text is one step, not two: a school list can have
+          // thousands. Anything else inside an option is walked as usual.
+          const only = node instanceof HTMLOptionElement ? node.firstChild : null;
+          if (only !== null && only.nodeType === 3 && only.nextSibling === null) walker.currentNode = only;
         }
       }][0];
       const obviousInteractionRoles = new Set([
@@ -1466,19 +1488,35 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         return null;
       }][0];
+      // Each <label for> with the control it names, worked out once per reading, after the walk that
+      // found every label: asking every label again for every field spent most of a long form's
+      // work budget (Stripe and Coinbase, 2026-12-18).
+      let labelsByControl: Map<Element, HTMLLabelElement[]> | null = null;
+      const explicitLabelsOf = [(control: Element): readonly HTMLLabelElement[] => {
+        if (labelsByControl === null) {
+          labelsByControl = new Map<Element, HTMLLabelElement[]>();
+          for (const label of documentLabels) {
+            charge(context);
+            const named = label.hasAttribute("for") ? meteredNativeLabelControl(context, label) : null;
+            if (named === null) continue;
+            const labels = labelsByControl.get(named);
+            if (labels) labels.push(label);
+            else labelsByControl.set(named, [label]);
+          }
+        }
+        return labelsByControl.get(control) ?? [];
+      }][0];
       const questionFor = [(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): string | null => {
         nativeLabelControls.add(control);
         let explicit: string | null = null;
-        for (const label of documentLabels) {
+        for (const label of explicitLabelsOf(control)) {
           charge(context);
-          if (label.hasAttribute("for") && meteredNativeLabelControl(context, label) === control) {
-            nativeLabels.add(label);
-            explicit = appendJoinedText(
-              explicit,
-              boundedElementText(label, limits.text.question),
-              limits.text.question
-            );
-          }
+          nativeLabels.add(label);
+          explicit = appendJoinedText(
+            explicit,
+            boundedElementText(label, limits.text.question),
+            limits.text.question
+          );
         }
         if (explicit) return explicit;
         const wrapper = wrappingLabel(control);
@@ -1489,6 +1527,292 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         return ariaReferencedText(control, "aria-labelledby", limits.text.question) ??
           boundedAttribute(control, "aria-label", limits.text.question);
+      }][0];
+      // Lever prints a question in the one .application-label beside its field, both inside the
+      // smallest .application-question around them, with a trailing star when it must be answered
+      // (public Lever forms, 2026-12-18). Only a shown label that holds no control, alone in a box
+      // that holds no other box, is a question; anything less clear gives null, and the field is
+      // read as on any other page. A label names a text, dropdown or file field only when that field is
+      // all its box shows, and a choice only when the box's named choices of that kind share one name.
+      // A control's own, different name always wins over it (security review, 2026-12-18).
+      type LeverBox = Readonly<{
+        box: Element;
+        label: Element;
+        text: string;
+        required: boolean;
+        // What an employer's own card says beside the answer, outside the label and the choices.
+        note: string | null;
+        // The question is the applicant's to read and answer: its label or that note is longer than
+        // a reading may hold, or its one field carries a different name of its own.
+        leave: boolean;
+        // Everything the box shows to answer, and how many names its radios and checkboxes use.
+        shown: readonly Element[];
+        radioNames: number;
+        checkboxNames: number;
+      }>;
+      const leverPage = isLeverPage();
+      const leverBoxes = new Map<Element, LeverBox | null>();
+      type LeverCardWords = Readonly<{ title: string | null | undefined; intro: string | null | undefined }>;
+      const leverCards = new Map<Element, LeverCardWords>();
+      // The words, or undefined when they are longer than a reading may hold. Any other failure, a
+      // spent work budget included, still stops the reading.
+      const unlessTooLong = [(words: () => string | null): string | null | undefined => {
+        try {
+          return words();
+        } catch (error) {
+          if (!(error instanceof NativeError) || error.message !== safeErrorPrefix + "FORM_INSPECTION_OVERSIZE") throw error;
+          return undefined;
+        }
+      }][0];
+      // Lever prints an employer's own questions in cards, each under its title ("Professional
+      // reference"): the heading of every question in it.
+      const leverCard = [(element: Element, form: HTMLFormElement | HTMLDivElement): Element | null => {
+        if (!leverPage) return null;
+        for (let current = element.parentElement; current && current !== form; current = current.parentElement) {
+          charge(context);
+          if (current.getAttribute("data-qa") === "additional-cards") return current;
+        }
+        return null;
+      }][0];
+      // Anything the applicant answers by typing, picking or attaching, a browser's own or not. The
+      // words in or beside it may be theirs.
+      const takesAnswer = [(element: Element): boolean => isNativeControl(element)
+        ? isQuestionLikeNative(element)
+        : (element instanceof HTMLElement && meteredContentEditable(context, element)) ||
+          roleTokens(context, element).some((role) =>
+            obviousInteractionRoles.has(role) && role !== "button" && role !== "link")][0];
+      // The words `root` shows, in order, outside every part `skips` names.
+      const looseWords = [(root: Element, skips: (element: Element) => boolean): string | null => {
+        let words: string | null = null;
+        const visible = new Map<Element, boolean>();
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL, (node) => {
+          charge(context);
+          return node instanceof Element && (node.matches("script,style,template") || skips(node))
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_ACCEPT;
+        });
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (node.nodeType !== 3 || parent === null || !/\S/u.test(node.nodeValue ?? "")) continue;
+          let shown = visible.get(parent);
+          if (shown === undefined) {
+            shown = isVisible(parent);
+            visible.set(parent, shown);
+          }
+          if (!shown) continue;
+          chargeString(context, node.nodeValue ?? "");
+          words = appendJoinedText(words, (node.nodeValue ?? "").trim(), limits.text.helpText);
+        }
+        return words;
+      }][0];
+      // A card's title, and whatever it says outside its questions. Undefined when too long to read,
+      // or when something to answer sits outside the question boxes, where no words are surely the card's.
+      const leverCardWords = [(card: Element): LeverCardWords => {
+        const known = leverCards.get(card);
+        if (known !== undefined) return known;
+        const title = unlessTooLong(() => {
+          let words: string | null = null;
+          for (const element of card.querySelectorAll('[data-qa="card-name"]')) {
+            charge(context);
+            words = appendJoinedText(words, boundedElementText(element, limits.text.formOrSection), limits.text.formOrSection);
+          }
+          return words;
+        });
+        let stray = false;
+        const read = unlessTooLong(() => looseWords(card, (element) => {
+          if (takesAnswer(element)) stray = true;
+          // A question's own words are read with its field.
+          return stray || element.matches('[data-qa="card-name"], legend, label[for]') ||
+            (element.matches(".application-question") && element.querySelector("input, select, textarea") !== null);
+        }));
+        const intro = stray ? undefined : read;
+        const words = { title, intro };
+        leverCards.set(card, words);
+        return words;
+      }][0];
+      // Whose question it is may be in the part that can't be read, so every question is the applicant's.
+      const leavesLeverCard = [(control: Element, form: HTMLFormElement | HTMLDivElement): boolean => {
+        const card = leverCard(control, form);
+        if (card === null) return false;
+        const { title, intro } = leverCardWords(card);
+        return title === undefined || intro === undefined;
+      }][0];
+      // The nearer of the two: a fieldset around a whole card doesn't hide the card's title.
+      const sectionFor = [(control: Element, form: HTMLFormElement | HTMLDivElement): Element | null => {
+        const fieldset = nearestSection(control, form);
+        const card = leverCard(control, form);
+        return card !== null && (fieldset === null || fieldset.contains(card)) ? card : fieldset;
+      }][0];
+      const sectionHeading = [(section: Element | null, form: HTMLFormElement | HTMLDivElement): string | null => {
+        let heading: string | null = null;
+        // On Lever every legend and card title around the question counts, the outermost first: any of
+        // them may say whose details it asks for.
+        for (let at = section; at !== null; at = leverPage ? sectionFor(at, form) : null) {
+          charge(context);
+          const legend = at instanceof HTMLFieldSetElement ? directLegend(at) : null;
+          const words = at instanceof HTMLFieldSetElement
+            ? (legend ? boundedElementText(legend, limits.text.formOrSection) : null)
+            : leverCardWords(at).title ?? null;
+          heading = appendJoinedText(words, heading, limits.text.formOrSection);
+        }
+        return heading;
+      }][0];
+      // react-select hides its own input (opacity 0) while it shows a chosen value, and a dropdown
+      // that can't be typed into always has a hidden dummy input. Such a dropdown is shown when its
+      // control is.
+      // Only one in a <form>: a hidden dropdown input anywhere else stays as unseen as before
+      // (security review 7).
+      const isShownControl = [(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
+        if (isVisible(element)) return true;
+        if (!(element instanceof HTMLInputElement) || element.form === null) return false;
+        // Lever lays its see-through résumé input over the "Attach résumé" button it sits in, and
+        // the button shows the file's name: the field is shown when that button is.
+        if (
+          leverPage &&
+          inputKind(element) === "file" &&
+          element.classList.contains("invisible-resume-upload") &&
+          element.parentElement !== null &&
+          element.parentElement.classList.contains("visible-resume-upload")
+        ) {
+          return !element.hasAttribute("hidden") && !element.hasAttribute("inert") &&
+            getComputedStyle(element).visibility === "visible" &&
+            element.getClientRects().length > 0 && isVisible(element.parentElement);
+        }
+        const parts = reactSelectParts(context, element, inputKind);
+        return parts !== null && isVisible(parts.control);
+      }][0];
+      const readLeverBox = [(box: Element, form: HTMLFormElement | HTMLDivElement): LeverBox | null => {
+        const labels: Element[] = [];
+        const shown: Element[] = [];
+        const radioNames = new Set<string>();
+        const checkboxNames = new Set<string>();
+        let clear = true;
+        let unseen = false;
+        // Not a dropdown's options: a list of schools has thousands, and the walk over the whole
+        // page has already counted each one.
+        const visitShown = [(element: Element): void => {
+          if (element.classList.contains("application-question")) clear = false;
+          if (element.classList.contains("application-label")) labels.push(element);
+          if (!takesAnswer(element)) return;
+          if (isNativeControl(element) ? !isShownControl(element) : !isVisible(element)) {
+            unseen = true;
+            return;
+          }
+          shown.push(element);
+          const kind = element instanceof HTMLInputElement ? inputKind(element) : "";
+          if (kind !== "radio" && kind !== "checkbox") return;
+          const name = groupingName(element as HTMLInputElement);
+          if (name) (kind === "radio" ? radioNames : checkboxNames).add(name);
+        }][0];
+        for (const element of box.querySelectorAll("*:not(option)")) {
+          charge(context);
+          visitShown(element);
+        }
+        if (!clear || labels.length === 0 || (labels.length === 1 && !isVisible(labels[0]))) return null;
+        const label = labels[0];
+        // Two labels: which one asks is the applicant's to see.
+        if (labels.length > 1) {
+          return {
+            box, label, text: "", required: false, note: null, leave: true,
+            shown, radioNames: radioNames.size, checkboxNames: checkboxNames.size
+          };
+        }
+        visitElements(label, false, (element) => {
+          if (isNativeControl(element)) clear = false;
+        });
+        if (!clear) return null;
+        const raw = unlessTooLong(() => boundedElementText(label, limits.text.question));
+        const text = raw?.replace(/\s*\u2731$/u, "").trim() ?? "";
+        if (raw !== undefined && text.length === 0) return null;
+        nativeLabels.add(label);
+        // Words beside the answer are the employer's only when the box holds one field, or one set of
+        // choices, and nothing else to answer, seen or not. A file's button changes its words once a
+        // file is chosen, so they are no note.
+        const inCard = leverCard(box, form) !== null;
+        const kindOf = [(control: Element): string => control instanceof HTMLInputElement ? inputKind(control) : ""][0];
+        const choiceKind = shown.length > 0 && ["checkbox", "radio"].includes(kindOf(shown[0])) ? kindOf(shown[0]) : null;
+        const settled = !unseen && shown.length > 0 && shown.every(isNativeControl) &&
+          (shown.length === 1 || (choiceKind !== null && shown.every((control) => kindOf(control) === choiceKind)));
+        const note = !inCard || !settled || kindOf(shown[0]) === "file" ? null : unlessTooLong(() => {
+          const named = new Set<Element>([label]);
+          for (const control of choiceKind === null ? [] : shown) {
+            charge(context);
+            for (const own of explicitLabelsOf(control)) named.add(own);
+            const wrapper = wrappingLabel(control);
+            if (wrapper !== null && !wrapper.contains(label)) named.add(wrapper);
+          }
+          return looseWords(box, (element) => isNativeControl(element) || named.has(element));
+        });
+        return {
+          box, label, text, required: raw !== undefined && text !== raw, note: note ?? null,
+          leave: raw === undefined || note === undefined || (inCard && !settled),
+          shown, radioNames: radioNames.size, checkboxNames: checkboxNames.size
+        };
+      }][0];
+      // A name the control carries itself: a label tied to it, a label around it that isn't the
+      // one around Lever's own, or an ARIA name. Undefined when it is too long to read.
+      const ownName = [(
+        control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+        leverLabel: Element
+      ): string | null | undefined => unlessTooLong(() => {
+        let name: string | null = null;
+        for (const label of explicitLabelsOf(control)) {
+          charge(context);
+          name = appendJoinedText(name, boundedElementText(label, limits.text.question), limits.text.question);
+        }
+        if (name !== null) return name;
+        const wrapper = wrappingLabel(control);
+        if (wrapper !== null && !wrapper.contains(leverLabel)) {
+          const text = boundedElementText(wrapper, limits.text.question);
+          if (text !== null) return text;
+        }
+        return ariaReferencedText(control, "aria-labelledby", limits.text.question) ??
+          boundedAttribute(control, "aria-label", limits.text.question);
+      })][0];
+      const leverQuestion = [(
+        control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+        form: HTMLFormElement | HTMLDivElement
+      ): LeverBox | null => {
+        if (!leverPage) return null;
+        let box: Element | null = null;
+        let nested = false;
+        let insideForm = false;
+        for (let current = control.parentElement; current; current = current.parentElement) {
+          charge(context);
+          if (current === form) {
+            insideForm = true;
+            break;
+          }
+          if (!current.classList.contains("application-question")) continue;
+          if (box === null) box = current;
+          else nested = true;
+        }
+        if (box === null || !insideForm) return null;
+        let read = leverBoxes.get(box);
+        if (read === undefined) {
+          read = readLeverBox(box, form);
+          leverBoxes.set(box, read);
+        }
+        // An employer's own question whose box can't be read as one question, or that sits in another
+        // question's box: what it shows may say whose details it wants, so it is the applicant's.
+        const unsettled: LeverBox | null = leverCard(box, form) === null ? null : {
+          box, label: box, text: "", required: read?.required ?? false, note: null, leave: true,
+          shown: [], radioNames: 0, checkboxNames: 0
+        };
+        if (read === null || (nested && unsettled !== null)) return unsettled;
+        const kind = control instanceof HTMLInputElement ? inputKind(control) : "";
+        if (kind === "radio" || kind === "checkbox") {
+          // A choice's own name is its answer, but a group inside the box asks its own question.
+          const group = groupBoundary(control, form);
+          if (group !== null && box.contains(group)) return unsettled;
+          return (kind === "radio" ? read.radioNames : read.checkboxNames) <= 1 ? read : unsettled;
+        }
+        // One label over several fields: it may say whose they are, whatever each is named.
+        if (read.shown.length !== 1 || read.shown[0] !== control) return { ...read, leave: true };
+        const name = ownName(control, read.label);
+        if (name === null) return read;
+        // Two different names ("Your reference's email", "Email address"): either may say whose it is.
+        return name !== undefined && name.replace(/\s*\u2731$/u, "").trim() === read.text ? read : { ...read, leave: true };
       }][0];
       // A typeahead whose label is tied to nothing (no for=, no wrapping label, no aria-labelledby
       // that resolves: the owner's live Ashby form): the one label tied to nothing in the smallest
@@ -1871,17 +2195,6 @@ function installProtectedBrowserWorld(input: Readonly<{
         controls.push(element);
       }][0];
       const formlessAllowed = ashbyPanelPossible();
-      // react-select hides its own input (opacity 0) while it shows a chosen value, and a dropdown
-      // that can't be typed into always has a hidden dummy input. Such a dropdown is shown when its
-      // control is.
-      // Only one in a <form>: a hidden dropdown input anywhere else stays as unseen as before
-      // (security review 7).
-      const isShownControl = [(element: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
-        if (isVisible(element)) return true;
-        if (!(element instanceof HTMLInputElement) || element.form === null) return false;
-        const parts = reactSelectParts(context, element, inputKind);
-        return parts !== null && isVisible(parts.control);
-      }][0];
       visitElements(document, false, (element) => {
         documentElements.push(element);
         if (element instanceof HTMLLabelElement) documentLabels.push(element);
@@ -2013,8 +2326,8 @@ function installProtectedBrowserWorld(input: Readonly<{
 
         const consumed = new Set<Element>();
         const completenessRoots = new Set<Element>([form]);
-        const sectionOrder: Array<HTMLFieldSetElement | null> = [];
-        const sectionFields = new Map<HTMLFieldSetElement | null, FieldSource[]>();
+        const sectionOrder: Array<Element | null> = [];
+        const sectionFields = new Map<Element | null, FieldSource[]>();
         let formFieldCount = 0;
         const addCompletenessRoot = [(boundary: Element | null): void => {
           if (!boundary) return;
@@ -2026,7 +2339,23 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           completenessRoots.add(boundary);
         }][0];
-        const addField = [(source: FieldSource): void => {
+        // What a Lever card says above its questions, and beside this one, is part of what every kind
+        // of question asks. Too long to read, it leaves the question to the applicant.
+        const withCardWords = [(source: FieldSource): FieldSource => {
+          const card = source.field.question === null ? null : leverCard(source.control, form);
+          if (card === null) return source;
+          const lever = isNativeControl(source.control) ? leverQuestion(source.control, form) : null;
+          const helpText = unlessTooLong(() => appendJoinedText(
+            appendJoinedText(leverCardWords(card).intro ?? null, source.field.helpText, limits.text.helpText),
+            lever?.note ?? null,
+            limits.text.helpText
+          ));
+          return helpText === undefined
+            ? { ...source, field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", source.field.required), choices: [] }
+            : { ...source, field: { ...source.field, helpText } };
+        }][0];
+        const addField = [(read: FieldSource): void => {
+          const source = withCardWords(read);
           if (totalFields >= limits.maxFieldsTotal) fail("FORM_INSPECTION_OVERSIZE");
           let sources = sectionFields.get(source.section);
           if (!sources) {
@@ -2046,6 +2375,26 @@ function installProtectedBrowserWorld(input: Readonly<{
           totalChoices += count;
         }][0];
 
+        // A question longer than a reading may hold (a legal notice, say) is the applicant's to read
+        // and answer: reported without its words, never written, and no reason to refuse the rest
+        // of the form. Any other failure, a spent work budget included, still stops the reading.
+        const leavesLongQuestion = [(source: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
+          const lever = leverQuestion(source, form);
+          // A custom dropdown shows its chosen value among its box's words. Lever draws none in a card.
+          const customInCard = isNativeCustomCombobox(context, source) && leverCard(source, form) !== null;
+          if (
+            !customInCard &&
+            !leavesLeverCard(source, form) &&
+            (lever !== null ? !lever.leave : unlessTooLong(() => questionFor(source)) !== undefined)
+          ) return false;
+          addField({
+            field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", reportedRequired(context, source)),
+            control: source,
+            choices: [],
+            section: sectionFor(source, form)
+          });
+          return true;
+        }][0];
         for (const source of documentElements) {
           charge(context);
           const includedNative = isNativeControl(source) && nativeControlSet.has(source);
@@ -2060,9 +2409,13 @@ function installProtectedBrowserWorld(input: Readonly<{
               reportedRequired(context, source)
             );
             completenessRoots.add(source);
-            addField({ field, control: source, choices: [], section: nearestSection(source, form) });
+            addField({ field, control: source, choices: [], section: sectionFor(source, form) });
             continue;
           }
+
+          // A radio's or a grouped checkbox's label is a choice, judged with its group below.
+          const sourceKind = source instanceof HTMLInputElement ? inputKind(source) : "";
+          if (sourceKind !== "radio" && sourceKind !== "checkbox" && leavesLongQuestion(source)) continue;
 
           if (source instanceof NativeHTMLInputElement && isNativeCustomCombobox(context, source)) {
             // A react-select dropdown: a text field marked as one, while closed (or while Fill
@@ -2091,7 +2444,7 @@ function installProtectedBrowserWorld(input: Readonly<{
                   },
                   control: source,
                   choices: [],
-                  section: nearestSection(source, form)
+                  section: sectionFor(source, form)
                 });
                 continue;
               }
@@ -2099,7 +2452,7 @@ function installProtectedBrowserWorld(input: Readonly<{
                 field: unsupportedField(questionFor(source), helpFor(source), "CUSTOM_COMBOBOX", reportedRequired(context, source)),
                 control: source,
                 choices: [],
-                section: nearestSection(source, form)
+                section: sectionFor(source, form)
               });
               continue;
             }
@@ -2134,7 +2487,7 @@ function installProtectedBrowserWorld(input: Readonly<{
                 },
                 control: source,
                 choices: [],
-                section: nearestSection(source, form)
+                section: sectionFor(source, form)
               });
               continue;
             }
@@ -2147,7 +2500,7 @@ function installProtectedBrowserWorld(input: Readonly<{
               ),
               control: source,
               choices: [],
-              section: nearestSection(source, form)
+              section: sectionFor(source, form)
             });
             continue;
           }
@@ -2155,14 +2508,32 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (source instanceof HTMLInputElement && inputKind(source) === "radio") {
             const name = groupingName(source);
             if (!name) fail("FORM_STRUCTURE_UNSUPPORTED");
-            const boundary = groupBoundary(source, form);
+            const lever = leverQuestion(source, form);
+            const boundary = lever?.box ?? groupBoundary(source, form);
+            if (lever?.leave || leavesLeverCard(source, form) || (!boundary && form === implicitForm)) {
+              // Ashby's consent to text messages is a Yes/No with no group and no question (Vanta
+              // and Ramp, 2026-12-18). It is the applicant's to give: never written, and no reason
+              // to refuse the rest of the form. So is a Lever question too long to read.
+              for (const member of visibleRadios) {
+                charge(context);
+                if (groupingName(member) === name) consumed.add(member);
+              }
+              addField({
+                field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", lever?.required ?? false),
+                control: source,
+                choices: [],
+                section: sectionFor(source, form)
+              });
+              continue;
+            }
             if (!boundary) fail("FORM_STRUCTURE_UNSUPPORTED");
             const sameName: HTMLInputElement[] = [];
             for (const member of visibleRadios) {
               charge(context);
-              if (isNativeCustomCombobox(context, member)) continue;
-              if (groupingName(member) !== name) continue;
-              if (groupBoundary(member, form) !== boundary) fail("FORM_STRUCTURE_UNSUPPORTED");
+              if (groupingName(member) !== name || isNativeCustomCombobox(context, member)) continue;
+              if ((leverQuestion(member, form)?.box ?? groupBoundary(member, form)) !== boundary) {
+                fail("FORM_STRUCTURE_UNSUPPORTED");
+              }
               if (sameName.length >= limits.maxChoicesPerField) fail("FORM_INSPECTION_OVERSIZE");
               sameName.push(member);
             }
@@ -2176,7 +2547,7 @@ function installProtectedBrowserWorld(input: Readonly<{
               if (!isEffectivelyDisabled(member)) hasEnabledRadio = true;
             }
             if (!hasEnabledRadio) continue;
-            const question = groupQuestion(sameName, boundary);
+            const question = lever?.text ?? groupQuestion(sameName, boundary);
             if (!question) fail("FORM_STRUCTURE_UNSUPPORTED");
             const choices: RawChoice[] = [];
             for (const member of sameName) {
@@ -2187,7 +2558,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             }
             commitChoices(choices.length);
             addCompletenessRoot(boundary);
-            let required = false;
+            let required = lever?.required ?? false;
             for (const member of sameName) {
               charge(context);
               if (!isEffectivelyDisabled(member) && reportedRequired(context, member)) required = true;
@@ -2205,22 +2576,32 @@ function installProtectedBrowserWorld(input: Readonly<{
               },
               control: source,
               choices: sameName,
-              section: nearestSection(source, form)
+              section: sectionFor(source, form)
             });
             continue;
           }
 
           if (source instanceof HTMLInputElement && inputKind(source) === "checkbox") {
             const name = groupingName(source);
-            const boundary = groupBoundary(source, form);
+            const lever = leverQuestion(source, form);
+            if (lever?.leave || leavesLeverCard(source, form)) {
+              addField({
+                field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", lever?.required ?? false),
+                control: source,
+                choices: [],
+                section: sectionFor(source, form)
+              });
+              continue;
+            }
+            const boundary = lever?.box ?? groupBoundary(source, form);
             const sameGroup: HTMLInputElement[] = [];
             if (name) {
               for (const member of visibleCheckboxes) {
                 charge(context);
-                if (isNativeCustomCombobox(context, member)) continue;
                 if (
                   groupingName(member) !== name ||
-                  groupBoundary(member, form) !== boundary
+                  isNativeCustomCombobox(context, member) ||
+                  (leverQuestion(member, form)?.box ?? groupBoundary(member, form)) !== boundary
                 ) continue;
                 if (sameGroup.length >= limits.maxChoicesPerField) fail("FORM_INSPECTION_OVERSIZE");
                 sameGroup.push(member);
@@ -2231,12 +2612,14 @@ function installProtectedBrowserWorld(input: Readonly<{
               charge(context);
               if (!isEffectivelyDisabled(member)) hasActiveMember = true;
             }
-            const groupTitle = sameGroup.length >= 2 ? groupQuestion(sameGroup, boundary) : null;
+            const groupTitle = sameGroup.length >= 2 ? lever?.text ?? groupQuestion(sameGroup, boundary) : null;
             if (sameGroup.length >= 2 && hasActiveMember && groupTitle) {
-              const required = reportedRequired(context, sameGroup[0]);
+              // Lever's script takes "required" off its checkboxes as soon as one is ticked: only
+              // the question's star says it is, before and after.
+              const required = lever?.required ?? reportedRequired(context, sameGroup[0]);
               for (const member of sameGroup) {
                 charge(context);
-                if (reportedRequired(context, member) !== required) {
+                if (lever === null && reportedRequired(context, member) !== required) {
                   fail("FORM_STRUCTURE_UNSUPPORTED");
                 }
               }
@@ -2266,41 +2649,77 @@ function installProtectedBrowserWorld(input: Readonly<{
                 },
                 control: source,
                 choices: sameGroup,
-                section: nearestSection(source, form)
+                section: sectionFor(source, form)
               });
               continue;
             }
-            if (isEffectivelyDisabled(source)) continue;
+            if (isEffectivelyDisabled(source) || leavesLongQuestion(source)) continue;
+            // A lone Lever checkbox is its question and its own words together.
+            const ownWords = questionFor(source);
+            const bothTexts = lever === null || ownWords === null || ownWords.includes(lever.text)
+              ? ownWords ?? lever?.text ?? null
+              : `${lever.text} ${ownWords}`;
+            if (
+              lever !== null && bothTexts !== null && (
+                exceedsCodePointLimit(bothTexts, limits.text.question.codePoints) ||
+                encoder.encode(bothTexts).byteLength > limits.text.question.utf8Bytes
+              )
+            ) {
+              addField({
+                field: unsupportedField(lever.text, helpFor(source), "UNSUPPORTED_CONTROL", lever.required),
+                control: source,
+                choices: [],
+                section: sectionFor(source, form)
+              });
+              continue;
+            }
             addField({
               field: {
-                question: questionFor(source),
+                question: bothTexts,
                 helpText: helpFor(source),
                 fieldType: "CHECKBOX_BOOLEAN",
                 unsupportedReason: null,
-                required: reportedRequired(context, source),
+                required: lever?.required ?? reportedRequired(context, source),
                 autocomplete: autocompleteFor(source),
                 constraints: emptyConstraints(),
                 choices: []
               },
               control: source,
               choices: [],
-              section: nearestSection(source, form)
+              section: sectionFor(source, form)
             });
             continue;
           }
 
-          const question = questionFor(source);
+          const lever = leverQuestion(source, form);
+          if (lever !== null) nativeLabelControls.add(source);
+          const question = lever?.text ?? questionFor(source);
           const helpText = helpFor(source);
-          const required = reportedRequired(context, source);
+          const required = reportedRequired(context, source) || (lever?.required ?? false);
           const autocomplete = autocompleteFor(source);
-          const section = nearestSection(source, form);
+          const section = sectionFor(source, form);
+
+          // Lever's location box empties itself when it is left without a pick from its own list,
+          // which only its own search can offer: the applicant's, or Lever's résumé reading's.
+          if (leverPage && source instanceof HTMLInputElement && source.classList.contains("location-input")) {
+            addField({
+              field: unsupportedField(question, helpText, "CUSTOM_COMBOBOX", required),
+              control: source,
+              choices: [],
+              section
+            });
+            continue;
+          }
 
           if (source instanceof HTMLSelectElement) {
             const writerFieldType = classifyNativeWriterFieldType(source, null, source.multiple, false);
             const rawChoices: RawChoice[] = [];
             const choiceElements: Element[] = [];
-            let invalidChoice = false;
-            for (const option of source.options) {
+            // Lever's list of schools runs to thousands of options: more than a reading may hold
+            // leaves the dropdown to the applicant, unread, instead of refusing the whole form.
+            let invalidChoice = leverPage && source.options.length >
+              Math.min(limits.maxChoicesPerField, limits.maxChoicesTotal - totalChoices);
+            for (const option of invalidChoice ? [] : source.options) {
               charge(context);
               if (!optionVisible(option)) continue;
               const label = optionLabel(option);
@@ -2408,7 +2827,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             // Ashby résumé input also lists formats such as .odt). Without DOCX an unknown entry
             // could be a wildcard, so the field stays the applicant's (QA-2c).
             const unknownWithoutDocx = restrictions.unknown && !restrictions.accepted.includes("DOCX");
-            const fileQuestion = fileGroupQuestion(source, form, question) ?? question;
+            const fileQuestion = lever?.text ?? fileGroupQuestion(source, form, question) ?? question;
             // A directory picker (webkitdirectory) selects many files: never a single upload.
             const field = unknownWithoutDocx || source.hasAttribute("webkitdirectory") ? unsupportedField(
               fileQuestion, helpText, "UNSUPPORTED_CONTROL", required
@@ -2451,6 +2870,15 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           return false;
         }][0];
+        // Ashby shows notices in its rich-text box switched to read-only: nothing to type in or
+        // focus, only words. Everything inside it is still checked on its own.
+        const isReadOnlyNotice = [(element: Element): boolean => {
+          if (implicitForm === null || !(element instanceof HTMLDivElement)) return false;
+          const roles = roleTokens(context, element);
+          return roles.length === 1 && roles[0] === "textbox" &&
+            element.getAttribute("contenteditable") === "false" &&
+            !meteredContentEditable(context, element) && element.tabIndex < 0;
+        }][0];
         for (const root of completenessRoots) {
           charge(context);
           visitElements(root, true, (element) => {
@@ -2481,6 +2909,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             assertInspectableCustomElement(element);
             if (
               isObviousInteraction(element) &&
+              !isReadOnlyNotice(element) &&
               !isOrdinaryFormAction(element) &&
               !isTypeaheadSuggestion(element)
             ) {
@@ -2497,7 +2926,6 @@ function installProtectedBrowserWorld(input: Readonly<{
         for (const section of sectionOrder) {
           charge(context);
           const sources = sectionFields.get(section) ?? [];
-          const legend = directLegend(section);
           const reportFields: RawField[] = [];
           const referenceFields: Array<{ control: Element; choices: Element[] }> = [];
           for (const source of sources) {
@@ -2506,7 +2934,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             referenceFields.push({ control: source.control, choices: source.choices });
           }
           reportSections.push({
-            heading: legend ? boundedElementText(legend, limits.text.formOrSection) : null,
+            heading: sectionHeading(section, form),
             fields: reportFields
           });
           referenceSections.push({
@@ -2528,7 +2956,7 @@ function installProtectedBrowserWorld(input: Readonly<{
         charge(context);
         retainedLabelControls.push(control);
       }
-      const retainedLabels: HTMLLabelElement[] = [];
+      const retainedLabels: Element[] = [];
       for (const label of nativeLabels) {
         charge(context);
         retainedLabels.push(label);
@@ -2588,7 +3016,7 @@ function installProtectedBrowserWorld(input: Readonly<{
       shape: ReadingShape;
       semanticReferenceIds: readonly string[];
       nativeLabelControls: readonly Element[];
-      nativeLabels: readonly HTMLLabelElement[];
+      nativeLabels: readonly Element[];
       stickyDetached: boolean;
       writerTargets: ReadonlyMap<string, SealedWriterTarget> | null;
       writerEpoch: number | null;
@@ -5890,8 +6318,15 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (isUnwritable) return plain([["status", "MANUAL"], ["reason", "UNWRITABLE"]]);
             if (currentValue.length > 0) return plain([["status", "PRESERVED_EXISTING"]]);
 
+            // Lever reads the résumé Fill attaches and overwrites, or empties, every contact box that
+            // never had a change event: there the value is committed as leaving the box would.
+            const commitsWithChange = isLeverPage();
+            const ownedTextEvents: Array<Readonly<{ target: EventTarget; type: string }>> = [
+              nativeFreeze({ target: target.control, type: "input" })
+            ];
+            if (commitsWithChange) ownedTextEvents.push(nativeFreeze({ target: target.control, type: "change" }));
             const owned: OwnedWriterEventWindow = {
-              expected: nativeFreeze([nativeFreeze({ target: target.control, type: "input" })]),
+              expected: nativeFreeze(ownedTextEvents),
               index: 0,
               unexpected: false
             };
@@ -5909,6 +6344,14 @@ function installProtectedBrowserWorld(input: Readonly<{
               composed: false
             });
             nativeApply(nativeDispatchEvent, target.control, [inputEvent]);
+            if (commitsWithChange) {
+              const textChangeEvent = new NativeEvent("change", {
+                bubbles: true,
+                cancelable: false,
+                composed: false
+              });
+              nativeApply(nativeDispatchEvent, target.control, [textChangeEvent]);
+            }
 
             drainRecords(context);
             const postGraph = extractGraph(context);

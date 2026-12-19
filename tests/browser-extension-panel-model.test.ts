@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { ALLOWED_RUN_TRANSITIONS } from "@/lib/application-runs/state-machine";
 import type { PublicPacket, PublicPacketAnswer } from "@/lib/browser-extension/api-client";
 import {
   AI_WRITTEN_LABEL,
   buildPanelModel,
   CHECK_FIELD_NOTE,
+  failureMessage,
   NO_MATCHING_CHOICE_NOTE,
   type ExtensionTabState
 } from "@/lib/browser-extension/panel-model";
@@ -125,7 +127,7 @@ const REMOVED_GATE_COPY = /Assisted Fill|Settings|Use this answer|your OK|once|U
 function waiting(gate: string, answers: PublicPacketAnswer[]): ExtensionTabState {
   return {
     runId: RUN.id, ticket: "t", phase: "WAITING", run: RUN, error: null, fillStarted: true,
-    outcome: { phase: "WAITING", gate: gate as never, packet: { ...PACKET, answers } }
+    outcome: { phase: "WAITING", gate: gate as never, packet: { ...PACKET, answers }, runState: "READY" }
   };
 }
 
@@ -134,7 +136,7 @@ test("each gate the server still keeps has plain copy, and none asks for a gate 
     ["FILL_POLICY_DENIED", /can't fill forms on this site/],
     ["FILL_REVIEW_REQUIRED", /hasn't read this form's questions yet/],
     ["FILL_NO_ELIGIBLE_FIELDS", /no saved answers for this form/],
-    ["FILL_ALREADY_IN_PROGRESS", /already filling this job's form in another tab\. Check that tab\. If you closed it, press Apply again in about 10 minutes\./],
+    ["FILL_ALREADY_IN_PROGRESS", /already filling this job's form in another tab\. Check that tab\. If you closed it, or it was interrupted, press Apply again in about 10 minutes\./],
     ["FILL_STALE", /changed/]
   ];
   for (const [gate, copy] of expectations) {
@@ -284,32 +286,136 @@ test("a field whose own widget changed Fill's answer is left for the user to che
 
 // 2026-12-04, the Figma run: the only stop was the last step, the résumé, and Greenhouse showed its
 // chip with the file's name. That field is the user's to check (Fix 1's wording); the message is not
-// "stopped partway". The codes are in the developer details, not the user's note.
-test("a stop only at a last résumé that shows its name reads as a field to check, with its codes in the developer details", () => {
+// "stopped partway".
+test("a stop only at a last résumé that shows its name reads as a field to check", () => {
   const state = filled({ [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED", [key("e")]: "FAILED" }, "FILL_WRITE_FAILED");
   if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
-  state.outcome = {
-    ...state.outcome,
-    fieldNotes: { [key("e")]: "FIELD_UNVERIFIED" },
-    fieldChecks: { [key("e")]: "NEW_TEXT" },
-    lastFileUnconfirmed: true
-  };
+  state.outcome = { ...state.outcome, fieldNotes: { [key("e")]: "FIELD_UNVERIFIED" }, lastFileUnconfirmed: true };
   const model = buildPanelModel(state);
   assert.doesNotMatch(model.message, /stopped partway/);
   assert.match(model.message, /left for you/);
   assert.equal(model.tone, "ok");
   const resume = model.leftForYou.find((entry) => entry.question === "Resume/CV");
   assert.equal(resume?.note, CHECK_FIELD_NOTE);
-  assert.deepEqual(model.developerDetails, ["Stopped: FILL_WRITE_FAILED", "Resume/CV: file check NEW_TEXT"]);
-  for (const entry of model.rows) assert.doesNotMatch(String(entry.note), /OUTSIDE_CHANGE/u, "codes stay out of the user's notes");
 });
 
-test("a real stop still says it stopped partway, and shows its code for developers", () => {
-  const state = filled({ [key("a")]: "FAILED" }, "FILL_WRITE_FAILED");
-  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
-  state.outcome = { ...state.outcome, fieldChecks: { [key("e")]: "BUSY" } };
-  const model = buildPanelModel(state);
+test("a real stop still says it stopped partway, with no code anywhere in the panel", () => {
+  const model = buildPanelModel(filled({ [key("a")]: "FAILED" }, "FILL_WRITE_FAILED"));
   assert.match(model.message, /stopped partway because the form changed/);
-  assert.deepEqual(model.developerDetails, ["Stopped: FILL_WRITE_FAILED", "Resume/CV: file check BUSY"]);
-  assert.deepEqual(buildPanelModel(filled({ [key("a")]: "FILLED" })).developerDetails, []);
+  assert.doesNotMatch(JSON.stringify(model), /FILL_WRITE_FAILED|Stopped:/);
+});
+
+// Every code the form reader, the extension or the server can answer with, and some they can't.
+const CODES = [
+  "FORM_STRUCTURE_UNSUPPORTED", "FORM_INSPECTION_OVERSIZE", "FORM_INSPECTION_INVALID", "EMPLOYER_AUTH_REQUIRED_UNSUPPORTED",
+  "FORM_NOT_FOUND", "FORM_CORRELATION_INVALID", "PROTECTED_WORLD_UNAVAILABLE", "CONTENT_SCRIPT_FAILED", "EXTENSION_INTERNAL",
+  "INTERRUPTED", "FILL_WRITE_UNCONFIRMED", "FILL_INTERNAL", "FILL_STALE", "RUN_STALE", "RUN_LIFECYCLE_STALE", "RUN_PACKET_STALE",
+  "RUN_INVALID_STATE", "RUN_NOT_FOUND", "RUN_HOST_UNSUPPORTED", "APPLY_TICKET_INVALID", "SIGNED_OUT", "NOT_INVITED",
+  "EXTENSION_ORIGIN_REFUSED", "UNREACHABLE", "UNSUPPORTED_APP_ORIGIN", "NO_RUN", "HTTP_400", "HTTP_401", "HTTP_404", "HTTP_429", "HTTP_500", "HTTP_504",
+  "A_CODE_NOBODY_KNOWS", "", null
+];
+
+test("no code ever reaches the user: every failure is plain words with something to do next", () => {
+  for (const action of ["FILL", "RECORD", "POPUP"] as const) {
+    for (const code of CODES) {
+      const message = failureMessage(code, action);
+      assert.doesNotMatch(message, /[A-Z]{2,}|_|HTTP|\d{3}|undefined|null| [—–-] /u, `${action} ${code}: ${message}`);
+      assert.match(message, /\.$/u, message);
+      assert.match(message, /Press|press|Use|Check|Refresh|Sign in|Ask|Mark|Remove|try again/u, message);
+      assert.ok(message.length <= 220, message);
+    }
+  }
+  for (const code of CODES) {
+    const model = buildPanelModel({ runId: RUN.id, ticket: "t", run: RUN, outcome: null, fillStarted: true, phase: "FAILED", error: code });
+    assert.equal(model.message, failureMessage(code, "FILL"));
+  }
+});
+
+test("each kind of failure says what happened, and the one thing to do", () => {
+  const says = (code: string, copy: RegExp) => assert.match(failureMessage(code, "FILL"), copy, code);
+  says("FORM_STRUCTURE_UNSUPPORTED", /can't read this form yet, so nothing was filled\. Use the copy-and-paste answers/);
+  says("FORM_NOT_FOUND", /found no application form on this page.*still open, then press Apply again/);
+  says("EMPLOYER_AUTH_REQUIRED_UNSUPPORTED", /asks for a password/);
+  says("RUN_LIFECYCLE_STALE", /changed.*Refresh.*then press Apply again/);
+  says("RUN_INVALID_STATE", /Refresh.*then press Apply again/);
+  says("UNREACHABLE", /couldn't be reached.*internet connection, then press Apply again/);
+  says("HTTP_500", /problem on its side.*then press Apply again/);
+  says("HTTP_429", /too many tries.*then press Apply again/);
+  says("INTERRUPTED", /interrupted.*Press Apply again/);
+  // An Apply link lasts 12 hours and lives in the page: pressing it again reuses the dead one.
+  says("APPLY_TICKET_INVALID", /expired\. Refresh the job's Apply page first, then press Apply\./);
+  // Signed out, and signed in with an account that isn't invited, are different problems.
+  says("SIGNED_OUT", /^Sign in to Apply Pilot in this browser, then press Apply again\.$/);
+  says("NOT_INVITED", /isn't on Apply Pilot's invite list/);
+  assert.match(failureMessage("UNREACHABLE", "POPUP"), /then try again\.$/);
+  assert.match(failureMessage("RUN_INVALID_STATE", "RECORD"), /couldn't record that\. Mark it applied on the job's Apply page\./);
+});
+
+// The server takes "Yes, it went through" only from some run states (state-machine.ts).
+function ended(phase: "WAITING" | "FAILED", runState: string): ExtensionTabState {
+  return {
+    runId: RUN.id, ticket: "t", phase, run: RUN, error: phase === "FAILED" ? "FORM_STRUCTURE_UNSUPPORTED" : null, fillStarted: true,
+    outcome: phase === "WAITING"
+      ? { phase, gate: "FILL_STALE", packet: PACKET, runState }
+      : { phase, code: "FORM_STRUCTURE_UNSUPPORTED", packet: PACKET, runState }
+  };
+}
+
+test("\"Did it go through?\" is asked exactly when the server would accept a yes; otherwise the panel says where to mark it", () => {
+  for (const [runState, next] of Object.entries(ALLOWED_RUN_TRANSITIONS)) {
+    const accepted = next.includes("COMPLETED_BY_USER");
+    for (const phase of ["WAITING", "FAILED"] as const) {
+      const model = buildPanelModel(ended(phase, runState));
+      assert.equal(model.askDidItGoThrough, accepted, `${phase} ${runState}`);
+      assert.equal(model.markAppliedElsewhere, !accepted, `${phase} ${runState}`);
+    }
+  }
+  // With no outcome, the state the press was confirmed in counts (a wrong page, say).
+  const base = { runId: RUN.id, ticket: "t", outcome: null, fillStarted: false, phase: "WRONG_PAGE" as const, error: null };
+  assert.equal(buildPanelModel({ ...base, run: RUN }).askDidItGoThrough, true);
+  assert.equal(buildPanelModel({ ...base, run: { ...RUN, state: "REVIEW_REQUIRED" } }).askDidItGoThrough, false);
+  // A press that was cut off may have left its Fill open on the server, which would refuse a yes.
+  const cutOff = buildPanelModel({ ...base, phase: "FAILED", error: "INTERRUPTED", run: RUN });
+  assert.deepEqual([cutOff.askDidItGoThrough, cutOff.markAppliedElsewhere], [false, true]);
+  // A recorded Fill always leaves the run ready for the user's answer; one still going, or a press
+  // that never found its run, says neither.
+  assert.equal(buildPanelModel(filled({})).askDidItGoThrough, true);
+  assert.equal(buildPanelModel(filled({})).markAppliedElsewhere, false);
+  for (const state of [
+    { ...filled({}), phase: "FILLING" as const },
+    { ...filled({}), phase: "COMPLETED" as const },
+    { ...base, phase: "FAILED" as const, run: null, error: "SIGNED_OUT" }
+  ]) {
+    const model = buildPanelModel(state);
+    assert.equal(model.askDidItGoThrough, false);
+    assert.equal(model.markAppliedElsewhere, false);
+  }
+});
+
+test("a filled form the server has no record of says to check every answer, keeps its rows, and isn't asked about here", () => {
+  const state = filled({ [key("a")]: "FILLED", [key("c")]: "FILLED" });
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = { ...state.outcome, unrecorded: true };
+  const model = buildPanelModel(state);
+  assert.equal(model.tone, "wait");
+  assert.equal(model.message, "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press the employer's Submit.");
+  assert.equal(model.rows.find((entry) => entry.question === "Why this team?")?.source, AI_WRITTEN_LABEL);
+  assert.equal(model.leftForYou.length > 0, true);
+  // The run is still mid-Fill on the server, which would refuse a yes.
+  assert.equal(model.askDidItGoThrough, false);
+  assert.equal(model.markAppliedElsewhere, true);
+});
+
+test("a form that opened on the company's own site says so, and where the answers are", () => {
+  const model = buildPanelModel({ runId: RUN.id, ticket: "t", run: RUN, outcome: null, fillStarted: false, phase: "WRONG_PAGE", error: "COMPANY_SITE" });
+  assert.equal(model.message, "The form opened on the company's own site, which Apply Pilot can't fill yet. Your answers are on the job's Apply page.");
+  assert.equal(model.askDidItGoThrough, true);
+});
+
+test("a reloaded form no longer reads as filled: it says to press Apply again, and can still be answered for", () => {
+  const model = buildPanelModel({ ...filled({ [key("a")]: "FILLED", [key("b")]: "FILLED" }), phase: "RELOADED" });
+  assert.equal(model.tone, "wait");
+  assert.equal(model.message, "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.");
+  assert.ok(model.rows.every((entry) => entry.state !== "FILLED"));
+  assert.equal(model.askDidItGoThrough, true, "the employer may have reloaded it after the user's own Submit");
 });

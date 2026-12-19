@@ -13,6 +13,7 @@ import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
 import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
 import { buildReadyList, type ReadyLine } from "@/lib/apply-page/ready-list";
+import { isSupportedApplicationHost } from "@/lib/browser-extension/targets";
 import type { FitEstimateBasis } from "@/lib/jobs/fit-estimate";
 import type { JobDetail } from "@/lib/jobs/job-detail";
 import { prisma } from "@/lib/prisma";
@@ -31,8 +32,10 @@ export type ApplyProgressFacts = {
   coverRequired: boolean;
   automationAvailable: boolean;
   run: { state: string } | null;
-  /** The prepared run's documents changed after Prepare (preparedRunOutOfDate). */
+  /** The prepared run's documents or the job's link changed after Prepare (preparedRunOutOfDate). */
   runOutOfDate: boolean;
+  /** The host Apply opens: the run's once one exists, else the job's apply link. */
+  applyHost: string | null;
 };
 
 export type AttachedDocuments = { resume: AttachedDocument; cover: AttachedDocument };
@@ -56,18 +59,21 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
     automationAvailable: facts.automationAvailable,
     run: facts.run ? { state: facts.run.state, companionState: null } : null,
     runOutOfDate: facts.runOutOfDate,
+    siteSupported: isSupportedApplicationHost(facts.applyHost ?? ""),
     applied: facts.application ? !NOT_APPLIED_STATUSES.has(facts.application.status) : false
   };
 }
 
 /** What step 4 (Prepare) shows: the ready list, the host it asks about, the Fill mode and the run. */
 export type PrepareStepState = {
-  /** The run's host once a run exists, else the host the job's apply link gives ("" when none is usable). */
+  /** The run's host once a current run exists, else the host the job's apply link gives ("" when none is usable). */
   applyHost: string;
+  /** The extension can fill forms on that host. */
+  siteSupported: boolean;
   readyList: ReadyLine[];
   fillMode: AutomationPolicyDto["mode"];
   run: { id: string; state: string; blockingReason: string | null; errorCategory: string | null } | null;
-  /** The run is prepared, but its résumé or cover letter changed since: step 4 offers Prepare again. */
+  /** The run is prepared, but its documents or the job's link changed since: step 4 offers Prepare again. */
   runOutOfDate: boolean;
   /** The employer's form page answered 404 or 410: step 4 can't prepare and step 5 has no Apply. */
   applyPageGone: boolean;
@@ -91,9 +97,11 @@ export type PrepareStepFacts = {
  * mode. The policy's stored minimums aren't read, and confidence isn't a gate.
  */
 export function prepareStateFromFacts(facts: PrepareStepFacts): PrepareStepState {
-  const applyHost = facts.run?.applyHost ?? facts.jobApplyHost ?? "";
+  // Prepare again makes a new run, for where the job's link leads now.
+  const applyHost = (facts.runOutOfDate ? facts.jobApplyHost ?? facts.run?.applyHost : facts.run?.applyHost ?? facts.jobApplyHost) ?? "";
   return {
     applyHost,
+    siteSupported: isSupportedApplicationHost(applyHost),
     fillMode: facts.policy.mode,
     run: facts.run
       ? { id: facts.run.id, state: facts.run.state, blockingReason: facts.run.blockingReason, errorCategory: facts.run.errorCategory }
@@ -129,10 +137,11 @@ function hashText(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
-// Whether the user's prepared (and not yet filled) run still matches the documents attached now.
+// Whether the user's prepared (and not yet filled) run still matches the job and its documents now.
 async function loadRunOutOfDate(
   userId: string,
-  run: { id: string; state: string } | null,
+  run: { id: string; state: string; applyHost: string | null } | null,
+  jobApplyHost: string | null,
   application: { resumeVersionId: string | null; coverLetterVersionId: string | null } | null,
   documents: AttachedDocuments
 ): Promise<boolean> {
@@ -146,7 +155,9 @@ async function loadRunOutOfDate(
     coverLetterVersionId: captured.coverLetterVersionId,
     coverLetterContentHash: captured.coverLetterContentHash,
     currentResumeHash: captured.resumeVersion ? hashText(captured.resumeVersion.fullText) : null,
-    currentCoverLetterHash: captured.coverLetterVersion ? hashText(captured.coverLetterVersion.content) : null
+    currentCoverLetterHash: captured.coverLetterVersion ? hashText(captured.coverLetterVersion.content) : null,
+    applyHost: run.applyHost,
+    jobApplyHost
   }, application, documents);
 }
 
@@ -167,7 +178,7 @@ async function loadProgressFacts(userId: string, detail: JobDetail) {
     resume: attachedDocumentState(application?.resumeVersionId, detail.resumeVersions),
     cover: attachedDocumentState(application?.coverLetterVersionId, detail.coverLetters)
   };
-  const runOutOfDate = await loadRunOutOfDate(userId, run, application, documents);
+  const runOutOfDate = await loadRunOutOfDate(userId, run, detail.applyHost, application, documents);
   const progressFacts: ApplyProgressFacts = {
     hasMasterResume: detail.sourceText.trim().length > 0,
     estimateBasis: detail.estimate?.basis ?? null,
@@ -177,7 +188,8 @@ async function loadProgressFacts(userId: string, detail: JobDetail) {
     coverRequired: policy.coverLetterRequired,
     automationAvailable: isApplicationAutomationEnabled(),
     run,
-    runOutOfDate
+    runOutOfDate,
+    applyHost: run?.applyHost ?? detail.applyHost
   };
   return { documents, policy, run, runOutOfDate, progress: applyProgressFromFacts(progressFacts), progressInput: applyProgressInputFromFacts(progressFacts) };
 }

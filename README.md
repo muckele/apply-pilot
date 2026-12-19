@@ -201,9 +201,9 @@ The scanner uses `gmail.readonly`, does not send email, does not delete email, a
 
 ## Browser Capture and Answer Vault
 
-The unpacked Manifest V3 extension is in `browser-extension/`. Load that directory from `chrome://extensions` in Developer mode, create a scoped token on `/settings/integrations`, and paste the token into the extension. The raw token is shown once and stored in Chrome session storage, so restarting the browser requires re-entering it.
+The Chrome extension is in `browser-extension/`; its README covers installing, signing in and building it. People install it from `/extension`, which links to the Chrome Web Store when `NEXT_PUBLIC_EXTENSION_STORE_URL` is set and otherwise explains the zip install. The extension signs itself in from the Apply Pilot session; `/settings/integrations` lists connected browsers and revokes them.
 
-The extension reads only the active tab after the user clicks it. It prefers public `JobPosting` JSON-LD, falls back to visible page text, and always presents an editable review form before saving. It cannot apply, submit a form, or run background searches. Answer Vault entries at `/settings/application-answers` are available to the extension only when the token has the answer-read scope, and each answer must be copied explicitly.
+It reads a job page only after the user asks, and always shows an editable review form before saving. It fills only the application form opened with Apply, and never submits it. The saved answers it uses (the Answer Vault) are edited at `/settings/application-answers`.
 
 ## Job Source Providers
 
