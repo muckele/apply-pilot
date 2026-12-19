@@ -590,7 +590,7 @@
 .boundary-lock { position: absolute; top: 146px; left: calc(81% - 25px); width: 50px; height: 50px; display: grid; place-items: center; border: 1px solid #788780; border-radius: 50%; color: #e4e9e6; background: #07130f; }
 .boundary-lock::after { content: ""; position: absolute; top: 49px; height: 308px; border-left: 1px dashed rgba(91,216,148,.54); }
 .boundary-lock svg { width: 20px; height: 20px; }
-.boundary-user-copy { position: absolute; top: 414px; right: 8%; color: #eef2ef; font-size: 14px; }
+.boundary-user-copy { position: absolute; top: 414px; left: 8%; right: 24%; color: #eef2ef; font-size: 14px; }
 .boundary-status { position: absolute; left: 4.5%; right: 4.5%; bottom: 28px; display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--public-border); border-radius: 9px; }
 .boundary-status span { min-height: 67px; display: flex; align-items: center; justify-content: center; gap: 10px; color: #dfe5e2; font-size: 14px; }
 .boundary-status span + span { border-left: 1px solid var(--public-border); }
@@ -867,7 +867,7 @@
   .submission-boundary li > span { width: 48px; height: 48px; }
   .submission-boundary li > span svg { width: 21px; height: 21px; }
   .boundary-lock { display: none; }
-  .boundary-user-copy { top: 606px; right: 32px; font-size: 13px; }
+  .boundary-user-copy { top: 606px; left: 24px; right: 32px; font-size: 13px; }
   .boundary-status { left: 24px; right: 24px; bottom: 22px; grid-template-columns: 1fr; }
   .boundary-status span { justify-content: flex-start; padding: 0 18px; font-size: 12px; }
   .boundary-status span + span { border-top: 1px solid var(--public-border); border-left: 0; }
