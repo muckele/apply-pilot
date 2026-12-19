@@ -595,7 +595,10 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle, restart }: Pro
           checked={Boolean(termsAcceptedAt)}
           onChange={(event) => setTermsAcceptedAt(event.target.checked ? new Date().toISOString() : undefined)}
         />
-        <span>I agree to Apply Pilot&apos;s terms of use.</span>
+        <span>
+          I agree to Apply Pilot&apos;s <a href="/terms" target="_blank" rel="noopener noreferrer">terms of use</a>. The{" "}
+          <a href="/privacy" target="_blank" rel="noopener noreferrer">privacy policy</a> says what happens to your data.
+        </span>
       </label>
     );
     if (signedIn) {
