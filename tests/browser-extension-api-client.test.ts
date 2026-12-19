@@ -93,6 +93,29 @@ test("a signed-out browser is reported as SIGNED_OUT, and API errors keep their 
   await assert.rejects(gated.acquireFill("clz8w7m9a0002qwer1234tyui", 3), { status: 403, code: "FILL_POLICY_DENIED" });
 });
 
+// lib/user-context.ts answers 401 to both, and only its words tell them apart.
+test("an account that isn't invited is told apart from a signed-out browser", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const notInvited = "Account is not approved for this private deployment";
+  assert.ok((await readFile("lib/user-context.ts", "utf8")).includes(`new UnauthorizedError("${notInvited}")`), "the server still says it this way");
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore(),
+    fetch: async () => json(401, { error: notInvited })
+  });
+  await assert.rejects(client.mintToken(), { status: 401, code: "NOT_INVITED" });
+});
+
+test("a request that never reached Apply Pilot has its own code, never the browser's words", async () => {
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_ok"),
+    fetch: async () => { throw new TypeError("Failed to fetch"); }
+  });
+  await assert.rejects(client.getRun("clz8w7m9a0002qwer1234tyui"), { name: "ExtensionApiError", code: "UNREACHABLE" });
+  await assert.rejects(client.mintToken(), { name: "ExtensionApiError", code: "UNREACHABLE" });
+});
+
 test("completion is the user's own attestation", async () => {
   let sent: unknown = null;
   const client = createExtensionApiClient({

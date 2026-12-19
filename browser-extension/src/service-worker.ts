@@ -18,7 +18,7 @@ import {
   type PanelRequest
 } from "@/lib/browser-extension/messages";
 import { buildPageNote } from "@/lib/browser-extension/page-note";
-import type { ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
+import { failureMessage, type ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
 import { applyTabSurface, failedPressNoteDue, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
 import { isExactRunTarget, parseApplyGoUrl } from "@/lib/browser-extension/targets";
 
@@ -70,6 +70,14 @@ async function saveState(tabId: number, state: TabState): Promise<void> {
 
 function errorCode(error: unknown): string {
   return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
+}
+
+// What went wrong, for the popup or the side panel, in plain words. Only a job the server can't save
+// keeps the server's own sentence, which names the field to fix.
+function panelFailure(request: PanelRequest, error: unknown): { error: string; message: string } {
+  const code = errorCode(error);
+  const fieldToFix = request.request === "CAPTURE_JOB" && error instanceof ExtensionApiError && (code === "HTTP_400" || code === "HTTP_422");
+  return { error: code, message: fieldToFix ? error.message : failureMessage(code, request.request === "COMPLETE" ? "RECORD" : "POPUP") };
 }
 
 // What happened, shown on the form itself: Chrome opens the side panel only on a click, so the
@@ -210,7 +218,7 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
       await (await api()).signOut();
       return { connected: false };
     case "SET_APP_ORIGIN":
-      if (!isAllowedAppOrigin(request.appOrigin)) return { error: "UNSUPPORTED_APP_ORIGIN" };
+      if (!isAllowedAppOrigin(request.appOrigin)) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
       await tokenStore.clear();
       await chrome.storage.local.set({ appOrigin: request.appOrigin });
       return { appOrigin: request.appOrigin };
@@ -221,7 +229,7 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
       return { state: await loadState(request.tabId), appOrigin: await appOrigin() };
     case "COMPLETE": {
       const state = await loadState(request.tabId);
-      if (!state?.run) return { error: "NO_RUN" };
+      if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
       await (await api()).completeByUser(state.run.id);
       state.phase = "COMPLETED";
       await saveState(request.tabId, state);
@@ -236,7 +244,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!request) return false;
   handlePanel(request).then(
     sendResponse,
-    (error: unknown) => sendResponse({ error: errorCode(error), message: error instanceof Error ? error.message : null })
+    (error: unknown) => sendResponse(panelFailure(request, error))
   );
   return true;
 });

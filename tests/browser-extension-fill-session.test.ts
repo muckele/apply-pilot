@@ -133,14 +133,14 @@ test("does not publish anything when the page is not the run's exact form", asyn
 test("a companion-era gate stops before any write and is named for the panel", async () => {
   const h = harness({ acquire: async () => { throw new ExtensionApiError(403, "FILL_POLICY_DENIED", "off"); } });
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
-  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_POLICY_DENIED", packet: PACKET });
+  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_POLICY_DENIED", packet: PACKET, runState: "READY" });
   assert.ok(!h.log.some((entry) => entry.startsWith("write")));
 });
 
 test("with nothing it may fill, every question is outlined for the user and nothing is typed (QA-5)", async () => {
   const h = harness({ acquire: async () => { throw new ExtensionApiError(409, "FILL_NO_ELIGIBLE_FIELDS", "none"); } });
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
-  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_NO_ELIGIBLE_FIELDS", packet: PACKET });
+  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_NO_ELIGIBLE_FIELDS", packet: PACKET, runState: "READY" });
   assert.deepEqual(h.highlighted(), ["Full name", "Why this team?"]);
   assert.ok(!h.log.some((entry) => entry.startsWith("write") || entry === "finalize"));
 });
@@ -173,7 +173,7 @@ test("a Fill still running in another tab is left alone, and nothing is typed he
   const h = harness();
   const api = withFillStatus(h, { state: "FILLING", stateVersion: 9, fillAttemptId: STRANDED_ATTEMPT, leaseLive: true, expiredRecoveryRequired: false });
   const outcome = await runExtensionFill({ api, tab: h.tab, run: { ...RUN, state: "FILLING" } });
-  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null });
+  assert.deepEqual(outcome, { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null, runState: "FILLING" });
   assert.ok(!h.log.some((entry) => entry.startsWith("recover") || entry.startsWith("publish") || entry.startsWith("write")));
 });
 
@@ -292,7 +292,7 @@ async function chipHarness(chip: Record<string, unknown>, secondResult: Record<s
   return h;
 }
 
-test("a last-step résumé whose chip shows its name but couldn't be counted is a field to check, with its check for developers", async () => {
+test("a last-step résumé whose chip shows its name but couldn't be counted is a field to check, with its check on the recorded step", async () => {
   // The name shown beside "Uploading…" at the deadline: nothing outside the upload changed.
   const h = await chipHarness({ status: "FAILED", reason: "WRITE_FAILED", chipCheck: "NEW_TEXT", chipShown: true });
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
@@ -301,7 +301,6 @@ test("a last-step résumé whose chip shows its name but couldn't be counted is 
   assert.equal(outcome.stoppedCode, "FILL_WRITE_FAILED", "recorded as it ended");
   assert.equal(outcome.lastFileUnconfirmed, true);
   assert.deepEqual(outcome.fieldNotes, { [KEY_RESUME]: "FIELD_UNVERIFIED" });
-  assert.deepEqual(outcome.fieldChecks, { [KEY_RESUME]: "NEW_TEXT" });
   const finalized = h.finalized() as unknown as { outcome: string; errorCode: string; steps: Array<Record<string, unknown>> };
   assert.equal(finalized.outcome, "STOPPED_EARLY");
   assert.equal(finalized.errorCode, "FILL_WRITE_FAILED");
@@ -345,7 +344,6 @@ test("a résumé chip that never showed the name, or a stop before the last fiel
   if (notShown.phase !== "FILLED") return;
   assert.equal(notShown.lastFileUnconfirmed, undefined);
   assert.deepEqual(notShown.fieldNotes, {});
-  assert.deepEqual(notShown.fieldChecks, { [KEY_RESUME]: "BUSY" });
 
   // An earlier field's stop: the résumé was never tried.
   const early = await chipHarness({ status: "FILLED" });
@@ -355,7 +353,6 @@ test("a résumé chip that never showed the name, or a stop before the last fiel
   if (stopped.phase !== "FILLED") return;
   assert.equal(stopped.stoppedCode, "FILL_UNEXPECTED_MUTATION");
   assert.equal(stopped.lastFileUnconfirmed, undefined);
-  assert.equal(stopped.fieldChecks, undefined);
 });
 
 test("a document that fails verification, or a stale or denied attempt, stops the Fill before anything is written", async () => {
@@ -426,7 +423,7 @@ test("once the file has gone to the page, an unconfirmed write is never reported
     // Not finalized: the attempt is recovered once its lease runs out, which records the
     // résumé step as failed and keeps the "sent" record. This page is never filled again.
     assert.equal(h.finalized(), null, label);
-    assert.deepEqual(outcome, { phase: "FAILED", code: "FILL_WRITE_UNCONFIRMED", packet: PACKET }, label);
+    assert.deepEqual(outcome, { phase: "FAILED", code: "FILL_WRITE_UNCONFIRMED", packet: PACKET, runState: "FILLING" }, label);
   }
 });
 

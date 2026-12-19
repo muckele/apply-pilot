@@ -33,20 +33,29 @@
       typeof body2?.error === "string" ? body2.error : `Apply Pilot answered ${response.status}.`
     );
   }
+  var NOT_INVITED_ANSWER = "Account is not approved for this private deployment";
   var UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
   var SHA256 = /^[a-f0-9]{64}$/;
   function createExtensionApiClient(input) {
     if (!isAllowedAppOrigin(input.appOrigin)) throw new Error("Unsupported Apply Pilot origin.");
     const origin = input.appOrigin;
+    async function call(url, init) {
+      try {
+        return await input.fetch(url, init);
+      } catch {
+        throw new ExtensionApiError(0, "UNREACHABLE", "Apply Pilot couldn't be reached.");
+      }
+    }
     async function mintToken() {
-      const response = await input.fetch(`${origin}/api/browser-extension/session`, {
+      const response = await call(`${origin}/api/browser-extension/session`, {
         method: "POST",
         credentials: "include",
         cache: "no-store",
         redirect: "error"
       });
       if (response.status === 401) {
-        throw new ExtensionApiError(401, "SIGNED_OUT", "Sign in to Apply Pilot in this browser.");
+        const { message } = await errorFrom(response);
+        throw new ExtensionApiError(401, message === NOT_INVITED_ANSWER ? "NOT_INVITED" : "SIGNED_OUT", message);
       }
       if (!response.ok) throw await errorFrom(response);
       const body2 = await response.json();
@@ -57,7 +66,7 @@
       return body2.token;
     }
     async function send(token, method, path, body2, extraHeaders = {}) {
-      return input.fetch(`${origin}${path}`, {
+      return call(`${origin}${path}`, {
         method,
         credentials: "omit",
         cache: "no-store",
@@ -643,15 +652,6 @@
     });
     return notes;
   }
-  function fieldChecks(writes, results) {
-    const checks = {};
-    results.forEach((result, index) => {
-      const chip = worldChipFailure(result);
-      const write = writes[index];
-      if (write && chip) checks[write.normalizedFieldKey] = chip.chipCheck;
-    });
-    return checks;
-  }
   var CHIP_CHECKS_LOCAL_TO_FILE = /* @__PURE__ */ new Set([
     "BUSY",
     "NEW_TEXT",
@@ -678,20 +678,21 @@
   async function runExtensionFill(input) {
     const { api: api2, tab, run } = input;
     let packet = null;
+    let runState = run.state;
     try {
       const read = await tab.read();
-      if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null };
+      if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null, runState };
       if (!isExactRunTarget(read.url, run.applyUrl)) return { phase: "WRONG_PAGE" };
       let stateVersion = run.stateVersion;
       if (run.state === "FILLING") {
         const status = await api2.fillStatus(run.id);
         if (!status.expiredRecoveryRequired || typeof status.fillAttemptId !== "string") {
-          return { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null };
+          return { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null, runState };
         }
-        stateVersion = (await api2.recoverFill(run.id, {
+        ({ state: runState, stateVersion } = await api2.recoverFill(run.id, {
           fillAttemptId: status.fillAttemptId,
           expectedStateVersion: status.stateVersion
-        })).stateVersion;
+        }));
       }
       const published = await api2.publishInspection(run.id, {
         expectedStateVersion: stateVersion,
@@ -701,20 +702,21 @@
         inspectionReport: read.report
       }, run.applyTicket);
       packet = published.current;
+      runState = published.run.state;
       const bindings = await api2.writerBindings(run.id, { observedUrl: read.url, inspectionReport: read.report });
-      if (await tab.seal(bindings.bindings) !== "SEALED") return { phase: "FAILED", code: "FORM_CORRELATION_INVALID", packet };
+      if (await tab.seal(bindings.bindings) !== "SEALED") return { phase: "FAILED", code: "FORM_CORRELATION_INVALID", packet, runState };
       let acquired;
       try {
         acquired = await api2.acquireFill(run.id, published.run.stateVersion);
       } catch (error) {
         const code = codeOf(error);
         if (code === "FILL_NO_ELIGIBLE_FIELDS") await tab.highlight(questionsLeftForYou(packet, {}));
-        if (isGate(code)) return { phase: "WAITING", gate: code, packet };
+        if (isGate(code)) return { phase: "WAITING", gate: code, packet, runState };
         throw error;
       }
+      runState = "FILLING";
       let finalize;
       let notes = {};
-      let checks = {};
       let lastFileUnconfirmed = false;
       try {
         const plan = planFillWrites(acquired, bindings);
@@ -734,17 +736,16 @@
           try {
             written = await tab.write(resolved.writes);
           } catch (error) {
-            if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+            if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet, runState };
             throw error;
           }
           const reply = written;
           if (reply?.verified === true && Array.isArray(reply.results)) {
             finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
             notes = fieldNotes(resolved.writes, reply.results);
-            checks = fieldChecks(resolved.writes, reply.results);
             lastFileUnconfirmed = stoppedOnlyAtShownFile(finalize, resolved.writes, reply.results);
           } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
-            return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+            return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet, runState };
           } else {
             finalize = stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
           }
@@ -766,11 +767,10 @@
         fieldResults: results,
         fieldNotes: notes,
         stoppedCode: finalize.errorCode,
-        ...Object.keys(checks).length > 0 ? { fieldChecks: checks } : {},
         ...lastFileUnconfirmed ? { lastFileUnconfirmed: true } : {}
       };
     } catch (error) {
-      return { phase: "FAILED", code: codeOf(error), packet };
+      return { phase: "FAILED", code: codeOf(error), packet, runState };
     } finally {
       await tab.dispose().catch(() => void 0);
     }
@@ -870,15 +870,12 @@
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
-  function developerDetailsFor(outcome, packet) {
-    if (outcome?.phase !== "FILLED") return [];
-    const details = [];
-    if (outcome.stoppedCode) details.push(`Stopped: ${outcome.stoppedCode}`);
-    for (const [key, check] of Object.entries(outcome.fieldChecks ?? {})) {
-      const question = packet?.answers.find((answer) => answer.normalizedFieldKey === key)?.question?.trim() || "A file";
-      details.push(`${question}: file check ${check}`);
-    }
-    return details;
+  var COMPLETABLE_RUN_STATES = /* @__PURE__ */ new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
+  function runStateOf(state) {
+    const outcome = state.outcome;
+    if (outcome?.phase === "FILLED") return "READY_FOR_USER_SUBMISSION";
+    if (outcome && "runState" in outcome) return outcome.runState;
+    return state.run?.state ?? null;
   }
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
@@ -959,17 +956,54 @@
     FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
     FILL_REVIEW_REQUIRED: "Apply Pilot hasn't read this form's questions yet, so nothing was typed. Press Apply again on the job's Apply page.",
     FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
-    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab. If you closed it, press Apply again in about 10 minutes.",
+    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab. If you closed it, or it was interrupted, press Apply again in about 10 minutes.",
     FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
   };
-  var FAILURE_COPY = {
-    SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
-    APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
-    RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
-    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page.",
+  var NEXT_TRY = {
+    FILL: "press Apply again",
+    RECORD: "press Yes again",
+    POPUP: "try again"
+  };
+  var COPY_YOUR_ANSWERS = "Use the copy-and-paste answers on the job's Apply page.";
+  var CANT_READ_FORM = `Apply Pilot can't read this form yet, so nothing was filled. ${COPY_YOUR_ANSWERS}`;
+  var JOB_CHANGED = "This job changed in Apply Pilot after you opened its Apply page. Refresh that page first, then press Apply again.";
+  var ANY_FAILURE = {
+    SIGNED_OUT: (next) => `Sign in to Apply Pilot in this browser, then ${next}.`,
+    NOT_INVITED: () => "This account isn't on Apply Pilot's invite list yet. Ask the person who invited you to add your email address.",
+    EXTENSION_ORIGIN_REFUSED: () => "Apply Pilot doesn't recognize this copy of the extension. Remove it from Chrome, then add it again from Apply Pilot's website.",
+    UNREACHABLE: (next) => `Apply Pilot couldn't be reached. Check your internet connection, then ${next}.`,
+    HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`
+  };
+  var FILL_FAILURE = {
+    // The link carries a 12-hour ticket, so the same link would fail again until the page is refreshed.
+    APPLY_TICKET_INVALID: "This Apply link has expired. Refresh the job's Apply page first, then press Apply.",
+    RUN_NOT_FOUND: "This application isn't in the Apply Pilot account you're signed in to. Sign in to the account you saved this job with, then press Apply again.",
+    RUN_HOST_UNSUPPORTED: `Apply Pilot fills forms on Greenhouse, Lever and Ashby only. ${COPY_YOUR_ANSWERS}`,
+    RUN_INVALID_STATE: JOB_CHANGED,
+    FORM_NOT_FOUND: "Apply Pilot found no application form on this page, so nothing was filled. Check that the job is still open, then press Apply again.",
+    EMPLOYER_AUTH_REQUIRED_UNSUPPORTED: `This page asks for a password, so Apply Pilot left it alone. ${COPY_YOUR_ANSWERS}`,
+    FORM_STRUCTURE_UNSUPPORTED: CANT_READ_FORM,
+    FORM_INSPECTION_OVERSIZE: CANT_READ_FORM,
+    FORM_INSPECTION_INVALID: CANT_READ_FORM,
+    FORM_CORRELATION_INVALID: CANT_READ_FORM,
+    INTERRUPTED: "Apply Pilot was interrupted before it finished this form. Press Apply again on the job's Apply page.",
     // QA-2c: a write the page couldn't confirm after the résumé was sent to it.
     FILL_WRITE_UNCONFIRMED: "Apply Pilot couldn't confirm what it filled. Check every answer and the attached résumé before you press Submit. Nothing was submitted."
   };
+  var OTHER_FAILURE = {
+    FILL: `Apply Pilot couldn't fill this form. Nothing was submitted. ${COPY_YOUR_ANSWERS}`,
+    RECORD: "Apply Pilot couldn't record that. Mark it applied on the job's Apply page.",
+    POPUP: "Something went wrong in Apply Pilot. Wait a minute, then try again."
+  };
+  function failureMessage(code, action) {
+    const key = code ?? "";
+    const next = NEXT_TRY[action];
+    if (ANY_FAILURE[key]) return ANY_FAILURE[key](next);
+    if (/^HTTP_5\d\d$/.test(key) || key === "FILL_INTERNAL") return `Apply Pilot had a problem on its side. Wait a minute, then ${next}.`;
+    if (action === "FILL" && FILL_FAILURE[key]) return FILL_FAILURE[key];
+    if (action === "FILL" && key.endsWith("_STALE")) return JOB_CHANGED;
+    return OTHER_FAILURE[action];
+  }
   function buildPanelModel(state) {
     if (!state) {
       return Object.freeze({
@@ -979,8 +1013,8 @@
         rows: [],
         leftForYou: [],
         askDidItGoThrough: false,
-        completed: false,
-        developerDetails: []
+        markAppliedElsewhere: false,
+        completed: false
       });
     }
     const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
@@ -990,7 +1024,8 @@
     const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
     const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
-    const armed = state.run !== null;
+    const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+    const completable = COMPLETABLE_RUN_STATES.has(runStateOf(state) ?? "");
     let tone = "wait";
     let message;
     switch (state.phase) {
@@ -1019,7 +1054,7 @@
       case "FAILED":
       default:
         tone = "error";
-        message = FAILURE_COPY[state.error ?? ""] ?? `Apply Pilot couldn't fill this form (${state.error ?? "unknown"}). Nothing was submitted. Use the copy-and-paste answers on the Apply page.`;
+        message = failureMessage(state.error, "FILL");
         break;
     }
     return Object.freeze({
@@ -1028,9 +1063,9 @@
       message,
       rows: Object.freeze(rows),
       leftForYou: Object.freeze(leftForYou),
-      askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
-      completed: state.phase === "COMPLETED",
-      developerDetails: Object.freeze(developerDetailsFor(outcome, packet))
+      askDidItGoThrough: pressOver && completable,
+      markAppliedElsewhere: pressOver && !completable,
+      completed: state.phase === "COMPLETED"
     });
   }
 
@@ -1190,6 +1225,11 @@
   function errorCode(error) {
     return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
   }
+  function panelFailure(request, error) {
+    const code = errorCode(error);
+    const fieldToFix = request.request === "CAPTURE_JOB" && error instanceof ExtensionApiError && (code === "HTTP_400" || code === "HTTP_422");
+    return { error: code, message: fieldToFix ? error.message : failureMessage(code, request.request === "COMPLETE" ? "RECORD" : "POPUP") };
+  }
   async function showNote(tabId, state, documentId) {
     const note = buildPageNote(state, await appOrigin());
     if (!note) return;
@@ -1305,7 +1345,7 @@
         await (await api()).signOut();
         return { connected: false };
       case "SET_APP_ORIGIN":
-        if (!isAllowedAppOrigin(request.appOrigin)) return { error: "UNSUPPORTED_APP_ORIGIN" };
+        if (!isAllowedAppOrigin(request.appOrigin)) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
         await tokenStore.clear();
         await chrome.storage.local.set({ appOrigin: request.appOrigin });
         return { appOrigin: request.appOrigin };
@@ -1315,7 +1355,7 @@
         return { state: await loadState(request.tabId), appOrigin: await appOrigin() };
       case "COMPLETE": {
         const state = await loadState(request.tabId);
-        if (!state?.run) return { error: "NO_RUN" };
+        if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
         await (await api()).completeByUser(state.run.id);
         state.phase = "COMPLETED";
         await saveState(request.tabId, state);
@@ -1329,7 +1369,7 @@
     if (!request) return false;
     handlePanel(request).then(
       sendResponse,
-      (error) => sendResponse({ error: errorCode(error), message: error instanceof Error ? error.message : null })
+      (error) => sendResponse(panelFailure(request, error))
     );
     return true;
   });

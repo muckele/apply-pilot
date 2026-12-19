@@ -54,16 +54,16 @@ export type FillOutcome =
     fieldResults: Readonly<Record<string, FieldResult>>;
     fieldNotes?: Readonly<Record<string, FieldNote>>;
     stoppedCode: string | null;
-    // Developer details: why the world's file-chip rule didn't count a sent document, by field.
-    fieldChecks?: Readonly<Record<string, FillChipCheck>>;
     // The only stop was the last field, a file whose upload shows the file's name: the user is told
     // to check that field, not that Fill stopped partway (2026-12-04). The attempt is still
     // recorded as it ended (STOPPED_EARLY / FILL_WRITE_FAILED).
     lastFileUnconfirmed?: true;
   }>
-  | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket | null }>
+  // `runState`: the run's last known state on the server, which decides whether it would accept the
+  // user's "Yes, it went through" (panel-model.ts).
+  | Readonly<{ phase: "WAITING"; gate: FillGateCode; packet: PublicPacket | null; runState: string }>
   | Readonly<{ phase: "WRONG_PAGE" }>
-  | Readonly<{ phase: "FAILED"; code: string; packet: PublicPacket | null }>;
+  | Readonly<{ phase: "FAILED"; code: string; packet: PublicPacket | null; runState: string }>;
 
 function codeOf(error: unknown): string {
   if (error instanceof ExtensionApiError) return error.code ?? `HTTP_${error.status}`;
@@ -91,16 +91,6 @@ function fieldNotes(writes: readonly WorldWriteRequest[], results: readonly unkn
     if (write && worldChipFailure(result)?.chipShown === true) notes[write.normalizedFieldKey] = "FIELD_UNVERIFIED";
   });
   return notes;
-}
-
-function fieldChecks(writes: readonly WorldWriteRequest[], results: readonly unknown[]): Record<string, FillChipCheck> {
-  const checks: Record<string, FillChipCheck> = {};
-  results.forEach((result, index) => {
-    const chip = worldChipFailure(result);
-    const write = writes[index];
-    if (write && chip) checks[write.normalizedFieldKey] = chip.chipCheck;
-  });
-  return checks;
 }
 
 // The checks that prove nothing outside the file's own upload changed: the upload itself wasn't done
@@ -166,9 +156,10 @@ export const FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
 export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {
   const { api, tab, run } = input;
   let packet: PublicPacket | null = null;
+  let runState = run.state;
   try {
     const read = await tab.read();
-    if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null };
+    if (read.kind !== "OK") return { phase: "FAILED", code: read.code, packet: null, runState };
     if (!isExactRunTarget(read.url, run.applyUrl)) return { phase: "WRONG_PAGE" };
 
     // Pressing Apply again is how a user retries, so a Fill a closed tab left running is
@@ -177,12 +168,12 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     if (run.state === "FILLING") {
       const status = await api.fillStatus(run.id);
       if (!status.expiredRecoveryRequired || typeof status.fillAttemptId !== "string") {
-        return { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null };
+        return { phase: "WAITING", gate: "FILL_ALREADY_IN_PROGRESS", packet: null, runState };
       }
-      stateVersion = (await api.recoverFill(run.id, {
+      ({ state: runState, stateVersion } = await api.recoverFill(run.id, {
         fillAttemptId: status.fillAttemptId,
         expectedStateVersion: status.stateVersion
-      })).stateVersion;
+      }));
     }
 
     const published = await api.publishInspection(run.id, {
@@ -193,9 +184,10 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
       inspectionReport: read.report
     }, run.applyTicket);
     packet = published.current;
+    runState = published.run.state;
 
     const bindings = await api.writerBindings(run.id, { observedUrl: read.url, inspectionReport: read.report }) as ExtensionWriterBindingSet;
-    if (await tab.seal(bindings.bindings) !== "SEALED") return { phase: "FAILED", code: "FORM_CORRELATION_INVALID", packet };
+    if (await tab.seal(bindings.bindings) !== "SEALED") return { phase: "FAILED", code: "FORM_CORRELATION_INVALID", packet, runState };
 
     let acquired: unknown;
     try {
@@ -203,13 +195,13 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
     } catch (error) {
       const code = codeOf(error);
       if (code === "FILL_NO_ELIGIBLE_FIELDS") await tab.highlight(questionsLeftForYou(packet, {}));
-      if (isGate(code)) return { phase: "WAITING", gate: code, packet };
+      if (isGate(code)) return { phase: "WAITING", gate: code, packet, runState };
       throw error;
     }
+    runState = "FILLING";
 
     let finalize: FinalizeBody;
     let notes: Record<string, FieldNote> = {};
-    let checks: Record<string, FillChipCheck> = {};
     let lastFileUnconfirmed = false;
     try {
       const plan = planFillWrites(acquired, bindings);
@@ -232,17 +224,16 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
         try {
           written = await tab.write(resolved.writes);
         } catch (error) {
-          if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+          if (sendsFile) return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet, runState };
           throw error;
         }
         const reply = written as { verified?: unknown; results?: unknown } | null;
         if (reply?.verified === true && Array.isArray(reply.results)) {
           finalize = finalizeBodyFromResults(plan.acquisition, reply.results, resolved.leftForUser);
           notes = fieldNotes(resolved.writes, reply.results);
-          checks = fieldChecks(resolved.writes, reply.results);
           lastFileUnconfirmed = stoppedOnlyAtShownFile(finalize, resolved.writes, reply.results);
         } else if (sendsFile && !(reply?.verified === false && Array.isArray(reply.results) && reply.results.length === 0)) {
-          return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet };
+          return { phase: "FAILED", code: FILL_WRITE_UNCONFIRMED, packet, runState };
         } else {
           finalize = stoppedBeforeWriting(plan.acquisition, "FILL_TARGET_TRUST_LOST");
         }
@@ -265,11 +256,10 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
       fieldResults: results,
       fieldNotes: notes,
       stoppedCode: finalize.errorCode,
-      ...(Object.keys(checks).length > 0 ? { fieldChecks: checks } : {}),
       ...(lastFileUnconfirmed ? { lastFileUnconfirmed: true as const } : {})
     };
   } catch (error) {
-    return { phase: "FAILED", code: codeOf(error), packet };
+    return { phase: "FAILED", code: codeOf(error), packet, runState };
   } finally {
     await tab.dispose().catch(() => undefined);
   }

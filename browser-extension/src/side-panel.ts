@@ -2,7 +2,7 @@
 // the user, and "Did it go through?". It never sees the token; it asks the service worker.
 
 import { PANEL_CHANNEL } from "@/lib/browser-extension/messages";
-import { buildPanelModel, type ExtensionTabState, type PanelRow } from "@/lib/browser-extension/panel-model";
+import { buildPanelModel, failureMessage, type ExtensionTabState, type PanelRow } from "@/lib/browser-extension/panel-model";
 import { SAVE_ONCE_COPY, saveOnceHref } from "@/lib/browser-extension/save-once";
 
 const STATE_LABELS: Record<PanelRow["state"], string> = {
@@ -15,11 +15,13 @@ const STATE_LABELS: Record<PanelRow["state"], string> = {
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 let tabId: number | null = null;
 let lastRendered = "";
-let askDismissed = false;
+// "Not yet" puts the question aside: it shrinks to the one button that answers it later.
+let answerLater = false;
 
 async function ask(request: Record<string, unknown>): Promise<Record<string, unknown>> {
   const response = await chrome.runtime.sendMessage({ channel: PANEL_CHANNEL, ...request }) as Record<string, unknown> | undefined;
-  if (response?.error) throw new Error(String(response.message ?? response.error));
+  // The service worker says what went wrong in plain words; a code never reaches the user.
+  if (response?.error) throw new Error(typeof response.message === "string" ? response.message : failureMessage(null, "RECORD"));
   return response ?? {};
 }
 
@@ -68,7 +70,7 @@ function renderRow(row: PanelRow, appOrigin: string | null): HTMLLIElement {
 
 function render(state: ExtensionTabState | null, appOrigin: string | null): void {
   const model = buildPanelModel(state);
-  const fingerprint = JSON.stringify({ model, askDismissed, appOrigin });
+  const fingerprint = JSON.stringify({ model, answerLater, appOrigin });
   if (fingerprint === lastRendered) return;
   lastRendered = fingerprint;
 
@@ -76,7 +78,10 @@ function render(state: ExtensionTabState | null, appOrigin: string | null): void
   const message = byId("message");
   message.textContent = model.message;
   message.className = `message ${model.tone}`;
-  byId("ask").classList.toggle("hidden", !model.askDidItGoThrough || askDismissed);
+  byId("ask").classList.toggle("hidden", !model.askDidItGoThrough);
+  byId("ask-title").textContent = answerLater ? "Press Yes once it has gone through" : "Did it go through?";
+  byId("not-yet").classList.toggle("hidden", answerLater);
+  byId("mark-applied").classList.toggle("hidden", !model.markAppliedElsewhere);
 
   const leftList = byId("left-list");
   leftList.replaceChildren(...model.leftForYou.map((row) => renderRow(row, appOrigin)));
@@ -84,9 +89,6 @@ function render(state: ExtensionTabState | null, appOrigin: string | null): void
   const allList = byId("all-list");
   allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map((row) => renderRow(row, appOrigin)));
   byId("all").classList.toggle("hidden", model.rows.length === model.leftForYou.length);
-  // Codes for whoever looks into a Fill: as text, folded away.
-  byId("developer-list").replaceChildren(...model.developerDetails.map((line) => element("li", undefined, line)));
-  byId("developer").classList.toggle("hidden", model.developerDetails.length === 0);
 }
 
 async function refresh(): Promise<void> {
@@ -105,11 +107,12 @@ byId("yes").addEventListener("click", () => {
   void ask({ request: "COMPLETE", tabId }).then(refresh, (error: Error) => {
     button.disabled = false;
     byId("message").textContent = error.message;
+    byId("message").className = "message error";
   });
 });
 
 byId("not-yet").addEventListener("click", () => {
-  askDismissed = true;
+  answerLater = true;
   void refresh();
 });
 

@@ -239,7 +239,12 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   const runs = new Map<string, StubRun>();
   const resumeBytes = await renderCanonicalApplicationDocumentV1({ artifactType: "RESUME", content: SYNTHETIC_RESUME.text });
   // Switches a test can flip: refuse the extension's own sign-in while the site's still works.
-  const flags = { refuseExtensionSignIn: false };
+  // `answer` replies in Apply Pilot's place to any API request it returns a Response for (a server
+  // fault, say).
+  const flags: { refuseExtensionSignIn: boolean; answer: ((method: string, path: string) => Response | null) | null } = {
+    refuseExtensionSignIn: false,
+    answer: null
+  };
   for (const site of ["greenhouse", "lever", "ashby"] as const) {
     runs.set(RUN_IDS[site], {
       id: RUN_IDS[site], userId: OWNER, site, applyUrl: EMPLOYER_URLS[site], state: "READY", stateVersion: 4,
@@ -513,6 +518,8 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   async function route(request: NextRequest): Promise<Response> {
     const { pathname } = request.nextUrl;
     const method = request.method;
+    const answered = flags.answer?.(method, pathname);
+    if (answered) return answered;
     if (method === "GET" && pathname === "/jobs/synthetic/apply") return applyPage();
     let match = /^\/apply-go\/([a-z0-9]+)$/.exec(pathname);
     if (method === "GET" && match) {
