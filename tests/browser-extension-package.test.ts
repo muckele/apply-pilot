@@ -44,9 +44,10 @@ test("the store package holds only the extension's own files, with no fixed key 
   assert.equal(store.name, `apply-pilot-extension-${source.version}-store.zip`);
   assert.deepEqual(manifest.host_permissions, HOSTS);
   assert.equal("key" in manifest, false);
-  const { key: _key, host_permissions: _hosts, ...rest } = source;
-  const { host_permissions: _packed, ...packedRest } = manifest;
-  assert.deepEqual(packedRest, rest);
+  // Everything else is the folder's own manifest, word for word.
+  const expected = { ...source, host_permissions: HOSTS };
+  delete (expected as { key?: unknown }).key;
+  assert.deepEqual(manifest, expected);
 });
 
 test("the tester package unzips to one folder and keeps the ID Apply Pilot already accepts", async () => {
