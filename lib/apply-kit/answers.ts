@@ -49,8 +49,9 @@ function isSensitiveClassification(classification: ApplicationQuestionClassifica
 
 function sensitiveReason(classification: ApplicationQuestionClassification | null) {
   switch (classification) {
-    case "WORK_AUTHORIZATION":
     case "CITIZENSHIP_IMMIGRATION":
+      return "Citizenship and immigration answers must come from you. Answer this yourself on the employer's form.";
+    case "WORK_AUTHORIZATION":
     case "SPONSORSHIP":
       return "Work authorization and sponsorship answers must come from you. The extension fills one only if you saved it yourself.";
     case "DEMOGRAPHIC":

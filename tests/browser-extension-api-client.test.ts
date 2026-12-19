@@ -78,6 +78,44 @@ test("re-mints once after a 401, then gives up", async () => {
   ]);
 });
 
+// A signed out of the website and B signed in, while the extension still held A's token.
+test("after the website's account changes, Apply and Save both use the account signed in now", async () => {
+  const calls: string[] = [];
+  const client = (store: ReturnType<typeof memoryStore>) => createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: store,
+    fetch: async (url, init) => {
+      const bearer = (init.headers as Record<string, string> | undefined)?.authorization ?? "";
+      calls.push(`${url.slice(url.lastIndexOf("/") + 1)} ${bearer}`.trim());
+      if (url.endsWith("/session")) return json(201, { token: "jmc_b", expiresAt: "2026-12-01T20:00:00.000Z" });
+      if (url.endsWith("/browser-capture")) return json(201, { job: { title: "T", company: "C" }, path: "/jobs/1" });
+      return bearer === "Bearer jmc_b" ? json(200, { run: { id: "r" } }) : json(404, { error: "no", code: "RUN_NOT_FOUND" });
+    }
+  });
+  const store = memoryStore("jmc_a");
+  assert.deepEqual(await client(store).applies("clz8w7m9a0002qwer1234tyui", "t"), { run: { id: "r" } });
+  assert.deepEqual(calls.splice(0), ["applies Bearer jmc_a", "session", "applies Bearer jmc_b"]);
+  assert.equal(store.peek(), "jmc_b");
+
+  await client(memoryStore("jmc_a")).captureJob({ title: "T" });
+  assert.deepEqual(calls.splice(0), ["session", "browser-capture Bearer jmc_b"]);
+});
+
+test("an application that isn't in the signed-in account is refused after one fresh sign-in", async () => {
+  let sent = 0;
+  const client = createExtensionApiClient({
+    appOrigin: "http://localhost:3000",
+    tokenStore: memoryStore("jmc_a"),
+    fetch: async (url) => {
+      if (url.endsWith("/session")) return json(201, { token: "jmc_b", expiresAt: "2026-12-01T20:00:00.000Z" });
+      sent += 1;
+      return json(404, { error: "no", code: "RUN_NOT_FOUND" });
+    }
+  });
+  await assert.rejects(client.applies("clz8w7m9a0002qwer1234tyui", "t"), { code: "RUN_NOT_FOUND" });
+  assert.equal(sent, 2);
+});
+
 test("a signed-out browser is reported as SIGNED_OUT, and API errors keep their code", async () => {
   const signedOut = createExtensionApiClient({
     appOrigin: "http://localhost:3000",

@@ -35,7 +35,7 @@ export type ApplyProgressInput = {
   /** This server runs application automation. Without it, steps 4 to 10 are "Apply on my own". */
   automationAvailable: boolean;
   run: { state: string; companionState: string | null } | null;
-  /** The prepared run's résumé or cover letter changed after Prepare, so it has to be prepared again. */
+  /** The prepared run's résumé, cover letter or job link changed after Prepare, so it has to be prepared again. */
   runOutOfDate: boolean;
   /** The employer's form page answered 404 or 410, so Apply can't open it (only the Apply page checks). */
   applyPageGone?: boolean;
@@ -70,7 +70,7 @@ const FILLING_NOW = "Apply Pilot is filling the employer's form in the other tab
 const FILLED_NOW = "Filled. Check the form in the other tab, finish anything left, then press the employer's Submit yourself.";
 
 const STOPPED_NOW = "This application was stopped. Prepare it again to start over.";
-const OUT_OF_DATE_NOW = "Your résumé or cover letter changed after Prepare. Press Prepare again.";
+const OUT_OF_DATE_NOW = "Your résumé, cover letter or this job's link changed after Prepare. Press Prepare again.";
 const ON_YOUR_OWN_NOW = "Apply on your own with your documents: open Apply on my own.";
 const UPDATE_MATCH_NOW = "Update my score";
 

@@ -63,8 +63,11 @@ export default function PrivacyPage() {
       <p>
         The extension signs in with your Apply Pilot session and gets an access token that lasts 8 hours. The
         token and the form you are working on are kept in Chrome&apos;s session storage, which Chrome clears when
-        you close it. The extension also remembers the address of Apply Pilot. We keep only a scrambled copy (a hash)
-        of the token. To stop a browser, sign out of Apply Pilot in it, then revoke it in Settings, under Integrations.
+        you close it. The extension also remembers the address of Apply Pilot, and whether you signed it out. We
+        keep a scrambled copy (a hash) of the token, and its first few characters so Settings can list it. To stop
+        the extension in a browser, open it there and choose Setup, then Sign this browser out, or remove it from
+        Chrome. You can also revoke its token in Settings, under Integrations. A browser still signed in to Apply
+        Pilot gets a new one the next time you use the extension there.
       </p>
       <p>
         Apply Pilot&apos;s use of information received from Google APIs, including Chrome APIs, follows the{" "}
@@ -80,8 +83,8 @@ export default function PrivacyPage() {
       <ul>
         <li>When you add your résumé: its full text, including any contact details written in it.</li>
         <li>When you check a match, write a résumé or cover letter, or press Prepare: the job post, your résumé, your job preferences, and the lines you wrote for that job.</li>
-        <li>When you press Apply with the extension: the form&apos;s written questions, the job, facts and skills from your résumé, and the lines you wrote for that job.</li>
-        <li>When you practice for an interview: the job post, facts from your résumé, and the notes or transcript you enter. Recordings are not sent.</li>
+        <li>When you press Apply with the extension: the form&apos;s written questions, the job, facts and skills from your résumé, the skills in your profile, and the lines you wrote for that job.</li>
+        <li>When you practice for an interview: the job post, facts from your résumé, your career goals, the answers you type, and the notes or transcript you enter. Recordings are not sent.</li>
         <li>When you ask for an email reply: the email and the job it is about.</li>
         <li>If you turn on scoring for new jobs: the same details as checking a match, for each job it scores.</li>
       </ul>

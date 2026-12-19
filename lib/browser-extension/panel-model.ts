@@ -84,6 +84,8 @@ const COMPLETABLE_RUN_STATES: ReadonlySet<string> = new Set(["READY", "READY_FOR
 
 // The run's last known state on the server. A recorded Fill leaves it ready for the user's answer.
 function runStateOf(state: ExtensionTabState): string | null {
+  // A press that was cut off may have left its Fill open on the server.
+  if (state.error === "INTERRUPTED") return "FILLING";
   const outcome = state.outcome;
   if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
   if (outcome && "runState" in outcome) return outcome.runState;

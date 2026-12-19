@@ -35,7 +35,8 @@ const STATE_KEY = (tabId: number) => `${TAB_PREFIX}${tabId}`;
 // How long a page the extension can't see must stay loaded before it counts as where the form opened.
 const UNSEEN_PAGE_SETTLE_MS = 1_000;
 
-// Set when the user signs the extension out themselves, so the popup doesn't sign it straight back in.
+// Set when the user signs the extension out themselves, so the popup doesn't sign it straight back in,
+// even after Chrome restarts. Connect, Apply and saving a job each sign it in again.
 const SIGNED_OUT_KEY = "signedOut";
 
 const tokenStore: TokenStore = {
@@ -48,7 +49,7 @@ const tokenStore: TokenStore = {
   },
   async set(token, expiresAt) {
     await chrome.storage.session.set({ browserToken: token, browserTokenExpiresAt: expiresAt });
-    await chrome.storage.session.remove(SIGNED_OUT_KEY);
+    await chrome.storage.local.remove(SIGNED_OUT_KEY);
   },
   async clear() {
     await chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]);
@@ -293,7 +294,7 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
       return {
         appOrigin: await appOrigin(),
         connected: (await tokenStore.get()) !== null,
-        signedOut: (await chrome.storage.session.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
+        signedOut: (await chrome.storage.local.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
         development: isDevelopmentCopy(chrome.runtime.getManifest())
       };
     }
@@ -302,7 +303,7 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
       return { connected: true };
     case "SIGN_OUT":
       await (await api()).signOut();
-      await chrome.storage.session.set({ [SIGNED_OUT_KEY]: true });
+      await chrome.storage.local.set({ [SIGNED_OUT_KEY]: true });
       return { connected: false };
     case "SET_APP_ORIGIN":
       if (!isSelectableAppOrigin(request.appOrigin, chrome.runtime.getManifest())) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");

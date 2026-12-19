@@ -374,6 +374,9 @@ test("\"Did it go through?\" is asked exactly when the server would accept a yes
   const base = { runId: RUN.id, ticket: "t", outcome: null, fillStarted: false, phase: "WRONG_PAGE" as const, error: null };
   assert.equal(buildPanelModel({ ...base, run: RUN }).askDidItGoThrough, true);
   assert.equal(buildPanelModel({ ...base, run: { ...RUN, state: "REVIEW_REQUIRED" } }).askDidItGoThrough, false);
+  // A press that was cut off may have left its Fill open on the server, which would refuse a yes.
+  const cutOff = buildPanelModel({ ...base, phase: "FAILED", error: "INTERRUPTED", run: RUN });
+  assert.deepEqual([cutOff.askDidItGoThrough, cutOff.markAppliedElsewhere], [false, true]);
   // A recorded Fill always leaves the run ready for the user's answer; one still going, or a press
   // that never found its run, says neither.
   assert.equal(buildPanelModel(filled({})).askDidItGoThrough, true);

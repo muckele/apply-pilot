@@ -35,13 +35,13 @@ export default function ExtensionPage() {
         </>
       ) : (
         <>
-          <p>It isn&apos;t in the Chrome Web Store yet. If we sent you the zip file, you can add it yourself in a few minutes.</p>
+          <p>It isn&apos;t in the Chrome Web Store yet. If we sent you the zip file, you can add it yourself in a few minutes. If you don&apos;t have it, ask the person who invited you.</p>
           <ol>
-            <li>Unzip the file. On most computers, double-click it. Put the folder somewhere you will keep it, such as Documents. If you delete or move the folder, the extension stops working.</li>
+            <li>Unzip the file. On a Mac, double-click it. On Windows, right-click it and choose Extract All. Find the folder named <code>apply-pilot-extension</code>. Put that folder somewhere you will keep it, such as Documents. If you delete or move the folder, the extension stops working.</li>
             <li>Open a new tab in Chrome. Type or paste <code>chrome://extensions</code> in the address bar and press Enter. A link to that page won&apos;t work, so you have to type or paste it.</li>
             <li>Turn on Developer mode. The switch is at the top right of that page.</li>
             <li>Press Load unpacked, at the top left.</li>
-            <li>Choose the folder you unzipped. Pick the folder itself, not a file inside it.</li>
+            <li>Choose the <code>apply-pilot-extension</code> folder. Pick the folder itself, not a file inside it or a folder around it.</li>
             <li>{PIN}</li>
             {signIn}
           </ol>

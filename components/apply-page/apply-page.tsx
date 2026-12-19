@@ -187,7 +187,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
         {prepare.applyPageGone ? (
           <p className="job-note">{APPLY_PAGE_GONE} {APPLY_PAGE_GONE_WHY}</p>
         ) : prepare.runOutOfDate && isPreparedAndUnfilled(runState) ? (
-          <p className="job-note">Your résumé or cover letter changed after Prepare. Press Prepare again in step 4, then Apply here.</p>
+          <p className="job-note">Your résumé, cover letter or this job&apos;s link changed after Prepare. Press Prepare again in step 4, then Apply here.</p>
         ) : prepare.run && runState !== null && BROWSER_RUN_STATES.has(runState) ? (
           <>
             {applyHref ? (

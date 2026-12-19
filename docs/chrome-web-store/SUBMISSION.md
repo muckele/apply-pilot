@@ -53,7 +53,7 @@ Build both packages with `npm run package:extension`. They land in `output/`, wh
 | `activeTab` | Used when the person presses "Read active job page" in the popup. It reads that one tab's job title, company and description so the person can check them and save the job. Nothing is read until they press it. |
 | `scripting` | Runs the extension's own packaged scripts in two places: the tab above, after that press, and the application form the person opened by pressing Apply in Apply Pilot, to read its questions and type their saved answers. No code is downloaded. |
 | `sidePanel` | Shows the progress of the form being filled: what was filled, what was left, and which answers AI wrote. |
-| `storage` | Keeps the sign-in token and the form in progress in session storage, which Chrome clears when it closes, and remembers the Apply Pilot address. |
+| `storage` | Keeps the sign-in token and the form in progress in session storage, which Chrome clears when it closes, and remembers the Apply Pilot address and whether the person signed the extension out. |
 | Host: `apply-pilot-sepia.vercel.app` | Apply Pilot's own site. The extension signs in with the person's session there, gets their answers and documents, and records what was filled. |
 | Host: `boards.greenhouse.io`, `job-boards.greenhouse.io`, `jobs.lever.co`, `jobs.eu.lever.co`, `jobs.ashbyhq.com` | These sites host the application forms the extension fills. It acts only on the exact form the person opened with Apply. |
 
@@ -94,9 +94,11 @@ Do these in order. The store's ID is needed before anyone can sign in from the s
 2. **Merge and deploy,** so `/privacy`, `/terms` and `/extension` are live.
 3. **Register as a developer** at the dashboard. That means accepting Google's agreement and paying its one-time fee. Use an email you'll keep.
 4. **Upload the store zip as a draft.** Don't submit it yet. Copy the item ID from the dashboard: 32 letters.
-5. **In Vercel, add two settings and redeploy:** `APPLY_PILOT_EXTENSION_IDS` with that ID, and `NEXT_PUBLIC_EXTENSION_STORE_URL` with the item's store link. Set the second one only after the store approves the item, or the install page will link to nothing.
-6. **Make the reviewer's account:** a new Google account on the invite list, with a sample résumé and one prepared job.
-7. **Paste in this page's text, upload the images and choose who can see it.** I recommend **Unlisted** for the beta: anyone with the link can install it, and it isn't in search. The review is the same for every choice.
-8. **Submit.** Google says [most reviews finish within days, and some take weeks](https://developer.chrome.com/docs/webstore/review-process).
+5. **Make a Google account for the reviewer.** Use a new one, not your own. If your Google sign-in is still in Testing mode, add the address to its test users too.
+6. **In Vercel, change two settings, then redeploy.** Set `APPLY_PILOT_EXTENSION_IDS` to the ID from step 4. Add the reviewer's email address to `AUTH_ALLOWED_EMAILS`, which is the invite list. Neither works until you redeploy.
+7. **Set up the reviewer's account.** Sign in to Apply Pilot as them, add a sample résumé, and prepare one job.
+8. **Paste in this page's text, upload the images and choose who can see it.** I recommend **Unlisted** for the beta: anyone with the link can install it, and it isn't in search. The review is the same for every choice.
+9. **Submit.** Google says [most reviews finish within days, and some take weeks](https://developer.chrome.com/docs/webstore/review-process).
+10. **After approval,** set `NEXT_PUBLIC_EXTENSION_STORE_URL` in Vercel to the item's store link and redeploy. The install page then shows Add to Chrome. Before approval the link would lead nowhere.
 
 Decide the product's name before step 4 if you still plan to rename it. The name appears in the package, the images and this text.

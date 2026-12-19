@@ -105,8 +105,23 @@
         await input.tokenStore.clear();
         if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => void 0);
       },
-      captureJob: (job) => request("POST", "/api/browser-capture", job),
-      applies: (runId, ticket) => request("POST", "/api/browser-extension/applies", { runId, ticket }),
+      // The token may be from before the website changed accounts. A saved job goes to whoever is
+      // signed in there now, so each save signs in afresh.
+      async captureJob(job) {
+        await mintToken();
+        return request("POST", "/api/browser-capture", job);
+      },
+      // An application that isn't the token's account's may be the signed-in one's: ask once more as them.
+      async applies(runId, ticket) {
+        const press = () => request("POST", "/api/browser-extension/applies", { runId, ticket });
+        try {
+          return await press();
+        } catch (error) {
+          if (!(error instanceof ExtensionApiError) || error.code !== "RUN_NOT_FOUND") throw error;
+          await mintToken();
+          return press();
+        }
+      },
       getRun: (runId) => request("GET", run(runId)),
       publishInspection: (runId, body2, applyTicket) => request(
         "POST",
@@ -906,6 +921,7 @@
   var UNRECORDED_FILL = "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press";
   var COMPLETABLE_RUN_STATES = /* @__PURE__ */ new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
   function runStateOf(state) {
+    if (state.error === "INTERRUPTED") return "FILLING";
     const outcome = state.outcome;
     if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
     if (outcome && "runState" in outcome) return outcome.runState;
@@ -1248,7 +1264,7 @@
     },
     async set(token, expiresAt) {
       await chrome.storage.session.set({ browserToken: token, browserTokenExpiresAt: expiresAt });
-      await chrome.storage.session.remove(SIGNED_OUT_KEY);
+      await chrome.storage.local.remove(SIGNED_OUT_KEY);
     },
     async clear() {
       await chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]);
@@ -1444,7 +1460,7 @@
         return {
           appOrigin: await appOrigin(),
           connected: await tokenStore.get() !== null,
-          signedOut: (await chrome.storage.session.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
+          signedOut: (await chrome.storage.local.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
           development: isDevelopmentCopy(chrome.runtime.getManifest())
         };
       }
@@ -1453,7 +1469,7 @@
         return { connected: true };
       case "SIGN_OUT":
         await (await api()).signOut();
-        await chrome.storage.session.set({ [SIGNED_OUT_KEY]: true });
+        await chrome.storage.local.set({ [SIGNED_OUT_KEY]: true });
         return { connected: false };
       case "SET_APP_ORIGIN":
         if (!isSelectableAppOrigin(request.appOrigin, chrome.runtime.getManifest())) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");

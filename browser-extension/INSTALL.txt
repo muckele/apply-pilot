@@ -1,11 +1,13 @@
 Install the Apply Pilot extension (about two minutes)
 
-1. Unzip the file you were sent. Put the "apply-pilot-extension" folder somewhere you will
-   keep it, such as Documents. Chrome runs the extension from this folder, so don't delete
-   or move it.
+1. Unzip the file you were sent. On a Mac, double-click it. On Windows, right-click it and
+   choose "Extract All". Find the folder named "apply-pilot-extension" and put it somewhere
+   you will keep it, such as Documents. Chrome runs the extension from this folder, so don't
+   delete or move it.
 2. In Chrome, type chrome://extensions in the address bar and press Enter.
 3. Turn on "Developer mode" at the top right.
-4. Press "Load unpacked" at the top left and choose the "apply-pilot-extension" folder.
+4. Press "Load unpacked" at the top left and choose the "apply-pilot-extension" folder
+   itself, not a folder around it.
 5. Press the puzzle-piece icon to the right of Chrome's address bar, then the pin beside
    Apply Pilot.
 6. Sign in to Apply Pilot in the same Chrome window. The extension connects by itself the

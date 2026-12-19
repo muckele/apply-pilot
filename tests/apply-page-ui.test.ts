@@ -791,11 +791,15 @@ test("step 5 holds Apply back while the prepared run's documents are out of date
   const stale = prepareStateFromFacts({ ...PREPARE_FACTS, runOutOfDate: true, run: { id: RUN_ID, applyHost: "jobs.example.com", state: "READY", blockingReason: null, errorCategory: null } } as never);
   assert.equal(stale.runOutOfDate, true);
   assert.equal(runAt("READY").runOutOfDate, false);
+  // Preparing again asks about the address the job's link leads to now, not the old run's.
+  const moved = { ...PREPARE_FACTS, jobApplyHost: "job-boards.greenhouse.io", run: { id: RUN_ID, applyHost: "boards.greenhouse.io", state: "READY", blockingReason: null, errorCategory: null } } as never as PrepareStepFacts;
+  assert.equal(prepareStateFromFacts({ ...moved, runOutOfDate: true }).applyHost, "job-boards.greenhouse.io");
+  assert.equal(prepareStateFromFacts(moved).applyHost, "boards.greenhouse.io");
   await withPage({ automationAvailable: true, detail: { application: ATTACHED }, prepare: stale, applyHref: href }, async (harness) => {
     const step5 = harness.container.querySelector("#step-5")!;
     assert.equal(step5.querySelector("[data-apply-link]"), null);
     assert.equal(step5.querySelector("[data-browser-step]"), null);
-    assert.match(step5.textContent ?? "", /Your résumé or cover letter changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
+    assert.match(step5.textContent ?? "", /Your résumé, cover letter or this job's link changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
     assert.equal(harness.container.querySelector("#step-4 [data-prepare-step] .job-button-primary")?.textContent, "Prepare again");
   });
 });

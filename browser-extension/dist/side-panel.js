@@ -70,6 +70,7 @@
   var UNRECORDED_FILL = "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press";
   var COMPLETABLE_RUN_STATES = /* @__PURE__ */ new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
   function runStateOf(state) {
+    if (state.error === "INTERRUPTED") return "FILLING";
     const outcome = state.outcome;
     if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
     if (outcome && "runState" in outcome) return outcome.runState;

@@ -131,10 +131,23 @@ export function createExtensionApiClient(input: Readonly<{
       await input.tokenStore.clear();
       if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => undefined);
     },
-    captureJob: (job: Record<string, unknown>) =>
-      request<{ job: { title: string; company: string }; path: string }>("POST", "/api/browser-capture", job),
-    applies: (runId: string, ticket: string) =>
-      request<{ run: ArmedRun }>("POST", "/api/browser-extension/applies", { runId, ticket }),
+    // The token may be from before the website changed accounts. A saved job goes to whoever is
+    // signed in there now, so each save signs in afresh.
+    async captureJob(job: Record<string, unknown>) {
+      await mintToken();
+      return request<{ job: { title: string; company: string }; path: string }>("POST", "/api/browser-capture", job);
+    },
+    // An application that isn't the token's account's may be the signed-in one's: ask once more as them.
+    async applies(runId: string, ticket: string) {
+      const press = () => request<{ run: ArmedRun }>("POST", "/api/browser-extension/applies", { runId, ticket });
+      try {
+        return await press();
+      } catch (error) {
+        if (!(error instanceof ExtensionApiError) || error.code !== "RUN_NOT_FOUND") throw error;
+        await mintToken();
+        return press();
+      }
+    },
     getRun: (runId: string) => request<{ run: { state: string; stateVersion: number } }>("GET", run(runId)),
     publishInspection: (runId: string, body: {
       expectedStateVersion: number;

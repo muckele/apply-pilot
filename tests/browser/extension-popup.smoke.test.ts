@@ -158,9 +158,11 @@ test("signing this browser out sticks: the popup doesn't sign it straight back i
   await popup.click("#settings-tab");
   await popup.click("#sign-out");
   await popup.waitForFunction(() => /signed out/.test(document.querySelector("#connection")?.textContent ?? ""));
+  // Closing Chrome clears its session storage, and it still sticks.
+  await popup.evaluate(() => chrome.storage.session.get(null).then((all) => chrome.storage.session.remove(Object.keys(all))));
   await popup.close();
   popup = await openPopup();
-  assert.equal(await popup.textContent("#connection"), "This browser is signed out of the extension. Press Connect to use it again.");
+  assert.equal(await popup.textContent("#connection"), "The extension is signed out. It connects again when you press Connect, save a job or press Apply.");
   assert.equal(await popup.textContent("#connect"), "Connect");
   await popup.click("#connect");
   await popup.waitForFunction(() => /^Connected\./.test(document.querySelector("#connection")?.textContent ?? ""));

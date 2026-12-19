@@ -214,7 +214,7 @@ async function connect() {
 
 function showSignedOut() {
   byId("connect").textContent = "Connect";
-  showConnection("This browser is signed out of the extension. Press Connect to use it again.", "connect");
+  showConnection("The extension is signed out. It connects again when you press Connect, save a job or press Apply.", "connect");
 }
 
 async function openInApplyPilot(path) {

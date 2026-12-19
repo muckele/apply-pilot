@@ -79,7 +79,7 @@ test("a prepared run whose documents changed goes back to step 4 and says to pre
   for (const state of ["READY", "REVIEW_REQUIRED"]) {
     const p = derive({ run: { state, companionState: null }, runOutOfDate: true });
     assert.equal(p.current, 4, state);
-    assert.equal(p.now, "Your résumé or cover letter changed after Prepare. Press Prepare again.", state);
+    assert.equal(p.now, "Your résumé, cover letter or this job's link changed after Prepare. Press Prepare again.", state);
   }
   // Once the form is being filled (or filled), the run is past the point where Prepare again applies.
   for (const state of ["FILLING", "READY_FOR_USER_SUBMISSION"]) {
