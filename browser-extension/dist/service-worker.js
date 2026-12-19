@@ -675,6 +675,15 @@
     return error.code !== "FILL_STALE" && error.code !== "FILL_POLICY_DENIED";
   }
   var FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
+  var KEEP_AWAKE_EVERY_MS = 2e4;
+  async function keepingAwake(ping, task) {
+    const timer = setInterval(ping, KEEP_AWAKE_EVERY_MS);
+    try {
+      return await task();
+    } finally {
+      clearInterval(timer);
+    }
+  }
   var FINALIZE_RETRY_WAITS_MS = [1e3, 3e3];
   function worthRetrying(error) {
     return !(error instanceof ExtensionApiError) || error.status === 0 || error.status === 429 || error.status >= 500;
@@ -884,6 +893,7 @@
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
+  var COMPANY_SITE = "COMPANY_SITE";
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
@@ -1038,8 +1048,9 @@
     const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
     const outcome = state.outcome;
     const packet = outcome && "packet" in outcome ? outcome.packet : null;
-    const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-    const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+    const done = outcome?.phase === "FILLED" && state.phase !== "RELOADED" ? outcome : null;
+    const results = done?.fieldResults ?? null;
+    const notes = done?.fieldNotes ?? {};
     const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
     const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
@@ -1061,11 +1072,14 @@
           message = leftForYou.length ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.` : "Filled. Check the form, then press the employer's Submit.";
         }
         break;
+      case "RELOADED":
+        message = "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.";
+        break;
       case "WAITING":
         message = GATE_COPY[outcome?.phase === "WAITING" ? outcome.gate : ""] ?? "Apply Pilot needs something from you before it can fill this form.";
         break;
       case "WRONG_PAGE":
-        message = "This isn't the exact form you opened from Apply Pilot, so nothing was filled. The employer may have moved it; use the copy-and-paste answers on the Apply page.";
+        message = state.error === COMPANY_SITE ? "The form opened on the company's own site, which Apply Pilot can't fill yet. Your answers are on the job's Apply page." : `This isn't the exact form you opened from Apply Pilot, so nothing was filled. ${COPY_YOUR_ANSWERS}`;
         break;
       case "COMPLETED":
         tone = "ok";
@@ -1135,6 +1149,7 @@
           saveOnce
         });
       }
+      case "RELOADED":
       case "WAITING":
       case "WRONG_PAGE":
         return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE, saveOnce: NO_LINKS });
@@ -1150,8 +1165,9 @@
     ARMED: "Apply Pilot is getting this form ready",
     FILLING: "Apply Pilot is filling this form",
     FILLED: "Apply Pilot filled this form. Check it, then press the employer's Submit.",
+    RELOADED: "This page was reloaded. Press Apply again to fill it.",
     WAITING: "Apply Pilot needs something from you before it can fill this form",
-    WRONG_PAGE: "This isn't the exact form you opened from Apply Pilot",
+    WRONG_PAGE: "Apply Pilot didn't fill this page",
     FAILED: "Apply Pilot couldn't fill this form",
     COMPLETED: "Recorded as applied"
   };
@@ -1181,7 +1197,13 @@
   }
   var FAILED_PRESS_NOTE_WINDOW_MS = 6e4;
   function failedPressNoteDue(state, url, appOrigin2, now) {
-    return state.phase === "FAILED" && !state.fillStarted && state.failureNoted !== true && typeof state.armedAt === "number" && now - state.armedAt >= 0 && now - state.armedAt <= FAILED_PRESS_NOTE_WINDOW_MS && !url.startsWith(`${appOrigin2}/`);
+    return state.phase === "FAILED" && !state.fillStarted && state.failureNoted !== true && typeof state.armedAt === "number" && now - state.armedAt >= 0 && now - state.armedAt <= FAILED_PRESS_NOTE_WINDOW_MS && !url?.startsWith(`${appOrigin2}/`);
+  }
+  var INTERRUPTED_AFTER_MS = { FILLING: 3e4, ARMED: 12e4 };
+  function pressInterrupted(state, fillingHere, now) {
+    if (fillingHere) return false;
+    if (state.phase === "FILLING") return now - (state.fillStartedAt ?? state.armedAt ?? 0) > INTERRUPTED_AFTER_MS.FILLING;
+    return state.phase === "ARMED" && now - (state.armedAt ?? 0) > INTERRUPTED_AFTER_MS.ARMED;
   }
   function onRunSite(url, state, appOrigin2) {
     if (url.startsWith(`${appOrigin2}/`)) return true;
@@ -1205,7 +1227,9 @@
   // browser-extension/src/service-worker.ts
   var FILES = ["dist/protected-world.js", "dist/form-filler.js"];
   var NOTE_FILES = ["dist/page-note.js"];
-  var STATE_KEY = (tabId) => `tab:${tabId}`;
+  var TAB_PREFIX = "tab:";
+  var STATE_KEY = (tabId) => `${TAB_PREFIX}${tabId}`;
+  var UNSEEN_PAGE_SETTLE_MS = 1e3;
   var tokenStore = {
     async get() {
       const stored = await chrome.storage.session.get(["browserToken", "browserTokenExpiresAt"]);
@@ -1300,13 +1324,21 @@
       return;
     }
     state.fillStarted = true;
+    state.fillStartedAt = Date.now();
     state.phase = "FILLING";
     await saveState(tabId, state);
+    const run = state.run;
     let filledDocumentId;
     try {
       const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
       filledDocumentId = injected[0]?.documentId;
-      const outcome = await runExtensionFill({ api: await api(), tab: tabPort(tabId, filledDocumentId), run: state.run });
+      state.documentId = filledDocumentId;
+      await saveState(tabId, state);
+      const client = await api();
+      const outcome = await keepingAwake(
+        () => void chrome.runtime.getPlatformInfo(),
+        () => runExtensionFill({ api: client, tab: tabPort(tabId, filledDocumentId), run })
+      );
       state.outcome = outcome;
       state.phase = outcome.phase;
       state.error = outcome.phase === "FAILED" ? outcome.code : null;
@@ -1314,9 +1346,46 @@
       state.phase = "FAILED";
       state.error = errorCode(error);
     }
+    if (await markReloaded(tabId, state)) return;
     await saveState(tabId, state);
     await showNote(tabId, state, filledDocumentId);
   }
+  function stillThere(tabId, documentId) {
+    return chrome.tabs.sendMessage(tabId, { channel: FILL_CHANNEL, command: "DISPOSE" }, { documentId }).then(() => true, () => false);
+  }
+  async function markReloaded(tabId, state) {
+    if (!state.run || !state.documentId || await stillThere(tabId, state.documentId)) return false;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab?.url || !isExactRunTarget(tab.url, state.run.applyUrl)) return false;
+    state.phase = "RELOADED";
+    state.error = null;
+    await saveState(tabId, state);
+    await showNote(tabId, state);
+    return true;
+  }
+  async function openedOnCompanySite(tabId, armedAt) {
+    await new Promise((resolve) => setTimeout(resolve, UNSEEN_PAGE_SETTLE_MS));
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (!tab || tab.url || tab.status !== "complete") return;
+    const state = await loadState(tabId);
+    if (state?.phase !== "ARMED" || state.armedAt !== armedAt) return;
+    state.phase = "WRONG_PAGE";
+    state.error = COMPANY_SITE;
+    await saveState(tabId, state);
+  }
+  async function settleInterrupted(tabId, state) {
+    if (!pressInterrupted(state, fillsInFlight.has(tabId), Date.now())) return state;
+    state.phase = "FAILED";
+    state.error = "INTERRUPTED";
+    await saveState(tabId, state);
+    if (state.documentId) await showNote(tabId, state, state.documentId);
+    return state;
+  }
+  void (async () => {
+    for (const [key, state] of Object.entries(await chrome.storage.session.get(null))) {
+      if (key.startsWith(TAB_PREFIX)) await settleInterrupted(Number(key.slice(TAB_PREFIX.length)), state);
+    }
+  })();
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     void (async () => {
       const origin = await appOrigin();
@@ -1329,17 +1398,22 @@
           return;
         }
       }
-      if (changeInfo.status !== "complete" || !tab.url) return;
+      if (changeInfo.status !== "complete") return;
       await arming.get(tabId);
       const state = await loadState(tabId);
       if (state && failedPressNoteDue(state, tab.url, origin, Date.now())) {
-        state.failureNoted = true;
+        state.failureNoted = tab.url !== void 0;
         await saveState(tabId, state);
         await showNote(tabId, state);
         return;
       }
+      if (!tab.url) {
+        if (state?.phase === "ARMED") await openedOnCompanySite(tabId, state.armedAt);
+        return;
+      }
       await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState, appOrigin: async () => origin }, tabId, changeInfo, tab.url);
       if (tab.url.startsWith(`${origin}/`)) return;
+      if (state?.phase === "FILLED") await markReloaded(tabId, state);
       if (!state || state.fillStarted || state.phase !== "ARMED") return;
       await fill(tabId, state, tab.url);
     })();
@@ -1371,8 +1445,10 @@
         return { appOrigin: request.appOrigin };
       case "CAPTURE_JOB":
         return (await api()).captureJob(request.job);
-      case "TAB_STATE":
-        return { state: await loadState(request.tabId), appOrigin: await appOrigin() };
+      case "TAB_STATE": {
+        const state = await loadState(request.tabId);
+        return { state: state && await settleInterrupted(request.tabId, state), appOrigin: await appOrigin() };
+      }
       case "COMPLETE": {
         const state = await loadState(request.tabId);
         if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");

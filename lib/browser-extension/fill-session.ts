@@ -155,6 +155,20 @@ function leaveDocumentForUser(error: unknown): boolean {
 // never filled again (one Fill per Apply press); a later press opens a fresh copy of the form.
 export const FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
 
+// Chrome stops a service worker after 30 idle seconds, and waiting on a fetch counts as idle.
+// Publishing a form can wait minutes for its written answers, so a light extension API call
+// (`ping`) runs every 20 seconds while a Fill does.
+const KEEP_AWAKE_EVERY_MS = 20_000;
+
+export async function keepingAwake<T>(ping: () => void, task: () => Promise<T>): Promise<T> {
+  const timer = setInterval(ping, KEEP_AWAKE_EVERY_MS);
+  try {
+    return await task();
+  } finally {
+    clearInterval(timer);
+  }
+}
+
 // The final call only records what was already typed, so a passing fault (no connection, a server
 // error, a rate limit) is tried again after these waits.
 const FINALIZE_RETRY_WAITS_MS = [1_000, 3_000];

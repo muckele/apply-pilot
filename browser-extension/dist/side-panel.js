@@ -63,6 +63,7 @@
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
+  var COMPANY_SITE = "COMPANY_SITE";
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
@@ -217,8 +218,9 @@
     const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
     const outcome = state.outcome;
     const packet = outcome && "packet" in outcome ? outcome.packet : null;
-    const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-    const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+    const done = outcome?.phase === "FILLED" && state.phase !== "RELOADED" ? outcome : null;
+    const results = done?.fieldResults ?? null;
+    const notes = done?.fieldNotes ?? {};
     const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
     const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
@@ -240,11 +242,14 @@
           message = leftForYou.length ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.` : "Filled. Check the form, then press the employer's Submit.";
         }
         break;
+      case "RELOADED":
+        message = "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.";
+        break;
       case "WAITING":
         message = GATE_COPY[outcome?.phase === "WAITING" ? outcome.gate : ""] ?? "Apply Pilot needs something from you before it can fill this form.";
         break;
       case "WRONG_PAGE":
-        message = "This isn't the exact form you opened from Apply Pilot, so nothing was filled. The employer may have moved it; use the copy-and-paste answers on the Apply page.";
+        message = state.error === COMPANY_SITE ? "The form opened on the company's own site, which Apply Pilot can't fill yet. Your answers are on the job's Apply page." : `This isn't the exact form you opened from Apply Pilot, so nothing was filled. ${COPY_YOUR_ANSWERS}`;
         break;
       case "COMPLETED":
         tone = "ok";

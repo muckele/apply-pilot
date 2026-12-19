@@ -402,3 +402,17 @@ test("a filled form the server has no record of says to check every answer, keep
   assert.equal(model.askDidItGoThrough, false);
   assert.equal(model.markAppliedElsewhere, true);
 });
+
+test("a form that opened on the company's own site says so, and where the answers are", () => {
+  const model = buildPanelModel({ runId: RUN.id, ticket: "t", run: RUN, outcome: null, fillStarted: false, phase: "WRONG_PAGE", error: "COMPANY_SITE" });
+  assert.equal(model.message, "The form opened on the company's own site, which Apply Pilot can't fill yet. Your answers are on the job's Apply page.");
+  assert.equal(model.askDidItGoThrough, true);
+});
+
+test("a reloaded form no longer reads as filled: it says to press Apply again, and can still be answered for", () => {
+  const model = buildPanelModel({ ...filled({ [key("a")]: "FILLED", [key("b")]: "FILLED" }), phase: "RELOADED" });
+  assert.equal(model.tone, "wait");
+  assert.equal(model.message, "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.");
+  assert.ok(model.rows.every((entry) => entry.state !== "FILLED"));
+  assert.equal(model.askDidItGoThrough, true, "the employer may have reloaded it after the user's own Submit");
+});

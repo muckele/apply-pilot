@@ -79,6 +79,7 @@ export function buildPageNote(state: ExtensionTabState | null, appOrigin: string
         saveOnce
       });
     }
+    case "RELOADED":
     case "WAITING":
     case "WRONG_PAGE":
       return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE, saveOnce: NO_LINKS });

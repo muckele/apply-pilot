@@ -629,20 +629,32 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   const context: BrowserContext = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium",
     headless: options.headless ?? true,
-    args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`]
+    args: [
+      `--disable-extensions-except=${EXTENSION_DIR}`,
+      `--load-extension=${EXTENSION_DIR}`,
+      // Whatever slips past the routes below finds no host to reach.
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+    ]
   });
 
   // Nothing reaches the internet: synthetic employer pages are fulfilled here, Apply Pilot is
   // the local stub, and every other request is aborted.
   const employerOverrides = new Map<string, { status?: number; headers?: Record<string, string>; body?: string }>();
+  const companyPages = new Map<string, string>();
+  // An employer page that answers only once its promise settles.
+  const holdEmployer = new Map<string, Promise<void>>();
   const employerRequests: Array<{ method: string; url: string }> = [];
   await context.route("**/*", async (intercepted) => {
     const url = intercepted.request().url();
     if (url.startsWith(`${origin}/`)) return intercepted.continue();
     if (url.startsWith("chrome-extension://") || url.startsWith("data:")) return intercepted.continue();
+    // A company's own site, which the extension has no access to.
+    const companySite = companyPages.get(url);
+    if (companySite !== undefined) return intercepted.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: companySite });
     const site = (Object.entries(EMPLOYER_URLS) as Array<[EmployerSite, string]>).find(([, value]) => url.startsWith(new URL(value).origin));
     if (site) {
       employerRequests.push({ method: intercepted.request().method(), url });
+      await holdEmployer.get(url);
       const override = employerOverrides.get(url);
       if (override) return intercepted.fulfill({ status: override.status ?? 200, headers: override.headers, body: override.body ?? "" });
       if (url === site[1]) return intercepted.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: employerHtml(site[0]) });
@@ -672,6 +684,25 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
       const all = await chrome.storage.session.get(null as unknown as string[]);
       return Object.fromEntries(Object.entries(all).filter(([key]) => key.startsWith("tab:"))) as never;
     });
+  }
+
+  // Stops the extension's service worker, as Chrome does to an idle one, and wakes a new one the way
+  // the popup does.
+  async function restartWorker(): Promise<void> {
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${EXTENSION_ID}/popup.html`);
+    const cdp = await context.newCDPSession(page);
+    let status = "";
+    cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+      status = versions[0]?.runningStatus ?? status;
+    });
+    const reached = (wanted: string) => waitFor(async () => status === wanted, `the worker to be ${wanted} (${status})`);
+    await cdp.send("ServiceWorker.enable");
+    await cdp.send("ServiceWorker.stopAllWorkers");
+    await reached("stopped");
+    await page.reload();
+    await reached("running");
+    await page.close();
   }
 
   async function waitFor<T>(probe: () => Promise<T | null | undefined | false>, label: string, timeoutMs = 20_000): Promise<T> {
@@ -758,6 +789,7 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
     origin,
     context,
     worker,
+    restartWorker,
     resumeBytes,
     flags,
     runs,
@@ -765,6 +797,8 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
     tokens,
     employerRequests,
     employerOverrides,
+    companyPages,
+    holdEmployer,
     tabStates,
     waitFor,
     waitForPhase,

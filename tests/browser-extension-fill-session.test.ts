@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { ExtensionApiError, type ArmedRun, type PublicPacket } from "@/lib/browser-extension/api-client";
-import { questionsLeftForYou, runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill-session";
+import { keepingAwake, questionsLeftForYou, runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill-session";
 
 const RUN: ArmedRun = {
   id: "clz8w7m9a0002qwer1234tyui",
@@ -546,4 +546,23 @@ test("a tab that can't be outlined after the Fill is still a filled form", async
   h.tab.highlight = async () => { throw new Error("Receiving end does not exist."); };
   const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
   assert.equal(outcome.phase, "FILLED");
+});
+
+// Chrome stops a service worker that has been idle for 30 seconds, and drafting written answers can
+// take minutes: an extension API call every 20 seconds keeps it going, only while a Fill runs.
+test("the worker is kept awake while a Fill runs, and let go when it ends or fails", async (context) => {
+  context.mock.timers.enable({ apis: ["setInterval"] });
+  let pings = 0;
+  let finish!: (value: string) => void;
+  const running = keepingAwake(() => { pings += 1; }, () => new Promise<string>((resolve) => { finish = resolve; }));
+  context.mock.timers.tick(180_000);
+  assert.equal(pings, 9);
+  finish("done");
+  assert.equal(await running, "done");
+  context.mock.timers.tick(60_000);
+  assert.equal(pings, 9);
+
+  await assert.rejects(keepingAwake(() => { pings += 1; }, async () => { throw new Error("failed"); }));
+  context.mock.timers.tick(60_000);
+  assert.equal(pings, 9);
 });

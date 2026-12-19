@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { ExtensionTabState } from "@/lib/browser-extension/panel-model";
-import { applyTabSurface, failedPressNoteDue, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
+import { applyTabSurface, failedPressNoteDue, pressInterrupted, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
 
 // A stand-in for chrome.action and chrome.sidePanel that behaves like Chrome: per-tab action
 // values (popup, badge, title) are cleared whenever the tab commits a new document.
@@ -126,4 +126,20 @@ test("a press the extension couldn't confirm is explained on the employer page t
   assert.equal(failedPressNoteDue({ ...failed, armedAt: undefined }, FORM, APP, now), false);
   assert.equal(failedPressNoteDue({ ...failed, fillStarted: true }, FORM, APP, now), false, "a Fill's own outcome has its note");
   assert.equal(failedPressNoteDue({ ...state("WAITING"), armedAt: now }, FORM, APP, now), false);
+  // A page Chrome won't name (one the extension has no access to) is not Apply Pilot either.
+  assert.equal(failedPressNoteDue(failed, undefined, APP, now), true);
+});
+
+test("a press whose worker was stopped is interrupted; one still going, or over, is not", () => {
+  const now = 10_000_000;
+  const filling = { ...state("FILLING"), armedAt: now - 300_000, fillStartedAt: now - 60_000 };
+  assert.equal(pressInterrupted(filling, false, now), true);
+  assert.equal(pressInterrupted(filling, true, now), false, "this worker is filling it: written answers can take minutes");
+  assert.equal(pressInterrupted({ ...filling, fillStartedAt: now - 5_000 }, false, now), false);
+  // An armed tab may only be loading slowly.
+  assert.equal(pressInterrupted({ ...state("ARMED"), armedAt: now - 60_000 }, false, now), false);
+  assert.equal(pressInterrupted({ ...state("ARMED"), armedAt: now - 180_000 }, false, now), true);
+  for (const phase of ["FILLED", "WAITING", "WRONG_PAGE", "FAILED", "COMPLETED", "RELOADED"] as const) {
+    assert.equal(pressInterrupted({ ...state(phase), armedAt: 0, fillStartedAt: 0 }, false, now), false, phase);
+  }
 });

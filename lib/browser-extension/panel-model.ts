@@ -19,7 +19,11 @@ export const NO_MATCHING_CHOICE_NOTE =
 export const CHECK_FIELD_NOTE =
   "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
 
-export type ExtensionTabPhase = "ARMED" | "FILLING" | "FILLED" | "WAITING" | "WRONG_PAGE" | "FAILED" | "COMPLETED";
+// RELOADED: the form was filled and then reloaded, so the page no longer holds what Fill typed.
+export type ExtensionTabPhase = "ARMED" | "FILLING" | "FILLED" | "RELOADED" | "WAITING" | "WRONG_PAGE" | "FAILED" | "COMPLETED";
+
+// WRONG_PAGE on a page the extension has no access to: the employer moved the form to its own site.
+export const COMPANY_SITE = "COMPANY_SITE";
 
 export type ExtensionTabState = {
   runId: string;
@@ -32,6 +36,9 @@ export type ExtensionTabState = {
   // When Apply was pressed (ms), and whether a failed press has been explained on its form.
   armedAt?: number;
   failureNoted?: boolean;
+  // When this tab's Fill started (ms), and the document it went to.
+  fillStartedAt?: number;
+  documentId?: string;
 };
 
 export type PanelRowState = "FILLED" | "KEPT_YOURS" | "LEFT_FOR_YOU" | "READY";
@@ -261,8 +268,10 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
   const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
   const outcome = state.outcome;
   const packet = outcome && "packet" in outcome ? outcome.packet : null;
-  const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-  const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+  // After a reload the page holds none of it, so the rows read as they did before the Fill.
+  const done = outcome?.phase === "FILLED" && state.phase !== "RELOADED" ? outcome : null;
+  const results = done?.fieldResults ?? null;
+  const notes = done?.fieldNotes ?? {};
   const rows = packet ? rowsFor(packet, results, notes) : [];
   const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
   const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
@@ -287,11 +296,16 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
           : "Filled. Check the form, then press the employer's Submit.";
       }
       break;
+    case "RELOADED":
+      message = "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.";
+      break;
     case "WAITING":
       message = GATE_COPY[outcome?.phase === "WAITING" ? outcome.gate : ""] ?? "Apply Pilot needs something from you before it can fill this form.";
       break;
     case "WRONG_PAGE":
-      message = "This isn't the exact form you opened from Apply Pilot, so nothing was filled. The employer may have moved it; use the copy-and-paste answers on the Apply page.";
+      message = state.error === COMPANY_SITE
+        ? "The form opened on the company's own site, which Apply Pilot can't fill yet. Your answers are on the job's Apply page."
+        : `This isn't the exact form you opened from Apply Pilot, so nothing was filled. ${COPY_YOUR_ANSWERS}`;
       break;
     case "COMPLETED":
       tone = "ok";

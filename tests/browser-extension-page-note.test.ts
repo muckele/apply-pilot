@@ -367,3 +367,10 @@ test("a filled form the server has no record of says to check every answer, and 
   assert.deepEqual(note?.leftForYou, ["Why Linear?", "Resume"]);
   assert.deepEqual(note?.writtenByApplyPilot, ["Why this team?"]);
 });
+
+test("a reloaded form's note says so, in one sentence", () => {
+  const note = noteFor({ ...filled({ [key("a")]: "FILLED" }), phase: "RELOADED" });
+  assert.equal(note?.tone, "wait");
+  assert.match(note?.message ?? "", /^This page was reloaded/);
+  assert.deepEqual(note?.leftForYou, []);
+});

@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 
 import type { Page } from "playwright";
 
-import { ashbyShapedHtml, EMPLOYER_URLS, greenhouseShapedHtml, leverShapedHtml } from "./extension-fixtures";
+import { ashbyShapedHtml, EMPLOYER_URLS, greenhouseShapedHtml, leverShapedHtml, movedHtml } from "./extension-fixtures";
 import { RUN_IDS, startExtensionHarness, type Harness } from "./extension-harness";
 
 let harness: Harness;
@@ -234,7 +234,7 @@ test("does not inject when the committed URL differs from the run target", async
   const run = harness.runs.get(RUN_IDS.ashby)!;
   run.finalize = null;
   const moved = `${EMPLOYER_URLS.ashby}?moved=1`;
-  harness.employerOverrides.set(EMPLOYER_URLS.ashby, { status: 302, headers: { location: moved } });
+  harness.employerOverrides.set(EMPLOYER_URLS.ashby, { headers: { "content-type": "text/html" }, body: movedHtml(moved) });
   harness.employerOverrides.set(moved, { headers: { "content-type": "text/html" }, body: "<!doctype html><title>Moved</title><input id=x>" });
   const publishesBefore = harness.records.filter((record) => record.path.endsWith("/form-inspection")).length;
   try {
