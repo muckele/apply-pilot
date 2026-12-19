@@ -14,6 +14,12 @@ export const INSTRUMENTATION = `<script>
   HTMLFormElement.prototype.requestSubmit = function () { window.__formSubmitCalls += 1; };
 </script>`;
 
+// An employer page that sends the tab on to `url` before it has loaded. (A 302 can't stand in for it:
+// Playwright lets the redirected request out to the real network.)
+export function movedHtml(url: string): string {
+  return `<!doctype html><script>location.replace(${JSON.stringify(url)})</script>`;
+}
+
 export const EMPLOYER_URLS = {
   greenhouse: "https://job-boards.greenhouse.io/synthetic-co/jobs/4000001",
   lever: "https://jobs.lever.co/synthetic-co/11111111-2222-3333-4444-555555555555/apply",

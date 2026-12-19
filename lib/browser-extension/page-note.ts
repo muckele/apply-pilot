@@ -4,7 +4,7 @@ import {
   PAGE_NOTE_MAX_LABELS,
   type PageNote
 } from "@/lib/browser-extension/messages";
-import { buildPanelModel, stoppedPartway, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
+import { buildPanelModel, stoppedPartway, UNRECORDED_FILL, type ExtensionTabState } from "@/lib/browser-extension/panel-model";
 import { saveOnceLinks, type SaveOnceLink } from "@/lib/browser-extension/save-once";
 
 // The note Apply Pilot shows on the employer's form after a Fill, so the user sees what happened
@@ -53,10 +53,12 @@ export function buildPageNote(state: ExtensionTabState | null, appOrigin: string
       const saveOnce = Object.freeze(saveOnceLinks(rows.map((row) => row.saveOnce), appOrigin));
       // A stop only at the last field, a file whose upload shows its name, is that field to check
       // (it is among those left for the user), not a Fill that stopped partway.
-      if (stoppedPartway(outcome)) {
+      if (stoppedPartway(outcome) || outcome.unrecorded) {
         return Object.freeze({
           tone: "wait",
-          message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",
+          message: stoppedPartway(outcome)
+            ? "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit."
+            : `${UNRECORDED_FILL} Submit.`,
           leftForYou: Object.freeze(labels(left)),
           writtenByApplyPilot: written,
           saveOnce
@@ -77,6 +79,7 @@ export function buildPageNote(state: ExtensionTabState | null, appOrigin: string
         saveOnce
       });
     }
+    case "RELOADED":
     case "WAITING":
     case "WRONG_PAGE":
       return Object.freeze({ tone: "wait", message: buildPanelModel(state).message, leftForYou: NONE, writtenByApplyPilot: NONE, saveOnce: NO_LINKS });

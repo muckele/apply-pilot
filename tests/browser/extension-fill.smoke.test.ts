@@ -4,7 +4,7 @@ import { after, before, test } from "node:test";
 
 import type { Page } from "playwright";
 
-import { EMPLOYER_URLS, greenhouseShapedHtml } from "./extension-fixtures";
+import { ashbyShapedHtml, EMPLOYER_URLS, greenhouseShapedHtml, leverShapedHtml, movedHtml } from "./extension-fixtures";
 import { RUN_IDS, startExtensionHarness, type Harness } from "./extension-harness";
 
 let harness: Harness;
@@ -234,7 +234,7 @@ test("does not inject when the committed URL differs from the run target", async
   const run = harness.runs.get(RUN_IDS.ashby)!;
   run.finalize = null;
   const moved = `${EMPLOYER_URLS.ashby}?moved=1`;
-  harness.employerOverrides.set(EMPLOYER_URLS.ashby, { status: 302, headers: { location: moved } });
+  harness.employerOverrides.set(EMPLOYER_URLS.ashby, { headers: { "content-type": "text/html" }, body: movedHtml(moved) });
   harness.employerOverrides.set(moved, { headers: { "content-type": "text/html" }, body: "<!doctype html><title>Moved</title><input id=x>" });
   const publishesBefore = harness.records.filter((record) => record.path.endsWith("/form-inspection")).length;
   try {
@@ -288,5 +288,79 @@ test("when the extension's own check of a press fails after the form opened, the
     assert.equal(tab.url(), EMPLOYER_URLS.lever);
   } finally {
     harness.flags.refuseExtensionSignIn = false;
+  }
+});
+
+// Presses Apply on the Lever-shaped job while its page is `body`.
+async function pressLeverServing(body: string): Promise<Page> {
+  harness.runs.get(RUN_IDS.lever)!.finalize = null;
+  harness.employerOverrides.set(EMPLOYER_URLS.lever, { headers: { "content-type": "text/html; charset=utf-8" }, body });
+  return harness.pressApply(await harness.openApplyPage(), "apply-lever");
+}
+
+test("a form that appears seconds after the page has loaded is still filled", async () => {
+  // The page keeps its form in a <template> until its script is ready.
+  const late = leverShapedHtml()
+    .replace("<form", "<p id=\"loading\">Loading…</p><template id=\"late\"><form")
+    .replace("</form>", `</form></template><script>setTimeout(() => {
+      document.getElementById("loading").remove();
+      document.body.append(document.getElementById("late").content.cloneNode(true));
+    }, 4000);</script>`);
+  try {
+    const tab = await pressLeverServing(late);
+    const finalize = await finalizedRun(RUN_IDS.lever) as { outcome: string };
+    assert.equal(finalize.outcome, "COMPLETED");
+    assert.equal(await tab.inputValue("#name"), "Sam Synthetic");
+    assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.lever);
+  }
+});
+
+test("a page that never shows a form says so after about ten seconds, in plain words", async () => {
+  try {
+    const started = Date.now();
+    const tab = await pressLeverServing("<!doctype html><title>Closed</title><p>This job is no longer open.</p><input type=\"hidden\" name=\"csrf\">");
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note");
+    assert.match(note, /found no application form on this page, so nothing was filled\. Check that the job is still open, then press Apply again\./);
+    assert.ok(Date.now() - started >= 9_000, "it kept looking first");
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.lever);
+  }
+});
+
+test("a form Apply Pilot can't handle still fails at once, with no code on the page", async () => {
+  try {
+    const started = Date.now();
+    const tab = await pressLeverServing("<!doctype html><title>Odd</title><label>Full name <input id=\"loose\"></label>");
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note");
+    assert.match(note, /can't read this form yet, so nothing was filled\. Use the copy-and-paste answers on the job's Apply page\./);
+    assert.doesNotMatch(note, /FORM_|UNSUPPORTED/);
+    assert.ok(Date.now() - started < 6_000, "no ten-second wait for a form that is already there");
+    assert.equal(await tab.inputValue("#loose"), "");
+  } finally {
+    harness.employerOverrides.delete(EMPLOYER_URLS.lever);
+  }
+});
+
+test("when the record of a Fill can't be saved, the form keeps its answers, outlines and marks, and says to check it", async () => {
+  harness.runs.get(RUN_IDS.ashby)!.state = "READY";
+  harness.flags.answer = (method, path) => (method === "PATCH" && path.endsWith("/fill-attempt")
+    ? new Response(JSON.stringify({ error: "Unexpected error" }), { status: 500 })
+    : null);
+  const page = ashbyShapedHtml();
+  harness.employerOverrides.set(EMPLOYER_URLS.ashby, { headers: { "content-type": "text/html; charset=utf-8" }, body: page.replace("LinkedIn</label>", "GitHub</label>") });
+  try {
+    const tab = await harness.pressApply(await harness.openApplyPage(), "apply-ashby");
+    const note = await harness.waitFor(() => harness.noteText(tab), "the note");
+    assert.match(note, /Apply Pilot filled this form but couldn't save its record of it\. Check every answer, then press Submit\. GitHub Written by Apply Pilot . check these: Why this team\?/);
+    assert.doesNotMatch(note, /HTTP|500/);
+    assert.equal(await tab.inputValue("#_systemfield_name"), "Sam Synthetic");
+    assert.match(await tab.$eval("#q-linkedin", (element) => (element as HTMLElement).style.outline), /solid/);
+    assert.equal(harness.records.filter((record) => record.path === `/api/application-runs/${RUN_IDS.ashby}/fill-attempt` && record.status === 500).length, 3);
+    assert.deepEqual(await submitCounters(tab), { events: 0, clicks: 0, calls: 0 });
+  } finally {
+    harness.flags.answer = null;
+    harness.employerOverrides.delete(EMPLOYER_URLS.ashby);
   }
 });

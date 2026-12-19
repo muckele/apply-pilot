@@ -25,6 +25,17 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
+// How a HIGHLIGHT question is matched to a label on the page: the same words, whatever the spacing,
+// the case or the required mark after them ("*", or Lever's "✱").
+export function questionKey(text: string | null | undefined): string {
+  return (text ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .replace(/(?:\s*[*✱])+\s*$/u, "")
+    .trim()
+    .toLowerCase();
+}
+
 export function parseFillCommand(value: unknown): FillCommand | null {
   if (!isRecord(value) || value.channel !== FILL_CHANNEL) return null;
   switch (value.command) {

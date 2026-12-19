@@ -106,13 +106,13 @@ test("the counts read naturally for one, and for nothing left", () => {
 test("a stop only at a last résumé that shows its name: the note asks to check it, never 'stopped partway' or a code", () => {
   const state = filled({ [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("d")]: "FILLED", [key("e")]: "FAILED" }, "FILL_WRITE_FAILED");
   if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
-  state.outcome = { ...state.outcome, fieldChecks: { [key("e")]: "NEW_TEXT" }, lastFileUnconfirmed: true };
+  state.outcome = { ...state.outcome, lastFileUnconfirmed: true };
   const note = noteFor(state);
   assert.ok(note);
   assert.equal(note.tone, "ok");
   assert.equal(note.message, "Apply Pilot filled 4 answers. 1 is left for you; it's outlined. Check everything, then press Submit.");
   assert.deepEqual(note.leftForYou, ["Resume"]);
-  assert.equal(JSON.stringify(note).includes("OUTSIDE_CHANGE"), false, "no code on the employer's page");
+  assert.equal(JSON.stringify(note).includes("FILL_WRITE_FAILED"), false, "no code on the employer's page");
   // Without that, the same stop is a stop.
   state.outcome = { ...state.outcome, lastFileUnconfirmed: undefined };
   assert.match(noteFor(state)?.message ?? "", /stopped partway because the form changed/);
@@ -123,7 +123,7 @@ test("a stopped Fill, a gate, a failure or the wrong page is one plain sentence 
   assert.equal(stopped?.tone, "wait");
   assert.match(stopped?.message ?? "", /stopped partway because the form changed/);
 
-  const waiting = noteFor({ ...base("WAITING"), outcome: { phase: "WAITING", gate: "FILL_STALE", packet: PACKET } });
+  const waiting = noteFor({ ...base("WAITING"), outcome: { phase: "WAITING", gate: "FILL_STALE", packet: PACKET, runState: "READY" } });
   assert.equal(waiting?.tone, "wait");
   assert.match(waiting?.message ?? "", /changed\. Check them on the Apply page, then press Apply again\./);
   assert.deepEqual(waiting?.leftForYou, []);
@@ -351,4 +351,26 @@ test("the 'save it once' lines are links that open Apply Pilot in a new tab, ins
     saveOnce: [{ kind: "LOCATION", href: "https://example.com/settings/application-details#location" }]
   });
   assert.equal(tampered.querySelectorAll("a").length, 0);
+});
+
+test("a filled form the server has no record of says to check every answer, and keeps its lists", () => {
+  const written = { ...answer("f", "Why this team?", "I like building careful tools."), classification: "EXPERIENCE", requiresReview: true };
+  const note = noteFor({
+    ...base("FILLED"),
+    outcome: {
+      phase: "FILLED", packet: { ...PACKET, answers: [...PACKET.answers, written] }, unrecorded: true, stoppedCode: null,
+      fieldResults: { [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("f")]: "FILLED" } as never
+    }
+  });
+  assert.equal(note?.tone, "wait");
+  assert.equal(note?.message, "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press Submit.");
+  assert.deepEqual(note?.leftForYou, ["Why Linear?", "Resume"]);
+  assert.deepEqual(note?.writtenByApplyPilot, ["Why this team?"]);
+});
+
+test("a reloaded form's note says so, in one sentence", () => {
+  const note = noteFor({ ...filled({ [key("a")]: "FILLED" }), phase: "RELOADED" });
+  assert.equal(note?.tone, "wait");
+  assert.match(note?.message ?? "", /^This page was reloaded/);
+  assert.deepEqual(note?.leftForYou, []);
 });

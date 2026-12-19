@@ -118,12 +118,27 @@ test("Did it go through? Yes records the user's own attestation; Not yet records
   await tab.screenshot({ path: `${SHOTS}/form-lever-filled.png`, fullPage: true });
   await panel.screenshot({ path: `${SHOTS}/side-panel-lever.png`, fullPage: true });
 
+  // "Not yet" puts the question aside, not away: the answer can be given later, in this same panel.
   await panel.click("#not-yet");
-  assert.equal(await panel.isVisible("#ask"), false);
+  assert.equal(await panel.isVisible("#not-yet"), false);
+  assert.equal(await panel.textContent("#ask-title"), "Press Yes once it has gone through");
+  assert.equal(harness.runs.get(RUN_IDS.lever)!.completedBy, null);
+  await panel.waitForTimeout(1_500);
+  assert.equal(await panel.isVisible("#yes"), true, "still there after the panel's next refresh");
+
+  // A server that refuses the answer is explained in plain words, and nothing is recorded.
+  harness.flags.answer = (method, path) => (method === "POST" && path.endsWith("/complete-by-user")
+    ? new Response(JSON.stringify({ error: "An application run in FILLING cannot transition to COMPLETED_BY_USER.", code: "RUN_INVALID_STATE" }), { status: 409 })
+    : null);
+  try {
+    await panel.click("#yes");
+    await panel.waitForFunction(() => document.querySelector("#message")?.textContent === "Apply Pilot couldn't record that. Mark it applied on the job's Apply page.");
+    assert.equal(await panel.getAttribute("#message", "class"), "message error");
+  } finally {
+    harness.flags.answer = null;
+  }
   assert.equal(harness.runs.get(RUN_IDS.lever)!.completedBy, null);
 
-  await panel.reload();
-  await panel.waitForSelector("#yes");
   await panel.click("#yes");
   await harness.waitFor(async () => harness.runs.get(RUN_IDS.lever)!.completedBy, "completion");
   assert.equal(harness.runs.get(RUN_IDS.lever)!.completedBy, "USER_PERSONALLY_SUBMITTED_ON_EMPLOYER_SITE");
@@ -149,6 +164,8 @@ test("a gate the server still keeps is named, with what to do", async () => {
     await panel.waitForFunction(() => document.querySelector("#message")?.textContent?.includes("can't fill forms on this site"));
     assert.doesNotMatch(await panel.textContent("body") ?? "", /Assisted Fill|Use this answer|Needs your OK/);
     assert.equal(await panel.$$eval("button.approve", (nodes) => nodes.length), 0);
+    assert.equal(await panel.isVisible("#ask"), true, "the server takes a yes from READY");
+    assert.equal(await panel.isVisible("#mark-applied"), false);
     // The orange "!" alone said nothing: the reason is on the form too.
     assert.match(await harness.waitFor(() => harness.noteText(tab), "the note") ?? "", /can't fill forms on this site/);
     assert.equal(await tab.inputValue("#first_name"), "", "nothing was typed");
@@ -167,4 +184,24 @@ test("after the move from Apply Pilot to the employer's form, the Apply tab's ic
   }, tabId);
   assert.equal(popups.applyTab, "", "an empty popup makes the icon open the side panel");
   assert.match(popups.everywhereElse, /popup\.html$/, "other tabs keep the Save a job popup");
+});
+
+test("when the server would refuse \"Yes, it went through\", the panel says where to mark the job applied instead", async () => {
+  const run = harness.runs.get(RUN_IDS.greenhouse)!;
+  for (const page of harness.context.pages()) if (page.url() === EMPLOYER_URLS.greenhouse) await page.close();
+  Object.assign(run, { state: "REVIEW_REQUIRED", gate: "FILL_STALE", finalize: null });
+  try {
+    const applyPage = await harness.openApplyPage();
+    await harness.pressApply(applyPage, "apply-greenhouse");
+    const entry = await harness.waitFor(async () => Object.entries(await harness.tabStates())
+      .find(([, state]) => state.runId === RUN_IDS.greenhouse && state.phase === "WAITING") ?? null, "the gate");
+    const panel = await harness.context.newPage();
+    await panel.goto(`chrome-extension://${EXTENSION_ID}/side-panel.html?tabId=${entry[0].slice(4)}`);
+    await panel.waitForSelector("#mark-applied:not(.hidden)");
+    assert.equal(await panel.textContent("#mark-applied"), "If you send this application yourself, mark it applied on the job's Apply page.");
+    assert.equal(await panel.isVisible("#ask"), false);
+    assert.doesNotMatch(await panel.content(), /Developer details/);
+  } finally {
+    Object.assign(run, { state: "READY", gate: null });
+  }
 });

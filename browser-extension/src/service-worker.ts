@@ -6,10 +6,10 @@ import {
   createExtensionApiClient,
   DEFAULT_APP_ORIGIN,
   ExtensionApiError,
-  isAllowedAppOrigin,
   type TokenStore
 } from "@/lib/browser-extension/api-client";
-import { runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill-session";
+import { isDevelopmentCopy, isSelectableAppOrigin } from "@/lib/browser-extension/app-origin";
+import { keepingAwake, runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill-session";
 import {
   FILL_CHANNEL,
   isFromOwnExtensionPage,
@@ -18,13 +18,25 @@ import {
   type PanelRequest
 } from "@/lib/browser-extension/messages";
 import { buildPageNote } from "@/lib/browser-extension/page-note";
-import type { ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
-import { applyTabSurface, failedPressNoteDue, restoreTabSurfaceOnLoad, type TabSurfaceChrome } from "@/lib/browser-extension/tab-surface";
+import { COMPANY_SITE, failureMessage, type ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
+import {
+  applyTabSurface,
+  failedPressNoteDue,
+  pressInterrupted,
+  restoreTabSurfaceOnLoad,
+  type TabSurfaceChrome
+} from "@/lib/browser-extension/tab-surface";
 import { isExactRunTarget, parseApplyGoUrl } from "@/lib/browser-extension/targets";
 
 const FILES = ["dist/protected-world.js", "dist/form-filler.js"];
 const NOTE_FILES = ["dist/page-note.js"];
-const STATE_KEY = (tabId: number) => `tab:${tabId}`;
+const TAB_PREFIX = "tab:";
+const STATE_KEY = (tabId: number) => `${TAB_PREFIX}${tabId}`;
+// How long a page the extension can't see must stay loaded before it counts as where the form opened.
+const UNSEEN_PAGE_SETTLE_MS = 1_000;
+
+// Set when the user signs the extension out themselves, so the popup doesn't sign it straight back in.
+const SIGNED_OUT_KEY = "signedOut";
 
 const tokenStore: TokenStore = {
   async get() {
@@ -36,6 +48,7 @@ const tokenStore: TokenStore = {
   },
   async set(token, expiresAt) {
     await chrome.storage.session.set({ browserToken: token, browserTokenExpiresAt: expiresAt });
+    await chrome.storage.session.remove(SIGNED_OUT_KEY);
   },
   async clear() {
     await chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]);
@@ -45,7 +58,7 @@ const tokenStore: TokenStore = {
 async function appOrigin(): Promise<string> {
   const stored = await chrome.storage.local.get("appOrigin");
   const value = stored.appOrigin;
-  return typeof value === "string" && isAllowedAppOrigin(value) ? value : DEFAULT_APP_ORIGIN;
+  return typeof value === "string" && isSelectableAppOrigin(value, chrome.runtime.getManifest()) ? value : DEFAULT_APP_ORIGIN;
 }
 
 async function api() {
@@ -70,6 +83,14 @@ async function saveState(tabId: number, state: TabState): Promise<void> {
 
 function errorCode(error: unknown): string {
   return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
+}
+
+// What went wrong, for the popup or the side panel, in plain words. Only a job the server can't save
+// keeps the server's own sentence, which names the field to fix.
+function panelFailure(request: PanelRequest, error: unknown): { error: string; message: string } {
+  const code = errorCode(error);
+  const fieldToFix = request.request === "CAPTURE_JOB" && error instanceof ExtensionApiError && (code === "HTTP_400" || code === "HTTP_422");
+  return { error: code, message: fieldToFix ? error.message : failureMessage(code, request.request === "COMPLETE" ? "RECORD" : "POPUP") };
 }
 
 // What happened, shown on the form itself: Chrome opens the side panel only on a click, so the
@@ -137,13 +158,21 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
     return;
   }
   state.fillStarted = true;
+  state.fillStartedAt = Date.now();
   state.phase = "FILLING";
   await saveState(tabId, state);
+  const run = state.run;
   let filledDocumentId: string | undefined;
   try {
     const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
     filledDocumentId = injected[0]?.documentId;
-    const outcome = await runExtensionFill({ api: await api(), tab: tabPort(tabId, filledDocumentId), run: state.run });
+    state.documentId = filledDocumentId;
+    await saveState(tabId, state);
+    const client = await api();
+    const outcome = await keepingAwake(
+      () => void chrome.runtime.getPlatformInfo(),
+      () => runExtensionFill({ api: client, tab: tabPort(tabId, filledDocumentId), run })
+    );
     state.outcome = outcome;
     state.phase = outcome.phase;
     state.error = outcome.phase === "FAILED" ? outcome.code : null;
@@ -151,9 +180,59 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
     state.phase = "FAILED";
     state.error = errorCode(error);
   }
+  // The page may have been reloaded under the Fill, after its own "complete" event was handled.
+  if (await markReloaded(tabId, state)) return;
   await saveState(tabId, state);
   await showNote(tabId, state, filledDocumentId);
 }
+
+// Whether the document a Fill went to is still the tab's page: its script there answers.
+function stillThere(tabId: number, documentId: string): Promise<boolean> {
+  return chrome.tabs.sendMessage(tabId, { channel: FILL_CHANNEL, command: "DISPOSE" }, { documentId }).then(() => true, () => false);
+}
+
+// The same form in a new document: the page was reloaded (or left and opened again), so what Fill
+// typed is gone. It is never filled again by itself; the user is told to press Apply again.
+async function markReloaded(tabId: number, state: TabState): Promise<boolean> {
+  if (!state.run || !state.documentId || await stillThere(tabId, state.documentId)) return false;
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab?.url || !isExactRunTarget(tab.url, state.run.applyUrl)) return false;
+  state.phase = "RELOADED";
+  state.error = null;
+  await saveState(tabId, state);
+  await showNote(tabId, state);
+  return true;
+}
+
+// The tab finished loading a page Chrome won't name, because the extension has no access to it. If it
+// stays there, the employer opened the form on its own site.
+async function openedOnCompanySite(tabId: number, armedAt: number | undefined): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, UNSEEN_PAGE_SETTLE_MS));
+  const tab = await chrome.tabs.get(tabId).catch(() => null);
+  if (!tab || tab.url || tab.status !== "complete") return;
+  const state = await loadState(tabId);
+  if (state?.phase !== "ARMED" || state.armedAt !== armedAt) return;
+  state.phase = "WRONG_PAGE";
+  state.error = COMPANY_SITE;
+  await saveState(tabId, state);
+}
+
+// A tab left at "Filling the form…" by a worker Chrome stopped: say so, on the form too when the
+// document it was filling is still there.
+async function settleInterrupted(tabId: number, state: TabState): Promise<TabState> {
+  if (!pressInterrupted(state, fillsInFlight.has(tabId), Date.now())) return state;
+  state.phase = "FAILED";
+  state.error = "INTERRUPTED";
+  await saveState(tabId, state);
+  if (state.documentId) await showNote(tabId, state, state.documentId);
+  return state;
+}
+
+void (async () => {
+  for (const [key, state] of Object.entries(await chrome.storage.session.get(null))) {
+    if (key.startsWith(TAB_PREFIX)) await settleInterrupted(Number(key.slice(TAB_PREFIX.length)), state as TabState);
+  }
+})();
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   void (async () => {
@@ -167,24 +246,35 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
         return;
       }
     }
-    if (changeInfo.status !== "complete" || !tab.url) return;
+    if (changeInfo.status !== "complete") return;
     await arming.get(tabId);
     const state = await loadState(tabId);
     // The extension couldn't confirm this press (its own sign-in, say) after the form opened:
-    // say so on the form, once, with the icon on the side panel.
+    // say so on the form, once, with the icon on the side panel. A page the extension has no access
+    // to can't show a note, so there the icon alone leads to the reason.
     if (state && failedPressNoteDue(state, tab.url, origin, Date.now())) {
-      state.failureNoted = true;
+      state.failureNoted = tab.url !== undefined;
       await saveState(tabId, state);
       await showNote(tabId, state);
+      return;
+    }
+    if (!tab.url) {
+      if (state?.phase === "ARMED") await openedOnCompanySite(tabId, state.armedAt);
       return;
     }
     // Chrome clears this tab's icon settings on every new page: put them back once it loads, but
     // only on Apply Pilot or the run's own site.
     await restoreTabSurfaceOnLoad({ chrome: surfaceChrome, loadState, appOrigin: async () => origin }, tabId, changeInfo, tab.url);
     if (tab.url.startsWith(`${origin}/`)) return;
+    if (state?.phase === "FILLED") await markReloaded(tabId, state);
     if (!state || state.fillStarted || state.phase !== "ARMED") return;
     await fill(tabId, state, tab.url);
   })();
+});
+
+// A new install opens Apply Pilot's own page about the extension; an update opens nothing.
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "install") void appOrigin().then((origin) => chrome.tabs.create({ url: `${origin}/extension` }));
 });
 
 chrome.action.onClicked.addListener((tab) => {
@@ -200,28 +290,35 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 async function handlePanel(request: PanelRequest): Promise<unknown> {
   switch (request.request) {
     case "STATUS": {
-      const origin = await appOrigin();
-      return { appOrigin: origin, connected: (await tokenStore.get()) !== null };
+      return {
+        appOrigin: await appOrigin(),
+        connected: (await tokenStore.get()) !== null,
+        signedOut: (await chrome.storage.session.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
+        development: isDevelopmentCopy(chrome.runtime.getManifest())
+      };
     }
     case "CONNECT":
       await (await api()).mintToken();
       return { connected: true };
     case "SIGN_OUT":
       await (await api()).signOut();
+      await chrome.storage.session.set({ [SIGNED_OUT_KEY]: true });
       return { connected: false };
     case "SET_APP_ORIGIN":
-      if (!isAllowedAppOrigin(request.appOrigin)) return { error: "UNSUPPORTED_APP_ORIGIN" };
+      if (!isSelectableAppOrigin(request.appOrigin, chrome.runtime.getManifest())) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
       await tokenStore.clear();
       await chrome.storage.local.set({ appOrigin: request.appOrigin });
       return { appOrigin: request.appOrigin };
     case "CAPTURE_JOB":
       return (await api()).captureJob(request.job);
-    case "TAB_STATE":
+    case "TAB_STATE": {
+      const state = await loadState(request.tabId);
       // The origin too, for the panel's "save it once" links (save-once.ts).
-      return { state: await loadState(request.tabId), appOrigin: await appOrigin() };
+      return { state: state && await settleInterrupted(request.tabId, state), appOrigin: await appOrigin() };
+    }
     case "COMPLETE": {
       const state = await loadState(request.tabId);
-      if (!state?.run) return { error: "NO_RUN" };
+      if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
       await (await api()).completeByUser(state.run.id);
       state.phase = "COMPLETED";
       await saveState(request.tabId, state);
@@ -236,7 +333,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!request) return false;
   handlePanel(request).then(
     sendResponse,
-    (error: unknown) => sendResponse({ error: errorCode(error), message: error instanceof Error ? error.message : null })
+    (error: unknown) => sendResponse(panelFailure(request, error))
   );
   return true;
 });

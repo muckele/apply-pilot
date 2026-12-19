@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -230,16 +230,27 @@ function packetFor(run: StubRun) {
 
 export type Harness = Awaited<ReturnType<typeof startExtensionHarness>>;
 
-export async function startExtensionHarness(options: { headless?: boolean; writtenAnswers?: HarnessWrittenAnswers } = {}) {
+export async function startExtensionHarness(options: {
+  headless?: boolean;
+  writtenAnswers?: HarnessWrittenAnswers;
+  // Runs the extension as the Chrome Web Store copy is packaged: with no localhost in its manifest.
+  storeCopy?: boolean;
+} = {}) {
   const tokens: StoredToken[] = [];
   const records: ApiRecord[] = [];
+  const captures: Array<Record<string, unknown>> = [];
   const now = () => new Date();
   let tokenCounter = 0;
 
   const runs = new Map<string, StubRun>();
   const resumeBytes = await renderCanonicalApplicationDocumentV1({ artifactType: "RESUME", content: SYNTHETIC_RESUME.text });
   // Switches a test can flip: refuse the extension's own sign-in while the site's still works.
-  const flags = { refuseExtensionSignIn: false };
+  // `answer` replies in Apply Pilot's place to any API request it returns a Response for (a server
+  // fault, say).
+  const flags: { refuseExtensionSignIn: boolean; answer: ((method: string, path: string) => Response | null) | null } = {
+    refuseExtensionSignIn: false,
+    answer: null
+  };
   for (const site of ["greenhouse", "lever", "ashby"] as const) {
     runs.set(RUN_IDS[site], {
       id: RUN_IDS[site], userId: OWNER, site, applyUrl: EMPLOYER_URLS[site], state: "READY", stateVersion: 4,
@@ -513,6 +524,8 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   async function route(request: NextRequest): Promise<Response> {
     const { pathname } = request.nextUrl;
     const method = request.method;
+    const answered = flags.answer?.(method, pathname);
+    if (answered) return answered;
     if (method === "GET" && pathname === "/jobs/synthetic/apply") return applyPage();
     let match = /^\/apply-go\/([a-z0-9]+)$/.exec(pathname);
     if (method === "GET" && match) {
@@ -522,6 +535,14 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
         secret: () => SECRET,
         now
       }).GET(request, { params: Promise.resolve({ runId: match[1] }) });
+    }
+    if (method === "POST" && pathname === "/api/browser-capture") {
+      await runActor(request);
+      const body = await request.json() as Record<string, unknown>;
+      captures.push(body);
+      // As the server does: the job is saved first, then the match asks for a cost confirmation.
+      if (body.runMatch) return json(428, { error: "This uses AI. Confirm the cost first.", code: "AI_COST_CONFIRMATION_REQUIRED" });
+      return json(200, { job: { id: "synthetic", title: body.title, company: body.company }, match: null, path: "/jobs/synthetic", submittedApplication: false });
     }
     if (pathname === "/api/browser-extension/session" && method === "POST" && flags.refuseExtensionSignIn) {
       return json(401, { error: "Sign in to Apply Pilot." });
@@ -619,23 +640,44 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   origin = `http://localhost:${address.port}`;
 
   const userDataDir = await mkdtemp(path.join(tmpdir(), "apply-pilot-extension-"));
+  let extensionDir = EXTENSION_DIR;
+  if (options.storeCopy) {
+    extensionDir = path.join(userDataDir, "store-copy");
+    await cp(EXTENSION_DIR, extensionDir, { recursive: true });
+    const manifestPath = path.join(extensionDir, "manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { host_permissions: string[] };
+    manifest.host_permissions = manifest.host_permissions.filter((host) => host !== "http://localhost/*");
+    await writeFile(manifestPath, JSON.stringify(manifest));
+  }
   const context: BrowserContext = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium",
     headless: options.headless ?? true,
-    args: [`--disable-extensions-except=${EXTENSION_DIR}`, `--load-extension=${EXTENSION_DIR}`]
+    args: [
+      `--disable-extensions-except=${extensionDir}`,
+      `--load-extension=${extensionDir}`,
+      // Whatever slips past the routes below finds no host to reach.
+      "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
+    ]
   });
 
   // Nothing reaches the internet: synthetic employer pages are fulfilled here, Apply Pilot is
   // the local stub, and every other request is aborted.
   const employerOverrides = new Map<string, { status?: number; headers?: Record<string, string>; body?: string }>();
+  const companyPages = new Map<string, string>();
+  // An employer page that answers only once its promise settles.
+  const holdEmployer = new Map<string, Promise<void>>();
   const employerRequests: Array<{ method: string; url: string }> = [];
   await context.route("**/*", async (intercepted) => {
     const url = intercepted.request().url();
     if (url.startsWith(`${origin}/`)) return intercepted.continue();
     if (url.startsWith("chrome-extension://") || url.startsWith("data:")) return intercepted.continue();
+    // A company's own site, which the extension has no access to.
+    const companySite = companyPages.get(url);
+    if (companySite !== undefined) return intercepted.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: companySite });
     const site = (Object.entries(EMPLOYER_URLS) as Array<[EmployerSite, string]>).find(([, value]) => url.startsWith(new URL(value).origin));
     if (site) {
       employerRequests.push({ method: intercepted.request().method(), url });
+      await holdEmployer.get(url);
       const override = employerOverrides.get(url);
       if (override) return intercepted.fulfill({ status: override.status ?? 200, headers: override.headers, body: override.body ?? "" });
       if (url === site[1]) return intercepted.fulfill({ status: 200, contentType: "text/html; charset=utf-8", body: employerHtml(site[0]) });
@@ -658,6 +700,21 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   let [worker] = context.serviceWorkers();
   worker ??= await context.waitForEvent("serviceworker", { timeout: 15_000 });
   if (!worker.url().startsWith(`chrome-extension://${EXTENSION_ID}/`)) throw new Error(`Unexpected extension: ${worker.url()}`);
+  // The tab the extension opens when it is installed: noted, then closed, so a test that waits for a
+  // new tab never gets this one. It finds no host here, so it only ever holds its address.
+  const installTabs = await worker.evaluate(async () => {
+    const found: string[] = [];
+    for (let tries = 0; tries < 30 && found.length === 0; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      for (const tab of await chrome.tabs.query({}) as Array<{ id?: number; url?: string; pendingUrl?: string }>) {
+        const url = tab.pendingUrl || tab.url || "";
+        if (!url.endsWith("/extension") || tab.id === undefined) continue;
+        found.push(url);
+        await (chrome.tabs as unknown as { remove(id: number): Promise<void> }).remove(tab.id);
+      }
+    }
+    return found;
+  });
   await worker.evaluate((value) => chrome.storage.local.set({ appOrigin: value }), origin);
 
   async function tabStates(): Promise<Record<string, { phase: string; error: string | null; runId: string }>> {
@@ -665,6 +722,25 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
       const all = await chrome.storage.session.get(null as unknown as string[]);
       return Object.fromEntries(Object.entries(all).filter(([key]) => key.startsWith("tab:"))) as never;
     });
+  }
+
+  // Stops the extension's service worker, as Chrome does to an idle one, and wakes a new one the way
+  // the popup does.
+  async function restartWorker(): Promise<void> {
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${EXTENSION_ID}/popup.html`);
+    const cdp = await context.newCDPSession(page);
+    let status = "";
+    cdp.on("ServiceWorker.workerVersionUpdated", ({ versions }) => {
+      status = versions[0]?.runningStatus ?? status;
+    });
+    const reached = (wanted: string) => waitFor(async () => status === wanted, `the worker to be ${wanted} (${status})`);
+    await cdp.send("ServiceWorker.enable");
+    await cdp.send("ServiceWorker.stopAllWorkers");
+    await reached("stopped");
+    await page.reload();
+    await reached("running");
+    await page.close();
   }
 
   async function waitFor<T>(probe: () => Promise<T | null | undefined | false>, label: string, timeoutMs = 20_000): Promise<T> {
@@ -751,13 +827,18 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
     origin,
     context,
     worker,
+    restartWorker,
     resumeBytes,
     flags,
     runs,
     records,
+    captures,
+    installTabs,
     tokens,
     employerRequests,
     employerOverrides,
+    companyPages,
+    holdEmployer,
     tabStates,
     waitFor,
     waitForPhase,

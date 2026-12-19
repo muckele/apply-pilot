@@ -11,6 +11,9 @@
     const expected = [...keys].sort();
     return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
   }
+  function questionKey(text) {
+    return (text ?? "").normalize("NFKC").replace(/\s+/g, " ").replace(/(?:\s*[*✱])+\s*$/u, "").trim().toLowerCase();
+  }
   function parseFillCommand(value) {
     if (!isRecord(value) || value.channel !== FILL_CHANNEL) return null;
     switch (value.command) {
@@ -36,6 +39,8 @@
   var CAPABILITY = "__applyPilotProtectedBrowserCapabilityV2";
   var QUIET_MS = 400;
   var QUIET_DEADLINE_MS = 8e3;
+  var FORM_APPEARS_MS = 1e4;
+  var FORM_FIELDS = "input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), select, textarea";
   var TYPEAHEAD_MAX_MS = 8e3;
   var ATTACHMENT_MAX_MS = 11e3;
   var TYPEAHEAD_POLL_MS = 200;
@@ -65,19 +70,19 @@
         fence = next;
       }
     }
+    function noFormYet() {
+      return !Array.from(document.querySelectorAll(FORM_FIELDS)).some((field) => field.checkVisibility({ checkVisibilityCSS: true }));
+    }
     function releaseCandidate(world) {
       if (candidateId !== null) world.disposeCandidate({ candidateId });
       candidateId = null;
       readReport = null;
     }
-    function normalized(text) {
-      return (text ?? "").normalize("NFKC").replace(/\s+/g, " ").replace(/\s*\*\s*$/, "").trim().toLowerCase();
-    }
     function highlight(questions) {
-      const wanted = new Set(questions.map(normalized));
+      const wanted = new Set(questions.map(questionKey));
       let marked = 0;
       for (const label of Array.from(document.querySelectorAll("label, legend"))) {
-        if (!wanted.has(normalized(label.textContent))) continue;
+        if (!wanted.has(questionKey(label.textContent))) continue;
         const target = label instanceof HTMLLabelElement ? label.control ?? label : label.closest("fieldset") ?? label;
         if (target instanceof HTMLElement) {
           target.style.setProperty("outline", HIGHLIGHT, "important");
@@ -93,7 +98,8 @@
       switch (command.command) {
         case "READ": {
           releaseCandidate(world);
-          for (let attempt = 0; attempt < 2; attempt += 1) {
+          const giveUpAt = Date.now() + FORM_APPEARS_MS;
+          for (let formReads = 0; ; ) {
             await quiet(world);
             const extracted = world.extract();
             if (extracted.kind === "OK") {
@@ -101,9 +107,13 @@
               readReport = JSON.stringify(extracted.report);
               return { kind: "OK", report: extracted.report, url: location.href };
             }
-            if (attempt === 1) return { kind: "ERROR", code: extracted.code };
+            if (noFormYet()) {
+              if (Date.now() >= giveUpAt) return { kind: "ERROR", code: "FORM_NOT_FOUND" };
+              continue;
+            }
+            formReads += 1;
+            if (formReads === 2) return { kind: "ERROR", code: extracted.code };
           }
-          return { kind: "ERROR", code: "FORM_STRUCTURE_UNSUPPORTED" };
         }
         case "SEAL":
           if (candidateId === null) return "INVALID";
