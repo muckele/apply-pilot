@@ -192,6 +192,75 @@ test("one label over several fields, or several labels in one box, is the applic
   }
 });
 
+const choices = (type: string) => `<ul>${["United States", "Canada"].map((label) =>
+  `<li><label><input type="${type}" name="a" value="${label}"><span>${label}</span></label></li>`).join("")}</ul>`;
+const about = "of your professional reference";
+
+test("what a card says reaches its choice questions too", async () => {
+  for (const type of ["radio", "checkbox"]) {
+    const cardWords = `<div data-qa="additional-cards"><h4 data-qa="card-name">A few questions</h4><p>${about}</p><ul>${question("Country", choices(type))}</ul></div>`;
+    const besideIt = card("A few questions", question("Country", `<p>${about}</p>${choices(type)}`));
+    for (const inner of [cardWords, besideIt]) {
+      const { error, fields } = await read(inner);
+      assert.equal(error, null);
+      assert.deepEqual(fields.map((field) => [field.question, field.help]), [["Country", about]], inner);
+      assert.notEqual(fields[0].can, "PROPOSABLE");
+    }
+  }
+  const { fields } = await read(card("A few questions", question("Country", choices("radio"))));
+  assert.deepEqual(fields.map((field) => [field.question, field.help]), [["Country", null]], "a choice's own words are not a note");
+});
+
+test("nothing typed beside choices is read as a note", async () => {
+  for (const typed of [
+    '<div contenteditable="true" style="min-height:20px"><b>My private words</b></div>',
+    '<div role="textbox" tabindex="0"><b>My private words</b></div>',
+    '<textarea name="n">My private words</textarea>'
+  ]) {
+    const extraction = await read(card("A few questions", question("Country", choices("radio") + typed)));
+    assert.doesNotMatch(JSON.stringify(extraction), /private/u, typed);
+  }
+});
+
+test("a box in a card whose question can't be settled is the applicant's", async () => {
+  const email = '<input type="text" name="a" aria-label="Email address">';
+  const box = (inner: string) => `<li class="application-question">${inner}</li>`;
+  const label = (words: string, style = "") => `<div class="application-label" style="${style}">${words}</div>`;
+  for (const inner of [
+    box(`<p>${about}</p>${email}`),
+    box(`${label("Reference", "display:none")}<p>${about}</p>${email}`),
+    box(`${label("Your professional reference")}<div class="application-question">${label("Email address")}<input type="text" name="a"></div>`),
+    box(`${label("Your professional reference")}<div role="radiogroup" aria-label="Country">${choices("radio")}</div>`)
+  ]) {
+    const { error, fields } = await read(card("A few questions", inner));
+    assert.equal(error, null, inner);
+    assert.ok(fields.length > 0);
+    assert.ok(fields.every((field) => field.can !== "PROPOSABLE"), `${inner} ${JSON.stringify(fields)}`);
+  }
+});
+
+test("a custom dropdown in a card is the applicant's, whatever the card says", async () => {
+  const combobox = '<input type="text" name="a" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="l" aria-label="Current location"><ul id="l" role="listbox" hidden></ul>';
+  const { error, fields } = await read(card("A few questions", question("Current location", `<p>${about}</p>${combobox}`)));
+  assert.equal(error, null);
+  assert.deepEqual(fields.map((field) => field.can), ["UNSUPPORTED"]);
+});
+
+test("a card of forty Yes/No questions is read within the budget", async () => {
+  const { error, fields } = await read(card("A few questions", Array.from({ length: 40 }, (_, index) =>
+    question(`Question ${index}`, `<ul>${choice(`c${index}`, "Yes")}${choice(`c${index}`, "No")}</ul>`)).join("")));
+  assert.equal(error, null);
+  assert.equal(fields.length, 40);
+});
+
+test("text that fills thousands of lines is paid for, so a page can't hold the reader up", async () => {
+  const nested = `${"<span>".repeat(150)}${"word ".repeat(40_000)}${"</span>".repeat(150)}`;
+  const started = Date.now();
+  const { error } = await read(`<div style="opacity:0">${nested}</div>${question("Email address", '<input type="text" name="a">')}`);
+  assert.equal(error, "FORM_INSPECTION_OVERSIZE");
+  assert.ok(Date.now() - started < 2_000);
+});
+
 test("choices grouped under their own legend are read by that legend", async () => {
   const { fields } = await read(question("Are you legally authorized to work in the United States?",
     `<fieldset><legend>Is your manager a citizen?</legend><ul>${choice("a", "Yes")}${choice("a", "No")}</ul></fieldset>`));
