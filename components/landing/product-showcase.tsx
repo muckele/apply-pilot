@@ -31,7 +31,7 @@ export function ProductShowcase() {
               <li><Check aria-hidden="true" /> Reviewable job-fit estimates</li>
               <li><ShieldCheck aria-hidden="true" /> Human review before material use</li>
               <li><ListChecks aria-hidden="true" /> Review-before-save job capture</li>
-              <li><FileText aria-hidden="true" /> Copy-only answer handoff</li>
+              <li><FileText aria-hidden="true" /> Answers filled in, or ready to copy</li>
             </ul>
           </div>
           <div className="showcase-panels" aria-label="Illustrative product surfaces">

@@ -638,7 +638,7 @@
 .landing-footer-grid > div:first-child > p { margin: 14px 0 0; color: var(--public-muted); font-size: 15px; }
 .landing-footer nav { display: flex; justify-content: center; gap: 48px; color: #c7d0cc; font-size: 15px; }
 .landing-footer-auth { display: flex; gap: 30px; color: #d5ddda; }
-.landing-footer-auth a:last-child { color: var(--public-mint); }
+.landing-footer-auth a[href="/signup"] { color: var(--public-mint); }
 .landing-footer-copyright { grid-column: 1 / -1; margin: 30px 0 0; border-top: 1px solid var(--public-border); padding-top: 26px; color: #929f9a; font-size: 14px; }
 
 .public-auth-page { min-height: 100vh; }

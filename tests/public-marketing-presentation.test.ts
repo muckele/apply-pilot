@@ -78,7 +78,7 @@ test("every landing anchor resolves exactly once and every internal route is app
     if (href.startsWith("#")) {
       assert.equal(ids.filter((id) => id === href.slice(1)).length, 1, `${href} must resolve once`);
     } else {
-      assert.ok(["/", "/login", "/signup"].includes(href), `unexpected route: ${href}`);
+      assert.ok(["/", "/login", "/signup", "/privacy", "/terms"].includes(href), `unexpected route: ${href}`);
     }
   }
 
@@ -106,14 +106,14 @@ test("marketing product illustrations remain static and noninteractive", async (
   }
 });
 
-test("current-main capability copy keeps employer form entry and submission with the applicant", async () => {
+test("landing copy says the extension can fill a form and that only the applicant submits", async () => {
   const text = decodeText(await renderHomePage());
 
   assert.match(text, /Review-before-save job capture/);
-  assert.match(text, /Copy-only answer handoff/);
+  assert.match(text, /Answers filled in, or ready to copy/);
   assert.match(
     text,
-    /Apply Pilot does not fill or submit the employer form in this release\./
+    /Apply Pilot can fill the form you open from a job\. It never submits\./
   );
   assert.match(
     text,

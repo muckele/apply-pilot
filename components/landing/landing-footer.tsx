@@ -17,7 +17,7 @@ export function LandingFooter() {
         <nav aria-label="Footer navigation">
           {footerLinks.map(([label, href]) => <a key={href} href={href}>{label}</a>)}
         </nav>
-        <div className="landing-footer-auth"><Link href="/login">Sign in</Link><Link href="/signup">Sign up</Link></div>
+        <div className="landing-footer-auth"><Link href="/login">Sign in</Link><Link href="/signup">Sign up</Link><Link href="/privacy">Privacy</Link><Link href="/terms">Terms</Link></div>
         <p className="landing-footer-copyright">© 2026 Apply Pilot</p>
       </div>
     </footer>
