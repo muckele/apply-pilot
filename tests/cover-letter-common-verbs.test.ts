@@ -75,18 +75,60 @@ test("an I the letter already has may stand before the same work in the present,
   assert.deepEqual(now.filter((fact) => firstPersonCoverSentence(fact) !== null), []);
 });
 
+// Live test 2026-12-19: a nurse's letter said "Care for about 25 patients a day …", because the check
+// took the I out of "I care for …". In a current job most everyday work lost it the same way.
+const DOES = [
+  "Care for about 25 patients a day across family medicine and chronic disease visits", "Care for eight residents on the night shift", "Care for residents with dementia", "Care for the elderly", "Care for my patients",
+  "Care for Alzheimer's patients", "Care for elderly and disabled adults", "Care for ICU patients", "Attend weekly planning meetings", "Attend to 12 residents a night", "Communicate with families about care plans", "Interact with customers all day",
+  "Liaise with the legal team", "Participate in weekly code reviews", "Respond to 50 tickets a day", "Specialize in pediatric dentistry", "Speak with 40 customers a day", "Travel to patients' homes",
+  "Treat 30 patients a day", "Treat pediatric patients", "Triage patients in a busy ER", "Transport patients between units", "Assist residents with bathing and meals", "Assist customers with returns", "Bathe and dress residents",
+  "Take vital signs", "Take orders for a 60-seat dining room", "Give medications to 20 residents", "Draw blood from 40 patients a day", "Chart all patient visits", "Keep the weekly schedule in Excel", "Update the patient charts",
+  "Answer 80 calls a day", "Clean 14 rooms a shift", "Make 200 pizzas a night", "Open the store on weekends", "Book 40 meetings a month", "Load 12 trucks a night", "Scan over 300 packages an hour", "Train new residents",
+  "Inspect and repair pumps", "Remove old roofing materials", "Send weekly reports",
+  // Independent review of this change, 2026-12-19.
+  "Assist with bathing, dressing, and grooming", "Assist with activities of daily living", "Take care of 12 residents", "Check vital signs", "Record all vital signs", "Care for Alzheimer’s and dementia patients", "Care for Medicare and Medicaid patients",
+  "Currently care for 12 residents", "Supply 12 stores", "Open and close the store", "Train and supervise 12 staff", "Grade all homework", "Update the Salesforce records", "Configure the Okta tenant",
+  "Adjust and set machines", "Configure and set up routers", "Gather and put away tools", "Greet and seat guests", "Bathe and feed residents",
+  "Regularly travel to client sites", "Independently care for 6 patients", "Accurately take vital signs", "Regularly assist residents with bathing"
+];
+// Names of things, titles, programs and headings that open with the same words.
+const NAMES = [
+  "Care for Kids, volunteer driver", "Care for the Homeless", "Care for Veterans board member", "Care in the community", "Care at home for seniors", "Care plans for 20 residents", "Care coordinator", "Care team lead for 12 nurses", "Care by appointment",
+  "Grade 5 students", "Form 1040 returns", "Form 990 filings", "Type 2 diabetes patients", "Type 1 diabetics", "Code 3 transports", "Film 101 students", "Record 12 wins", "Nurse 2 positions", "Plate 4 diagrams",
+  "Unit 4 nurses", "Shift 2 workers", "Level 3 technicians", "Top 5 reps", "Over 40 clients", "Room 12 patients", "Team 6 members", "Travel nurse on a 30-bed unit", "Travel for 12 executives", "Travel agents in 3 cities", "Treat bags for 40 guests",
+  "Triage notes", "Update notes", "Answer keys", "Clean rooms", "Draw bridges", "Transfer students", "Host families", "Film students", "Assist leaders", "Train the trainer", "Train all stations", "Cook for Contoso", "Lecture on nursing ethics",
+  "Open 24 hours", "Cook two summers", "Experience with 12 vendors", "Award 3 times", "Need 4 hours",
+  // Independent review of this change, 2026-12-19.
+  "Daily care for 8 residents", "Elderly care for 12 residents", "Family care for children", "Early care for infants and toddlers", "Daily travel to client homes", "Weekly travel to 3 sites",
+  "Fill the Boot volunteer", "Fill the Boot fundraiser, 2019 to present", "Give Kids A Smile volunteer dentist", "Meet the Teacher Night host", "Paint the Town Pink committee member", "Clean the World volunteer", "Answer the Call volunteer",
+  "Take the Lead program mentor", "Plant 3 shift supervisors", "Plant 2 operations and maintenance", "Plant A shift supervisor", "Visit 1 procedures", "Visit A procedures", "Study 301 patients", "Grade A beef", "Type A personality",
+  "Care for Kids clinics", "Care for Veterans programs", "Care for Children's Hospital volunteer", "Assist Manager with 10 years in retail", "Obtain and other duties", "Assess and care plans for 12 residents",
+  "Record $2M in new business", "Record $4M quarter in 2025", "Record over 12 wins", "Nurse residents on a 30-bed unit", "Grade three students", "Type two diabetes patients", "Plant two supervisors",
+  "Assist manager with 10 years in retail", "Assist store manager with over 12 years of experience", "Monthly travel between offices"
+];
+
+test("an I the letter already has stays before everyday work in a current job", () => {
+  assert.deepEqual(DOES.filter((fact) => !firstPersonPlaced(said(fact), { present: true })), []);
+  // Only for a current job, and the app still adds none of its own.
+  assert.deepEqual(DOES.filter((fact) => firstPersonPlaced(said(fact)) || firstPersonCoverSentence(fact) !== null), []);
+});
+
+test("an I never stands before a name, a title or a heading in a current job", () => {
+  assert.deepEqual(NAMES.filter((fact) => firstPersonPlaced(said(fact), { present: true })), []);
+});
+
 test("a verb that takes an I here is still read as passive after was and were", () => {
   for (const [verb, next] of [["cooked", "daily"], ["cared", "for"], ["trained", "in"], ["hired", "as"]] as const) assert.equal(isPassiveParticiple(verb, next), true, verb);
 });
 
 const EDUCATION = "State College | Bachelor of Science in Marketing | 2004–2008";
-function payloadOf(bullets: string[]): ApplicationDocumentPayload {
-  const header = "Contoso Group | Associate | 2018–2022", summary = "Associate with many years of experience.";
+function payloadOf(bullets: string[], endDate = "2022"): ApplicationDocumentPayload {
+  const header = `Contoso Group | Associate | 2018–${endDate}`, summary = "Associate with many years of experience.";
   const sourceText = [header, ...bullets.map((bullet) => `• ${bullet}`)].join("\n");
   return buildApplicationDocumentPayload(
     { title: "Operations Lead", company: "Example Buyer Co", description: "", requirements: [], preferredQualifications: [], detectedTechStack: [] },
     { rawText: ["Jordan Sample", "jordan.sample@example.test | Denver, CO", "", "SUMMARY", summary, "", "SKILLS", "Excel", "", "EXPERIENCE", sourceText, "", "EDUCATION", EDUCATION].join("\n"),
-      summary, skills: ["Excel"], achievements: [], workHistory: [{ sourceText, company: "Contoso Group", title: "Associate", bullets }], projects: [],
+      summary, skills: ["Excel"], achievements: [], workHistory: [{ sourceText, company: "Contoso Group", title: "Associate", endDate, bullets }], projects: [],
       education: [{ sourceText: EDUCATION, institution: "State College", credential: "Bachelor of Science in Marketing" }], certifications: [] },
     null,
     { schema: "apply-pilot/reviewed-evidence/v1", snapshotId: "snapshot-1", snapshotHash: "a".repeat(64), unresolvedGapIds: [],
@@ -94,8 +136,8 @@ function payloadOf(bullets: string[]): ApplicationDocumentPayload {
   );
 }
 // The letter as the prompt asks Gemini for it: each bullet as a complete first-person sentence.
-function letterFrom(bullets: string[]) {
-  const payload = payloadOf(bullets), facts = buildApplicationDocumentFactCatalog(payload);
+function letterFrom(bullets: string[], endDate?: string) {
+  const payload = payloadOf(bullets, endDate), facts = buildApplicationDocumentFactCatalog(payload);
   const sentence = (bullet: string) => `${said(bullet).replace(/\.$/u, "")}.`;
   const factIdOf = (text: string) => facts.find((fact) => fact.excerpt.replace(/\.$/u, "") === text.replace(/\.$/u, ""))!.factId;
   return finalizeCoverLetter(payload, assembleCoverLetterProviderOutput(payload, {
@@ -112,6 +154,17 @@ test("a true sentence stays in the letter with its I, whether or not the résum�
     const final = letterFrom(bullets);
     assert.deepEqual(coverLetterRemovals(final), []);
     for (const bullet of bullets) assert.ok(final.coverLetter.includes(`${said(bullet).replace(/\.$/u, "")}.`), final.coverLetter);
+  }
+});
+
+test("a nurse's letter about a current job keeps every I", () => {
+  for (const end of ["", "."]) {
+    const bullets = ["Care for about 25 patients a day across family medicine and chronic disease visits", "Treat 30 patients a day", "Take vital signs", "Assist residents with bathing and meals"].map((bullet) => `${bullet}${end}`);
+    const final = letterFrom(bullets, "Present");
+    assert.deepEqual(coverLetterRemovals(final), []);
+    for (const bullet of bullets) assert.ok(final.coverLetter.includes(`${said(bullet).replace(/\.$/u, "")}.`), final.coverLetter);
+    // The same words from a job that ended don't read as work the applicant does now.
+    assert.doesNotMatch(letterFrom(bullets).coverLetter, /I (?:care|treat|take|assist)\b/u);
   }
 });
 
