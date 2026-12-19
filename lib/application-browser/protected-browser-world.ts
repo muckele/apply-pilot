@@ -1574,25 +1574,39 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         return null;
       }][0];
-      // The words these elements show themselves, outside `skip`.
-      const looseWords = [(elements: Iterable<Element>, skip: readonly Element[]): string | null => {
+      // Anything the applicant answers by typing, picking or attaching, a browser's own or not. The
+      // words in or beside it may be theirs.
+      const takesAnswer = [(element: Element): boolean => isNativeControl(element)
+        ? isQuestionLikeNative(element)
+        : (element instanceof HTMLElement && meteredContentEditable(context, element)) ||
+          roleTokens(context, element).some((role) =>
+            obviousInteractionRoles.has(role) && role !== "button" && role !== "link")][0];
+      // The words `root` shows, in order, outside every part `skips` names.
+      const looseWords = [(root: Element, skips: (element: Element) => boolean): string | null => {
         let words: string | null = null;
-        for (const element of elements) {
-          charge(context, 1 + skip.length);
-          if (skip.some((part) => part.contains(element)) || element.matches("script,style,template")) continue;
-          let shown: boolean | null = null;
-          for (let node = element.firstChild; node; node = node.nextSibling) {
-            charge(context);
-            if (node.nodeType !== 3 || !/\S/u.test(node.nodeValue ?? "")) continue;
-            shown ??= isVisible(element);
-            if (!shown) break;
-            chargeString(context, node.nodeValue ?? "");
-            words = appendJoinedText(words, (node.nodeValue ?? "").trim(), limits.text.helpText);
+        const visible = new Map<Element, boolean>();
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL, (node) => {
+          charge(context);
+          return node instanceof Element && (node.matches("script,style,template") || skips(node))
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_ACCEPT;
+        });
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+          const parent = node.parentElement;
+          if (node.nodeType !== 3 || parent === null || !/\S/u.test(node.nodeValue ?? "")) continue;
+          let shown = visible.get(parent);
+          if (shown === undefined) {
+            shown = isVisible(parent);
+            visible.set(parent, shown);
           }
+          if (!shown) continue;
+          chargeString(context, node.nodeValue ?? "");
+          words = appendJoinedText(words, (node.nodeValue ?? "").trim(), limits.text.helpText);
         }
         return words;
       }][0];
-      // A card's title, and whatever it says outside its questions. Undefined when too long to read.
+      // A card's title, and whatever it says outside its questions. Undefined when too long to read,
+      // or when something to answer sits outside the question boxes, where no words are surely the card's.
       const leverCardWords = [(card: Element): LeverCardWords => {
         const known = leverCards.get(card);
         if (known !== undefined) return known;
@@ -1604,23 +1618,14 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           return words;
         });
-        // Not a question's own words, which its field reads, nor any place the applicant types in.
-        const intro = unlessTooLong(() => {
-          const own: Element[] = [card];
-          for (const element of own) {
-            for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
-              charge(context);
-              if (
-                child.matches('[data-qa="card-name"], legend, select, textarea, label[for]') ||
-                (child.matches(".application-question, label") && child.querySelector("input, select, textarea") !== null) ||
-                (child instanceof HTMLElement && meteredContentEditable(context, child)) ||
-                roleTokens(context, child).some((role) => applicantCurrentTextRoles.has(role))
-              ) continue;
-              own.push(child);
-            }
-          }
-          return looseWords(own, []);
-        });
+        let stray = false;
+        const read = unlessTooLong(() => looseWords(card, (element) => {
+          if (takesAnswer(element)) stray = true;
+          // A question's own words are read with its field.
+          return stray || element.matches('[data-qa="card-name"], legend, label[for]') ||
+            (element.matches(".application-question") && element.querySelector("input, select, textarea") !== null);
+        }));
+        const intro = stray ? undefined : read;
         const words = { title, intro };
         leverCards.set(card, words);
         return words;
@@ -1679,26 +1684,20 @@ function installProtectedBrowserWorld(input: Readonly<{
       const readLeverBox = [(box: Element, form: HTMLFormElement | HTMLDivElement): LeverBox | null => {
         const labels: Element[] = [];
         const shown: Element[] = [];
-        const worded: Element[] = [box];
         const radioNames = new Set<string>();
         const checkboxNames = new Set<string>();
         let clear = true;
+        let unseen = false;
         // Not a dropdown's options: a list of schools has thousands, and the walk over the whole
         // page has already counted each one.
         const visitShown = [(element: Element): void => {
           if (element.classList.contains("application-question")) clear = false;
           if (element.classList.contains("application-label")) labels.push(element);
-          if (!isNativeControl(element)) {
-            worded.push(element);
-            // Something to answer that isn't a browser's own control is still something the box shows.
-            if (
-              ((element instanceof HTMLElement && meteredContentEditable(context, element)) ||
-                roleTokens(context, element).some((role) => obviousInteractionRoles.has(role) && role !== "button" && role !== "link")) &&
-              isVisible(element)
-            ) shown.push(element);
+          if (!takesAnswer(element)) return;
+          if (isNativeControl(element) ? !isShownControl(element) : !isVisible(element)) {
+            unseen = true;
             return;
           }
-          if (!isQuestionLikeNative(element) || !isShownControl(element)) return;
           shown.push(element);
           const kind = element instanceof HTMLInputElement ? inputKind(element) : "";
           if (kind !== "radio" && kind !== "checkbox") return;
@@ -1726,24 +1725,27 @@ function installProtectedBrowserWorld(input: Readonly<{
         const text = raw?.replace(/\s*\u2731$/u, "").trim() ?? "";
         if (raw !== undefined && text.length === 0) return null;
         nativeLabels.add(label);
-        // A file's button changes its words once a file is chosen, so they are no note. Beside
-        // anything else to answer, nobody can say which words are whose.
+        // Words beside the answer are the employer's only when the box holds one field, or one set of
+        // choices, and nothing else to answer, seen or not. A file's button changes its words once a
+        // file is chosen, so they are no note.
         const inCard = leverCard(box, form) !== null;
-        const hasFile = shown.some((control) => control instanceof HTMLInputElement && inputKind(control) === "file");
-        const note = !inCard || hasFile ? null : unlessTooLong(() => {
-          const named: Element[] = [label];
-          for (const control of shown) {
+        const kindOf = [(control: Element): string => control instanceof HTMLInputElement ? inputKind(control) : ""][0];
+        const choiceKind = shown.length > 0 && ["checkbox", "radio"].includes(kindOf(shown[0])) ? kindOf(shown[0]) : null;
+        const settled = !unseen && shown.length > 0 && shown.every(isNativeControl) &&
+          (shown.length === 1 || (choiceKind !== null && shown.every((control) => kindOf(control) === choiceKind)));
+        const note = !inCard || !settled || kindOf(shown[0]) === "file" ? null : unlessTooLong(() => {
+          const named = new Set<Element>([label]);
+          for (const control of choiceKind === null ? [] : shown) {
             charge(context);
-            if (!(control instanceof HTMLInputElement) || !["checkbox", "radio"].includes(inputKind(control))) continue;
-            named.push(...explicitLabelsOf(control));
+            for (const own of explicitLabelsOf(control)) named.add(own);
             const wrapper = wrappingLabel(control);
-            if (wrapper !== null && !wrapper.contains(label)) named.push(wrapper);
+            if (wrapper !== null && !wrapper.contains(label)) named.add(wrapper);
           }
-          return looseWords(worded, named);
+          return looseWords(box, (element) => isNativeControl(element) || named.has(element));
         });
         return {
           box, label, text, required: raw !== undefined && text !== raw, note: note ?? null,
-          leave: raw === undefined || note === undefined || (inCard && hasFile && shown.length > 1),
+          leave: raw === undefined || note === undefined || (inCard && !settled),
           shown, radioNames: radioNames.size, checkboxNames: checkboxNames.size
         };
       }][0];

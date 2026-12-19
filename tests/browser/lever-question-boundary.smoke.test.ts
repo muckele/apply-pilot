@@ -211,14 +211,27 @@ test("what a card says reaches its choice questions too", async () => {
   assert.deepEqual(fields.map((field) => [field.question, field.help]), [["Country", null]], "a choice's own words are not a note");
 });
 
-test("nothing typed beside choices is read as a note", async () => {
-  for (const typed of [
-    '<div contenteditable="true" style="min-height:20px"><b>My private words</b></div>',
-    '<div role="textbox" tabindex="0"><b>My private words</b></div>',
-    '<textarea name="n">My private words</textarea>'
+test("nothing typed, picked or attached in a card is read as the card's words", async () => {
+  const fill = 'style="min-height:20px"';
+  for (const answer of [
+    `<div contenteditable="true" aria-label="Notes" ${fill}>My private words</div>`,
+    `<div contenteditable="true" role="textbox" aria-label="Notes" ${fill}><p>My private words</p></div>`,
+    `<div role="combobox" aria-label="Which" tabindex="0">My private words</div>`,
+    `<label><span>My private words.pdf</span><input type="file" name="f" style="opacity:0"></label>`,
+    `<span>My private words.pdf</span><input type="file" name="f" style="display:none">`,
+    `<select name="s" style="display:none"><option>One</option></select><span>My private words</span>`
   ]) {
-    const extraction = await read(card("A few questions", question("Country", choices("radio") + typed)));
-    assert.doesNotMatch(JSON.stringify(extraction), /private/u, typed);
+    for (const inner of [
+      question("Country", choices("radio") + answer),
+      question("Country", choices("checkbox") + answer),
+      question("Country", `<input type="text" name="a">${answer}`),
+      `<li>${answer}</li>${question("Country", choices("radio"))}`
+    ]) {
+      const { error, fields } = await read(card("A few questions", inner) + question("Full name", '<input type="text" name="name">'));
+      assert.equal(error, null, inner);
+      assert.doesNotMatch(JSON.stringify(fields), /private/u, inner);
+      assert.deepEqual(fields.filter((field) => field.can === "PROPOSABLE").map((field) => field.question), ["Full name"], inner);
+    }
   }
 });
 
@@ -251,6 +264,16 @@ test("a card of forty Yes/No questions is read within the budget", async () => {
     question(`Question ${index}`, `<ul>${choice(`c${index}`, "Yes")}${choice(`c${index}`, "No")}</ul>`)).join("")));
   assert.equal(error, null);
   assert.equal(fields.length, 40);
+});
+
+test("a question with a choice for every country is read within the budget", async () => {
+  for (const type of ["radio", "checkbox"]) {
+    const places = Array.from({ length: 195 }, (_, index) =>
+      `<li><label><input type="${type}" name="a" value="${index}"><span>Place ${index}</span></label></li>`).join("");
+    const { error, fields } = await read(card("A few questions", question("Where?", `<p>Pick one</p><ul>${places}</ul>`)));
+    assert.equal(error, null);
+    assert.deepEqual(fields.map((field) => [field.question, field.help]), [["Where?", "Pick one"]]);
+  }
 });
 
 test("text that fills thousands of lines is paid for, so a page can't hold the reader up", async () => {
