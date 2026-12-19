@@ -96,21 +96,57 @@ test("a card whose title is too long to read leaves its questions to the applica
   assert.deepEqual(fields.map((field) => [field.question, field.type]), [["Email", "TEXT"]]);
 });
 
-test("a control's own different name wins over the words beside it", async () => {
-  const cases = [
-    `<label for="m">Manager's phone</label><input id="m" type="text" name="a">`,
-    `<input type="text" name="a" aria-label="Manager's phone">`,
-    `<span id="n">Manager's phone</span><input type="text" name="a" aria-labelledby="n">`,
-    `<label>Manager's phone <input type="text" name="a"></label>`
+test("a control whose own name differs from the words beside it is left to the applicant", async () => {
+  const named = (name: string) => [
+    `<label for="m">${name}</label><input id="m" type="text" name="a">`,
+    `<input type="text" name="a" aria-label="${name}">`,
+    `<span id="n">${name}</span><input type="text" name="a" aria-labelledby="n">`,
+    `<label>${name} <input type="text" name="a"></label>`
   ];
-  for (const field of cases) {
-    const { fields } = await read(question("Phone", field));
-    assert.equal(fields.length, 1, field);
-    assert.match(fields[0].question ?? "", /^Manager's phone/u, field);
-    assert.notEqual(fields[0].can, "PROPOSABLE", field);
+  // Either name can be the one that says whose it is.
+  for (const [label, name] of [["Phone", "Manager's phone"], ["Your reference's email", "Email address"]]) {
+    for (const field of named(name)) {
+      const { error, fields } = await read(question(label, field));
+      assert.equal(error, null, field);
+      assert.deepEqual(fields.map((one) => [one.question, one.type, one.can]), [[null, "UNSUPPORTED", "UNSUPPORTED"]], `${label} | ${field}`);
+    }
   }
   const same = await read(question("Phone", `<label for="m">Phone</label><input id="m" type="text" name="a">`));
   assert.deepEqual(same.fields.map((field) => [field.question, field.can]), [["Phone", "PROPOSABLE"]]);
+});
+
+test("a card whose title is too long leaves every question in it to the applicant, however it is laid out", async () => {
+  const title = `Professional reference. ${"A long synthetic title. ".repeat(15)}`;
+  for (const inner of [
+    question("Their email", '<input type="text" name="a" aria-label="Email address">'),
+    '<li><label for="e">Email address</label><input id="e" type="text" name="a"></li>',
+    '<li><fieldset><legend>Contact</legend><label for="e">Email address</label><input id="e" type="text" name="a"></fieldset></li>',
+    `<li><fieldset><legend>Are you over 18?</legend>${choice("a", "Yes")}${choice("a", "No")}</fieldset></li>`,
+    `<li><fieldset><legend>Which apply?</legend>${["One", "Two"].map((one) => `<label><input type="checkbox" name="a" value="${one}">${one}</label>`).join("")}</fieldset></li>`
+  ]) {
+    const { error, fields } = await read(card(title, inner) + question("Email", '<input type="text" name="email">'));
+    assert.equal(error, null, inner);
+    const inCard = fields.filter((field) => field.question !== "Email");
+    assert.ok(inCard.every((field) => field.type === "UNSUPPORTED" && field.question === null), JSON.stringify(inCard));
+    assert.deepEqual(fields.filter((field) => field.question === "Email").map((field) => field.can), ["PROPOSABLE"], inner);
+  }
+});
+
+test("what a card says above its questions counts for each of them", async () => {
+  const intro = (words: string, inner: string) =>
+    `<div class="section page-centered application-form" data-qa="additional-cards"><h4 data-qa="card-name">A few questions</h4><p>${words}</p><ul>${inner}</ul></div>`;
+  const asked = question("Email address", '<input type="text" name="a">') + question("LinkedIn URL", '<input type="text" name="b">');
+  const { fields } = await read(intro("Please tell us how to reach your professional reference.", asked));
+  assert.equal(fields.length, 2);
+  for (const field of fields) {
+    assert.equal(field.help, "Please tell us how to reach your professional reference.");
+    assert.notEqual(field.can, "PROPOSABLE", field.question ?? "");
+  }
+  const plain = await read(intro("Thanks for your interest.", asked));
+  assert.deepEqual(plain.fields.map((field) => field.can), ["PROPOSABLE", "PROPOSABLE"]);
+  const long = await read(intro("A long synthetic introduction. ".repeat(50), question("Email address", '<input type="text" name="a">')));
+  assert.equal(long.error, null);
+  assert.deepEqual(long.fields.map((field) => field.type), ["UNSUPPORTED"]);
 });
 
 test("choices grouped under their own legend are read by that legend", async () => {

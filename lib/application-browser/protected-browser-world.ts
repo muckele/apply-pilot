@@ -1533,9 +1533,9 @@ function installProtectedBrowserWorld(input: Readonly<{
         required: boolean;
         // What an employer's own card says beside its one field, outside the label.
         note: string | null;
-        // The label, that note or the card's title is longer than a reading may hold: the
-        // question is the applicant's to read and answer.
-        tooLong: boolean;
+        // The question is the applicant's to read and answer: its label or that note is longer than
+        // a reading may hold, or its one field carries a different name of its own.
+        leave: boolean;
         // Everything the box shows to answer, and how many names its radios and checkboxes use.
         shown: readonly Element[];
         radioNames: number;
@@ -1543,7 +1543,8 @@ function installProtectedBrowserWorld(input: Readonly<{
       }>;
       const leverPage = isLeverPage();
       const leverBoxes = new Map<Element, LeverBox | null>();
-      const leverCardTitles = new Map<Element, string | null | undefined>();
+      type LeverCardWords = Readonly<{ title: string | null | undefined; intro: string | null | undefined }>;
+      const leverCards = new Map<Element, LeverCardWords>();
       // The words, or undefined when they are longer than a reading may hold. Any other failure, a
       // spent work budget included, still stops the reading.
       const unlessTooLong = [(words: () => string | null): string | null | undefined => {
@@ -1564,8 +1565,26 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         return null;
       }][0];
-      const leverCardTitle = [(card: Element): string | null | undefined => {
-        if (leverCardTitles.has(card)) return leverCardTitles.get(card);
+      // The words these elements show themselves, outside `skip`.
+      const looseWords = [(elements: Iterable<Element>, skip: Element | null): string | null => {
+        let words: string | null = null;
+        for (const element of elements) {
+          charge(context);
+          if (skip?.contains(element) || element.matches("script,style,template") || !isVisible(element)) continue;
+          for (let node = element.firstChild; node; node = node.nextSibling) {
+            charge(context);
+            if (node.nodeType !== 3) continue;
+            chargeString(context, node.nodeValue ?? "");
+            const part = (node.nodeValue ?? "").trim();
+            if (part) words = appendJoinedText(words, part, limits.text.helpText);
+          }
+        }
+        return words;
+      }][0];
+      // A card's title, and whatever it says outside its questions. Undefined when too long to read.
+      const leverCardWords = [(card: Element): LeverCardWords => {
+        const known = leverCards.get(card);
+        if (known !== undefined) return known;
         const title = unlessTooLong(() => {
           let words: string | null = null;
           for (const element of card.querySelectorAll('[data-qa="card-name"]')) {
@@ -1574,18 +1593,30 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           return words;
         });
-        leverCardTitles.set(card, title);
-        return title;
+        const asked = '.application-question, [data-qa="card-name"], label, fieldset, select, textarea';
+        const intro = unlessTooLong(() => looseWords(
+          [card, ...card.querySelectorAll(`*:not(:is(${asked}), :is(${asked}) *)`)], null
+        ));
+        const words = { title, intro };
+        leverCards.set(card, words);
+        return words;
+      }][0];
+      // Whose question it is may be in the part that can't be read, so every question is the applicant's.
+      const leavesLeverCard = [(control: Element, form: HTMLFormElement | HTMLDivElement): boolean => {
+        const card = leverCard(control, form);
+        if (card === null) return false;
+        const { title, intro } = leverCardWords(card);
+        return title === undefined || intro === undefined;
       }][0];
       const sectionFor = [(control: Element, form: HTMLFormElement | HTMLDivElement): Element | null =>
         nearestSection(control, form) ?? leverCard(control, form)][0];
       const sectionHeading = [(section: Element | null, form: HTMLFormElement | HTMLDivElement): string | null => {
         if (section === null) return null;
-        if (!(section instanceof HTMLFieldSetElement)) return leverCardTitle(section) ?? null;
+        if (!(section instanceof HTMLFieldSetElement)) return leverCardWords(section).title ?? null;
         const legend = directLegend(section);
         const card = leverCard(section, form);
         return appendJoinedText(
-          card === null ? null : leverCardTitle(card) ?? null,
+          card === null ? null : leverCardWords(card).title ?? null,
           legend ? boundedElementText(legend, limits.text.formOrSection) : null,
           limits.text.formOrSection
         );
@@ -1661,25 +1692,10 @@ function installProtectedBrowserWorld(input: Readonly<{
         const only = shown.length === 1 ? shown[0] : null;
         const oneField = only !== null &&
           !(only instanceof HTMLInputElement && ["checkbox", "file", "radio"].includes(inputKind(only)));
-        const note = card === null || !oneField ? null : unlessTooLong(() => {
-          let words: string | null = null;
-          for (const element of worded) {
-            charge(context);
-            if (label.contains(element) || element.matches("script,style,template") || !isVisible(element)) continue;
-            for (let node = element.firstChild; node; node = node.nextSibling) {
-              charge(context);
-              if (node.nodeType !== 3) continue;
-              chargeString(context, node.nodeValue ?? "");
-              const part = (node.nodeValue ?? "").trim();
-              if (part) words = appendJoinedText(words, part, limits.text.helpText);
-            }
-          }
-          return words;
-        });
+        const note = card === null || !oneField ? null : unlessTooLong(() => looseWords(worded, label));
         return {
           box, label, text, required: raw !== undefined && text !== raw, note: note ?? null,
-          tooLong: raw === undefined || note === undefined ||
-            (card !== null && leverCardTitle(card) === undefined),
+          leave: raw === undefined || note === undefined,
           shown, radioNames: radioNames.size, checkboxNames: checkboxNames.size
         };
       }][0];
@@ -1735,7 +1751,8 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (read.shown.length !== 1 || read.shown[0] !== control) return null;
         const name = ownName(control, read.label);
         if (name === null) return read;
-        return name !== undefined && name.replace(/\s*\u2731$/u, "").trim() === read.text ? read : null;
+        // Two different names ("Your reference's email", "Email address"): either may say whose it is.
+        return name !== undefined && name.replace(/\s*\u2731$/u, "").trim() === read.text ? read : { ...read, leave: true };
       }][0];
       // A typeahead whose label is tied to nothing (no for=, no wrapping label, no aria-labelledby
       // that resolves: the owner's live Ashby form): the one label tied to nothing in the smallest
@@ -2287,7 +2304,10 @@ function installProtectedBrowserWorld(input: Readonly<{
         // of the form. Any other failure, a spent work budget included, still stops the reading.
         const leavesLongQuestion = [(source: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
           const lever = leverQuestion(source, form);
-          if (lever !== null ? !lever.tooLong : unlessTooLong(() => questionFor(source)) !== undefined) return false;
+          if (
+            !leavesLeverCard(source, form) &&
+            (lever !== null ? !lever.leave : unlessTooLong(() => questionFor(source)) !== undefined)
+          ) return false;
           addField({
             field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", reportedRequired(context, source)),
             control: source,
@@ -2411,7 +2431,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (!name) fail("FORM_STRUCTURE_UNSUPPORTED");
             const lever = leverQuestion(source, form);
             const boundary = lever?.box ?? groupBoundary(source, form);
-            if (lever?.tooLong || (!boundary && form === implicitForm)) {
+            if (lever?.leave || leavesLeverCard(source, form) || (!boundary && form === implicitForm)) {
               // Ashby's consent to text messages is a Yes/No with no group and no question (Vanta
               // and Ramp, 2026-12-18). It is the applicant's to give: never written, and no reason
               // to refuse the rest of the form. So is a Lever question too long to read.
@@ -2486,9 +2506,9 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (source instanceof HTMLInputElement && inputKind(source) === "checkbox") {
             const name = groupingName(source);
             const lever = leverQuestion(source, form);
-            if (lever?.tooLong) {
+            if (lever?.leave || leavesLeverCard(source, form)) {
               addField({
-                field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", lever.required),
+                field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", lever?.required ?? false),
                 control: source,
                 choices: [],
                 section: sectionFor(source, form)
@@ -2596,7 +2616,22 @@ function installProtectedBrowserWorld(input: Readonly<{
           const lever = leverQuestion(source, form);
           if (lever !== null) nativeLabelControls.add(source);
           const question = lever?.text ?? questionFor(source);
-          const helpText = appendJoinedText(helpFor(source), lever?.note ?? null, limits.text.helpText);
+          const ownHelp = helpFor(source);
+          const card = leverCard(source, form);
+          const helpText = unlessTooLong(() => appendJoinedText(
+            appendJoinedText(card === null ? null : leverCardWords(card).intro ?? null, ownHelp, limits.text.helpText),
+            lever?.note ?? null,
+            limits.text.helpText
+          ));
+          if (helpText === undefined) {
+            addField({
+              field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", reportedRequired(context, source) || (lever?.required ?? false)),
+              control: source,
+              choices: [],
+              section: sectionFor(source, form)
+            });
+            continue;
+          }
           const required = reportedRequired(context, source) || (lever?.required ?? false);
           const autocomplete = autocompleteFor(source);
           const section = sectionFor(source, form);

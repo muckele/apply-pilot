@@ -4803,17 +4803,11 @@ function hasLocationContextRisk(input: ClassificationInput): boolean {
     (help.length > 0 && !isLocationFormatContext(help));
 }
 
-// A heading that names a person who vouches for the applicant, and nothing else: "Tin coating
-// reference" is no one.
-const REFERENCE_HEADING_WORDS = new Set([
-  "reference", "references", "referee", "referees", "professional", "personal", "character", "employment",
-  "work", "business", "academic", "your", "a", "the", "first", "second", "third", "1", "2", "3", "one", "two",
-  "three", "contact", "details", "information", "info", "for"
-]);
-
-function isReferenceHeading(section: Tokens): boolean {
-  return containsAnyToken(section, ["reference", "references", "referee", "referees"]) &&
-    section.every((token) => REFERENCE_HEADING_WORDS.has(token));
+// Version 8 (security review, 2026-12-18): a link asked for beside somebody else's name ("Professional
+// reference", "Who referred you?") is that person's, as their email already was. One word is enough.
+function isSomebodyElsesLink(input: ClassificationInput): boolean {
+  return [input.question, input.sectionHeading, input.helpText].some((words) =>
+    tokenize(words).some((token) => isNonApplicantOwnerToken(token, [...SAVED_ANSWER_NON_APPLICANT_OWNERS, "referred"])));
 }
 
 function classifyProjectedApplicationQuestion(input: ClassificationInput): ClassificationResult {
@@ -4824,9 +4818,7 @@ function classifyProjectedApplicationQuestion(input: ClassificationInput): Class
   return (result.semanticFieldKey === "contact.location" || result.semanticFieldKey === "contact.address.country") &&
     hasLocationContextRisk(input)
     ? ambiguousMatch()
-    // Version 8 (security review, 2026-12-18): a link asked for under "Professional reference" is
-    // that person's, as their email already was.
-    : result.classification === "PROFESSIONAL_LINK" && isReferenceHeading(tokenize(input.sectionHeading))
+    : result.classification === "PROFESSIONAL_LINK" && isSomebodyElsesLink(input)
       ? ambiguousMatch()
       : result;
 }

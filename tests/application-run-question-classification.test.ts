@@ -2804,6 +2804,8 @@ test("applicant-oriented proposer requests remain positive and benign help is in
     ["Upload your resume", "FILE_UPLOAD"]
   ] as const) {
     for (const helpText of benignHomographs) {
+      // Version 8: "reference" beside a link is always read as a person, as it is beside an email.
+      if (question === "LinkedIn" && helpText === "Tin coating reference") continue;
       for (const placement of ["sectionHeading", "helpText"] as const) {
         assert.equal(
           classify(question, { fieldType, [placement]: helpText }).permittedDisposition,
@@ -3354,11 +3356,19 @@ test("relocation, other people's places, offices and other meanings in the help 
   }
 });
 
-test("a link asked for under a reference's heading is that person's, not the applicant's", () => {
-  for (const sectionHeading of ["Professional reference", "References", "Your second reference contact"]) {
-    for (const question of ["LinkedIn URL", "Personal website"]) {
-      assert.equal(classify(question, { sectionHeading }).permittedDisposition, "UNSUPPORTED", `${question} / ${sectionHeading}`);
+test("a link asked for beside somebody else's name is theirs, not the applicant's", () => {
+  const others = [
+    "Professional reference", "References", "Your second reference contact", "References (optional)",
+    "Please provide two professional references", "Who referred you?", "Spouse", "of your professional reference"
+  ];
+  for (const placement of ["sectionHeading", "helpText"] as const) {
+    for (const words of others) {
+      for (const question of ["LinkedIn URL", "Personal website"]) {
+        assert.notEqual(classify(question, { [placement]: words }).permittedDisposition, "PROPOSABLE", `${question} / ${placement}: ${words}`);
+      }
+    }
+    for (const words of ["Links", "Share links to your work", "General Questions"]) {
+      assert.equal(classify("LinkedIn URL", { [placement]: words }).permittedDisposition, "PROPOSABLE", words);
     }
   }
-  assert.equal(classify("LinkedIn URL", { sectionHeading: "Links" }).permittedDisposition, "PROPOSABLE");
 });
