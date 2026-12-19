@@ -243,6 +243,8 @@ const OTHER_FAILURE: Record<FailedAction, string> = {
 
 export function failureMessage(code: string | null, action: FailedAction): string {
   const key = code ?? "";
+  // Only a development copy shows the address setting this refuses.
+  if (key === "UNSUPPORTED_APP_ORIGIN") return "That isn't an Apply Pilot address. Use Apply Pilot's own address, or one on this computer.";
   const next = NEXT_TRY[action];
   if (ANY_FAILURE[key]) return ANY_FAILURE[key](next);
   if (/^HTTP_5\d\d$/.test(key) || key === "FILL_INTERNAL") return `Apply Pilot had a problem on its side. Wait a minute, then ${next}.`;

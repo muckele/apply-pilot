@@ -15,3 +15,16 @@ export function isAllowedAppOrigin(value: string): boolean {
     return false;
   }
 }
+
+// Apply Pilot on this computer is for developing it. Only an unpacked copy's manifest grants
+// localhost: the packaging step drops it from the Chrome Web Store copy.
+type ManifestHosts = Readonly<{ host_permissions?: readonly string[] }>;
+
+export function isDevelopmentCopy(manifest: ManifestHosts): boolean {
+  return manifest.host_permissions?.includes("http://localhost/*") ?? false;
+}
+
+// The addresses this copy of the extension can be pointed at.
+export function isSelectableAppOrigin(value: string, manifest: ManifestHosts): boolean {
+  return isAllowedAppOrigin(value) && (value === PRODUCTION_APP_ORIGIN || isDevelopmentCopy(manifest));
+}

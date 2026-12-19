@@ -13,6 +13,12 @@
       return false;
     }
   }
+  function isDevelopmentCopy(manifest) {
+    return manifest.host_permissions?.includes("http://localhost/*") ?? false;
+  }
+  function isSelectableAppOrigin(value, manifest) {
+    return isAllowedAppOrigin(value) && (value === PRODUCTION_APP_ORIGIN || isDevelopmentCopy(manifest));
+  }
 
   // lib/browser-extension/api-client.ts
   var ExtensionApiError = class extends Error {
@@ -1025,6 +1031,7 @@
   };
   function failureMessage(code, action) {
     const key = code ?? "";
+    if (key === "UNSUPPORTED_APP_ORIGIN") return "That isn't an Apply Pilot address. Use Apply Pilot's own address, or one on this computer.";
     const next = NEXT_TRY[action];
     if (ANY_FAILURE[key]) return ANY_FAILURE[key](next);
     if (/^HTTP_5\d\d$/.test(key) || key === "FILL_INTERNAL") return `Apply Pilot had a problem on its side. Wait a minute, then ${next}.`;
@@ -1230,6 +1237,7 @@
   var TAB_PREFIX = "tab:";
   var STATE_KEY = (tabId) => `${TAB_PREFIX}${tabId}`;
   var UNSEEN_PAGE_SETTLE_MS = 1e3;
+  var SIGNED_OUT_KEY = "signedOut";
   var tokenStore = {
     async get() {
       const stored = await chrome.storage.session.get(["browserToken", "browserTokenExpiresAt"]);
@@ -1240,6 +1248,7 @@
     },
     async set(token, expiresAt) {
       await chrome.storage.session.set({ browserToken: token, browserTokenExpiresAt: expiresAt });
+      await chrome.storage.session.remove(SIGNED_OUT_KEY);
     },
     async clear() {
       await chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]);
@@ -1248,7 +1257,7 @@
   async function appOrigin() {
     const stored = await chrome.storage.local.get("appOrigin");
     const value = stored.appOrigin;
-    return typeof value === "string" && isAllowedAppOrigin(value) ? value : DEFAULT_APP_ORIGIN;
+    return typeof value === "string" && isSelectableAppOrigin(value, chrome.runtime.getManifest()) ? value : DEFAULT_APP_ORIGIN;
   }
   async function api() {
     return createExtensionApiClient({
@@ -1418,6 +1427,9 @@
       await fill(tabId, state, tab.url);
     })();
   });
+  chrome.runtime.onInstalled.addListener(({ reason }) => {
+    if (reason === "install") void appOrigin().then((origin) => chrome.tabs.create({ url: `${origin}/extension` }));
+  });
   chrome.action.onClicked.addListener((tab) => {
     if (tab.id !== void 0) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => void 0);
   });
@@ -1429,17 +1441,22 @@
   async function handlePanel(request) {
     switch (request.request) {
       case "STATUS": {
-        const origin = await appOrigin();
-        return { appOrigin: origin, connected: await tokenStore.get() !== null };
+        return {
+          appOrigin: await appOrigin(),
+          connected: await tokenStore.get() !== null,
+          signedOut: (await chrome.storage.session.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
+          development: isDevelopmentCopy(chrome.runtime.getManifest())
+        };
       }
       case "CONNECT":
         await (await api()).mintToken();
         return { connected: true };
       case "SIGN_OUT":
         await (await api()).signOut();
+        await chrome.storage.session.set({ [SIGNED_OUT_KEY]: true });
         return { connected: false };
       case "SET_APP_ORIGIN":
-        if (!isAllowedAppOrigin(request.appOrigin)) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
+        if (!isSelectableAppOrigin(request.appOrigin, chrome.runtime.getManifest())) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
         await tokenStore.clear();
         await chrome.storage.local.set({ appOrigin: request.appOrigin });
         return { appOrigin: request.appOrigin };

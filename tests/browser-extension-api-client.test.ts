@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { isDevelopmentCopy, isSelectableAppOrigin } from "@/lib/browser-extension/app-origin";
 import { createExtensionApiClient, isAllowedAppOrigin } from "@/lib/browser-extension/api-client";
 
 function memoryStore(initial: string | null = null) {
@@ -228,4 +229,19 @@ test("the form read carries the Apply press's ticket, which is the consent to dr
   assert.equal((publishes[0].init.headers as Record<string, string>)["x-apply-ticket"], "1767225600.ticket");
   assert.equal("x-apply-ticket" in (publishes[1].init.headers as Record<string, string>), false);
   assert.equal(JSON.parse(String(publishes[0].init.body)).applyTicket, undefined);
+});
+
+// The packaging step drops "http://localhost/*" from the Chrome Web Store copy's manifest.
+test("only an unpacked development copy can be pointed at Apply Pilot on this computer", () => {
+  const unpacked = { host_permissions: ["https://apply-pilot-sepia.vercel.app/*", "http://localhost/*"] };
+  const store = { host_permissions: ["https://apply-pilot-sepia.vercel.app/*"] };
+  assert.equal(isDevelopmentCopy(unpacked), true);
+  assert.equal(isDevelopmentCopy(store), false);
+  assert.equal(isDevelopmentCopy({}), false);
+  assert.equal(isSelectableAppOrigin("http://localhost:3000", unpacked), true);
+  assert.equal(isSelectableAppOrigin("http://localhost:3000", store), false);
+  for (const copy of [unpacked, store]) {
+    assert.equal(isSelectableAppOrigin("https://apply-pilot-sepia.vercel.app", copy), true);
+    assert.equal(isSelectableAppOrigin("https://evil.example", copy), false);
+  }
 });

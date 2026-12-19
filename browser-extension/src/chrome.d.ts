@@ -7,6 +7,8 @@ declare namespace chrome {
     function sendMessage(message: unknown): Promise<unknown>;
     function getURL(path: string): string;
     function getPlatformInfo(): Promise<unknown>;
+    function getManifest(): { host_permissions?: string[] };
+    const onInstalled: { addListener(callback: (details: { reason: string }) => void): void };
     const onMessage: {
       addListener(
         callback: (message: unknown, sender: MessageSender, sendResponse: (response: unknown) => void) => boolean | void

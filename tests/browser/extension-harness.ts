@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -230,9 +230,15 @@ function packetFor(run: StubRun) {
 
 export type Harness = Awaited<ReturnType<typeof startExtensionHarness>>;
 
-export async function startExtensionHarness(options: { headless?: boolean; writtenAnswers?: HarnessWrittenAnswers } = {}) {
+export async function startExtensionHarness(options: {
+  headless?: boolean;
+  writtenAnswers?: HarnessWrittenAnswers;
+  // Runs the extension as the Chrome Web Store copy is packaged: with no localhost in its manifest.
+  storeCopy?: boolean;
+} = {}) {
   const tokens: StoredToken[] = [];
   const records: ApiRecord[] = [];
+  const captures: Array<Record<string, unknown>> = [];
   const now = () => new Date();
   let tokenCounter = 0;
 
@@ -530,6 +536,14 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
         now
       }).GET(request, { params: Promise.resolve({ runId: match[1] }) });
     }
+    if (method === "POST" && pathname === "/api/browser-capture") {
+      await runActor(request);
+      const body = await request.json() as Record<string, unknown>;
+      captures.push(body);
+      // As the server does: the job is saved first, then the match asks for a cost confirmation.
+      if (body.runMatch) return json(428, { error: "This uses AI. Confirm the cost first.", code: "AI_COST_CONFIRMATION_REQUIRED" });
+      return json(200, { job: { id: "synthetic", title: body.title, company: body.company }, match: null, path: "/jobs/synthetic", submittedApplication: false });
+    }
     if (pathname === "/api/browser-extension/session" && method === "POST" && flags.refuseExtensionSignIn) {
       return json(401, { error: "Sign in to Apply Pilot." });
     }
@@ -626,12 +640,21 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   origin = `http://localhost:${address.port}`;
 
   const userDataDir = await mkdtemp(path.join(tmpdir(), "apply-pilot-extension-"));
+  let extensionDir = EXTENSION_DIR;
+  if (options.storeCopy) {
+    extensionDir = path.join(userDataDir, "store-copy");
+    await cp(EXTENSION_DIR, extensionDir, { recursive: true });
+    const manifestPath = path.join(extensionDir, "manifest.json");
+    const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as { host_permissions: string[] };
+    manifest.host_permissions = manifest.host_permissions.filter((host) => host !== "http://localhost/*");
+    await writeFile(manifestPath, JSON.stringify(manifest));
+  }
   const context: BrowserContext = await chromium.launchPersistentContext(userDataDir, {
     channel: "chromium",
     headless: options.headless ?? true,
     args: [
-      `--disable-extensions-except=${EXTENSION_DIR}`,
-      `--load-extension=${EXTENSION_DIR}`,
+      `--disable-extensions-except=${extensionDir}`,
+      `--load-extension=${extensionDir}`,
       // Whatever slips past the routes below finds no host to reach.
       "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1"
     ]
@@ -677,6 +700,21 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
   let [worker] = context.serviceWorkers();
   worker ??= await context.waitForEvent("serviceworker", { timeout: 15_000 });
   if (!worker.url().startsWith(`chrome-extension://${EXTENSION_ID}/`)) throw new Error(`Unexpected extension: ${worker.url()}`);
+  // The tab the extension opens when it is installed: noted, then closed, so a test that waits for a
+  // new tab never gets this one. It finds no host here, so it only ever holds its address.
+  const installTabs = await worker.evaluate(async () => {
+    const found: string[] = [];
+    for (let tries = 0; tries < 30 && found.length === 0; tries += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      for (const tab of await chrome.tabs.query({}) as Array<{ id?: number; url?: string; pendingUrl?: string }>) {
+        const url = tab.pendingUrl || tab.url || "";
+        if (!url.endsWith("/extension") || tab.id === undefined) continue;
+        found.push(url);
+        await (chrome.tabs as unknown as { remove(id: number): Promise<void> }).remove(tab.id);
+      }
+    }
+    return found;
+  });
   await worker.evaluate((value) => chrome.storage.local.set({ appOrigin: value }), origin);
 
   async function tabStates(): Promise<Record<string, { phase: string; error: string | null; runId: string }>> {
@@ -794,6 +832,8 @@ export async function startExtensionHarness(options: { headless?: boolean; writt
     flags,
     runs,
     records,
+    captures,
+    installTabs,
     tokens,
     employerRequests,
     employerOverrides,

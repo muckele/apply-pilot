@@ -6,9 +6,9 @@ import {
   createExtensionApiClient,
   DEFAULT_APP_ORIGIN,
   ExtensionApiError,
-  isAllowedAppOrigin,
   type TokenStore
 } from "@/lib/browser-extension/api-client";
+import { isDevelopmentCopy, isSelectableAppOrigin } from "@/lib/browser-extension/app-origin";
 import { keepingAwake, runExtensionFill, type FillTabPort } from "@/lib/browser-extension/fill-session";
 import {
   FILL_CHANNEL,
@@ -35,6 +35,9 @@ const STATE_KEY = (tabId: number) => `${TAB_PREFIX}${tabId}`;
 // How long a page the extension can't see must stay loaded before it counts as where the form opened.
 const UNSEEN_PAGE_SETTLE_MS = 1_000;
 
+// Set when the user signs the extension out themselves, so the popup doesn't sign it straight back in.
+const SIGNED_OUT_KEY = "signedOut";
+
 const tokenStore: TokenStore = {
   async get() {
     const stored = await chrome.storage.session.get(["browserToken", "browserTokenExpiresAt"]);
@@ -45,6 +48,7 @@ const tokenStore: TokenStore = {
   },
   async set(token, expiresAt) {
     await chrome.storage.session.set({ browserToken: token, browserTokenExpiresAt: expiresAt });
+    await chrome.storage.session.remove(SIGNED_OUT_KEY);
   },
   async clear() {
     await chrome.storage.session.remove(["browserToken", "browserTokenExpiresAt"]);
@@ -54,7 +58,7 @@ const tokenStore: TokenStore = {
 async function appOrigin(): Promise<string> {
   const stored = await chrome.storage.local.get("appOrigin");
   const value = stored.appOrigin;
-  return typeof value === "string" && isAllowedAppOrigin(value) ? value : DEFAULT_APP_ORIGIN;
+  return typeof value === "string" && isSelectableAppOrigin(value, chrome.runtime.getManifest()) ? value : DEFAULT_APP_ORIGIN;
 }
 
 async function api() {
@@ -268,6 +272,11 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   })();
 });
 
+// A new install opens Apply Pilot's own page about the extension; an update opens nothing.
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  if (reason === "install") void appOrigin().then((origin) => chrome.tabs.create({ url: `${origin}/extension` }));
+});
+
 chrome.action.onClicked.addListener((tab) => {
   if (tab.id !== undefined) void chrome.sidePanel.open({ tabId: tab.id }).catch(() => undefined);
 });
@@ -281,17 +290,22 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 async function handlePanel(request: PanelRequest): Promise<unknown> {
   switch (request.request) {
     case "STATUS": {
-      const origin = await appOrigin();
-      return { appOrigin: origin, connected: (await tokenStore.get()) !== null };
+      return {
+        appOrigin: await appOrigin(),
+        connected: (await tokenStore.get()) !== null,
+        signedOut: (await chrome.storage.session.get(SIGNED_OUT_KEY))[SIGNED_OUT_KEY] === true,
+        development: isDevelopmentCopy(chrome.runtime.getManifest())
+      };
     }
     case "CONNECT":
       await (await api()).mintToken();
       return { connected: true };
     case "SIGN_OUT":
       await (await api()).signOut();
+      await chrome.storage.session.set({ [SIGNED_OUT_KEY]: true });
       return { connected: false };
     case "SET_APP_ORIGIN":
-      if (!isAllowedAppOrigin(request.appOrigin)) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
+      if (!isSelectableAppOrigin(request.appOrigin, chrome.runtime.getManifest())) throw new ExtensionApiError(400, "UNSUPPORTED_APP_ORIGIN", "Unsupported Apply Pilot address.");
       await tokenStore.clear();
       await chrome.storage.local.set({ appOrigin: request.appOrigin });
       return { appOrigin: request.appOrigin };

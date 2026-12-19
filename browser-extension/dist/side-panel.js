@@ -195,6 +195,7 @@
   };
   function failureMessage(code, action) {
     const key = code ?? "";
+    if (key === "UNSUPPORTED_APP_ORIGIN") return "That isn't an Apply Pilot address. Use Apply Pilot's own address, or one on this computer.";
     const next = NEXT_TRY[action];
     if (ANY_FAILURE[key]) return ANY_FAILURE[key](next);
     if (/^HTTP_5\d\d$/.test(key) || key === "FILL_INTERNAL") return `Apply Pilot had a problem on its side. Wait a minute, then ${next}.`;
