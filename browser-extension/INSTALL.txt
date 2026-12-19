@@ -1,0 +1,23 @@
+Install the Apply Pilot extension (about two minutes)
+
+1. Unzip the file you were sent. Put the "apply-pilot-extension" folder somewhere you will
+   keep it, such as Documents. Chrome runs the extension from this folder, so don't delete
+   or move it.
+2. In Chrome, type chrome://extensions in the address bar and press Enter.
+3. Turn on "Developer mode" at the top right.
+4. Press "Load unpacked" at the top left and choose the "apply-pilot-extension" folder.
+5. Press the puzzle-piece icon to the right of Chrome's address bar, then the pin beside
+   Apply Pilot.
+6. Sign in to Apply Pilot in the same Chrome window. The extension connects by itself the
+   next time you press Apply. There is no code to copy.
+
+To update: unzip the new file over the same folder, open chrome://extensions, and press the
+round arrow on the Apply Pilot card.
+
+To remove: open chrome://extensions and press Remove on the Apply Pilot card.
+
+Chrome may mention "Developer mode" extensions when it starts. That is expected for an
+extension installed by hand.
+
+Apply Pilot fills forms you open from its Apply page. It never presses Submit: you check the
+form and submit it yourself.
