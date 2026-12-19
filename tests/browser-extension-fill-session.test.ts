@@ -482,3 +482,68 @@ test("a filled field carries no note", async () => {
   if (outcome.phase !== "FILLED") return;
   assert.deepEqual(outcome.fieldNotes, {});
 });
+
+// The final call only records what was typed. If it fails, the form is still filled: it is retried a
+// little, and then reported as filled, to be checked, never refilled.
+function failingFinalize(h: ReturnType<typeof harness>, failures: unknown[], status: () => Promise<unknown> = async () => ({ state: "FILLING" })) {
+  const waits: number[] = [];
+  const finalize = (h.api as unknown as { finalizeFill(runId: string, body: unknown): Promise<unknown> }).finalizeFill;
+  const api = {
+    ...(h.api as Record<string, unknown>),
+    async finalizeFill(runId: string, body: unknown) {
+      const result = await finalize(runId, body);
+      if (failures.length) throw failures.shift();
+      return result;
+    },
+    async fillStatus() {
+      h.log.push("status");
+      return status();
+    }
+  } as never;
+  return { api, waits, wait: async (ms: number) => { waits.push(ms); } };
+}
+const offline = () => new ExtensionApiError(0, "UNREACHABLE", "offline");
+
+test("a final call that fails once is tried again, and the Fill reads as usual", async () => {
+  for (const failure of [offline(), new ExtensionApiError(500, "FILL_INTERNAL", "oops"), new ExtensionApiError(429, null, "slow down")]) {
+    const h = harness();
+    const { api, waits, wait } = failingFinalize(h, [failure]);
+    const outcome = await runExtensionFill({ api, tab: h.tab, run: RUN, wait });
+    assert.equal(outcome.phase, "FILLED");
+    assert.equal(outcome.phase === "FILLED" && outcome.unrecorded, undefined);
+    assert.equal(h.log.filter((entry) => entry === "finalize").length, 2);
+    assert.equal(h.log.filter((entry) => entry.startsWith("write")).length, 1, "never refilled");
+    assert.equal(waits.length, 1);
+  }
+});
+
+test("a final call that keeps failing leaves a filled form to check, with its outlines, and never refills it", async () => {
+  const h = harness();
+  const { api, waits, wait } = failingFinalize(h, [offline(), offline(), offline(), offline(), offline()]);
+  const outcome = await runExtensionFill({ api, tab: h.tab, run: RUN, wait });
+  assert.equal(outcome.phase, "FILLED");
+  if (outcome.phase !== "FILLED") return;
+  assert.equal(outcome.unrecorded, true);
+  assert.deepEqual(outcome.fieldResults, { [KEY_NAME]: "FILLED" });
+  assert.deepEqual(h.highlighted(), ["Why this team?"]);
+  assert.equal(h.log.filter((entry) => entry === "finalize").length, 3);
+  assert.equal(waits.length, 2);
+  assert.equal(h.log.filter((entry) => entry.startsWith("write")).length, 1);
+});
+
+test("an answer lost on its way back is not a failure: the server already has the result", async () => {
+  const h = harness();
+  const { api, wait } = failingFinalize(
+    h, [offline(), new ExtensionApiError(409, "FILL_STALE", "stale")], async () => ({ state: "READY_FOR_USER_SUBMISSION" })
+  );
+  const outcome = await runExtensionFill({ api, tab: h.tab, run: RUN, wait });
+  assert.equal(outcome.phase === "FILLED" && outcome.unrecorded, undefined);
+  assert.equal(h.log.filter((entry) => entry === "finalize").length, 2, "a refusal is not retried");
+});
+
+test("a tab that can't be outlined after the Fill is still a filled form", async () => {
+  const h = harness();
+  h.tab.highlight = async () => { throw new Error("Receiving end does not exist."); };
+  const outcome = await runExtensionFill({ api: h.api, tab: h.tab, run: RUN });
+  assert.equal(outcome.phase, "FILLED");
+});

@@ -352,3 +352,18 @@ test("the 'save it once' lines are links that open Apply Pilot in a new tab, ins
   });
   assert.equal(tampered.querySelectorAll("a").length, 0);
 });
+
+test("a filled form the server has no record of says to check every answer, and keeps its lists", () => {
+  const written = { ...answer("f", "Why this team?", "I like building careful tools."), classification: "EXPERIENCE", requiresReview: true };
+  const note = noteFor({
+    ...base("FILLED"),
+    outcome: {
+      phase: "FILLED", packet: { ...PACKET, answers: [...PACKET.answers, written] }, unrecorded: true, stoppedCode: null,
+      fieldResults: { [key("a")]: "FILLED", [key("b")]: "FILLED", [key("c")]: "FILLED", [key("f")]: "FILLED" } as never
+    }
+  });
+  assert.equal(note?.tone, "wait");
+  assert.equal(note?.message, "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press Submit.");
+  assert.deepEqual(note?.leftForYou, ["Why Linear?", "Resume"]);
+  assert.deepEqual(note?.writtenByApplyPilot, ["Why this team?"]);
+});

@@ -388,3 +388,17 @@ test("\"Did it go through?\" is asked exactly when the server would accept a yes
     assert.equal(model.markAppliedElsewhere, false);
   }
 });
+
+test("a filled form the server has no record of says to check every answer, keeps its rows, and isn't asked about here", () => {
+  const state = filled({ [key("a")]: "FILLED", [key("c")]: "FILLED" });
+  if (state.outcome?.phase !== "FILLED") throw new Error("fixture");
+  state.outcome = { ...state.outcome, unrecorded: true };
+  const model = buildPanelModel(state);
+  assert.equal(model.tone, "wait");
+  assert.equal(model.message, "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press the employer's Submit.");
+  assert.equal(model.rows.find((entry) => entry.question === "Why this team?")?.source, AI_WRITTEN_LABEL);
+  assert.equal(model.leftForYou.length > 0, true);
+  // The run is still mid-Fill on the server, which would refuse a yes.
+  assert.equal(model.askDidItGoThrough, false);
+  assert.equal(model.markAppliedElsewhere, true);
+});

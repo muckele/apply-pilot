@@ -6,6 +6,7 @@
 import {
   isFromOwnServiceWorker,
   parseFillCommand,
+  questionKey,
   type FillCommand
 } from "@/lib/browser-extension/messages";
 
@@ -27,6 +28,10 @@ const INSTALLED = "__applyPilotFormFillerV1";
 const CAPABILITY = "__applyPilotProtectedBrowserCapabilityV2";
 const QUIET_MS = 400;
 const QUIET_DEADLINE_MS = 8000;
+// How long a page with no form on it yet (its scripts are still loading one, say) is read again.
+const FORM_APPEARS_MS = 10_000;
+// What a person fills in. Only whether one is showing is asked, never its value.
+const FORM_FIELDS = "input:not([type=hidden], [type=submit], [type=button], [type=reset], [type=image]), select, textarea";
 // The location typeahead: the world answers PENDING while it waits for the form's suggestions
 // (at most 5 s) and then for the input to show the chosen one (at most 2 s). Equal to the world's
 // PROTECTED_TYPEAHEAD_MAX_MS (tests/browser-extension-policy.test.ts keeps them in step).
@@ -67,27 +72,22 @@ const HIGHLIGHT = "3px solid #d97706";
     }
   }
 
+  function noFormYet(): boolean {
+    return !Array.from(document.querySelectorAll(FORM_FIELDS)).some((field) => field.checkVisibility({ checkVisibilityCSS: true }));
+  }
+
   function releaseCandidate(world: ProtectedCapability): void {
     if (candidateId !== null) world.disposeCandidate({ candidateId });
     candidateId = null;
     readReport = null;
   }
 
-  function normalized(text: string | null | undefined): string {
-    return (text ?? "")
-      .normalize("NFKC")
-      .replace(/\s+/g, " ")
-      .replace(/\s*\*\s*$/, "")
-      .trim()
-      .toLowerCase();
-  }
-
   // Outline each question the user still has to answer. Visual only: no value is read.
   function highlight(questions: readonly string[]): number {
-    const wanted = new Set(questions.map(normalized));
+    const wanted = new Set(questions.map(questionKey));
     let marked = 0;
     for (const label of Array.from(document.querySelectorAll("label, legend"))) {
-      if (!wanted.has(normalized(label.textContent))) continue;
+      if (!wanted.has(questionKey(label.textContent))) continue;
       const target = label instanceof HTMLLabelElement
         ? label.control ?? label
         : label.closest("fieldset") ?? label;
@@ -106,7 +106,10 @@ const HIGHLIGHT = "3px solid #d97706";
     switch (command.command) {
       case "READ": {
         releaseCandidate(world);
-        for (let attempt = 0; attempt < 2; attempt += 1) {
+        const giveUpAt = Date.now() + FORM_APPEARS_MS;
+        // A page with no form yet is read until one shows or the time is up. A form that is there
+        // but can't be read gets one more look, in case it was half drawn, and then fails.
+        for (let formReads = 0; ;) {
           await quiet(world);
           const extracted = world.extract();
           if (extracted.kind === "OK") {
@@ -114,9 +117,13 @@ const HIGHLIGHT = "3px solid #d97706";
             readReport = JSON.stringify(extracted.report);
             return { kind: "OK", report: extracted.report, url: location.href };
           }
-          if (attempt === 1) return { kind: "ERROR", code: extracted.code };
+          if (noFormYet()) {
+            if (Date.now() >= giveUpAt) return { kind: "ERROR", code: "FORM_NOT_FOUND" };
+            continue;
+          }
+          formReads += 1;
+          if (formReads === 2) return { kind: "ERROR", code: extracted.code };
         }
-        return { kind: "ERROR", code: "FORM_STRUCTURE_UNSUPPORTED" };
       }
       case "SEAL":
         if (candidateId === null) return "INVALID";

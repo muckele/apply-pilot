@@ -58,6 +58,8 @@ export type FillOutcome =
     // to check that field, not that Fill stopped partway (2026-12-04). The attempt is still
     // recorded as it ended (STOPPED_EARLY / FILL_WRITE_FAILED).
     lastFileUnconfirmed?: true;
+    // The answers were typed, but the server never confirmed the final call that records them.
+    unrecorded?: true;
   }>
   // `runState`: the run's last known state on the server, which decides whether it would accept the
   // user's "Yes, it went through" (panel-model.ts).
@@ -153,8 +155,36 @@ function leaveDocumentForUser(error: unknown): boolean {
 // never filled again (one Fill per Apply press); a later press opens a fresh copy of the form.
 export const FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
 
-export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabPort; run: ArmedRun }>): Promise<FillOutcome> {
-  const { api, tab, run } = input;
+// The final call only records what was already typed, so a passing fault (no connection, a server
+// error, a rate limit) is tried again after these waits.
+const FINALIZE_RETRY_WAITS_MS = [1_000, 3_000];
+
+function worthRetrying(error: unknown): boolean {
+  return !(error instanceof ExtensionApiError) || error.status === 0 || error.status === 429 || error.status >= 500;
+}
+
+// Whether the server has the Fill's result.
+async function recordFill(api: Api, runId: string, body: FinalizeBody, wait: (ms: number) => Promise<void>): Promise<boolean> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await api.finalizeFill(runId, body);
+      return true;
+    } catch (error) {
+      if (!worthRetrying(error) || attempt >= FINALIZE_RETRY_WAITS_MS.length) break;
+      await wait(FINALIZE_RETRY_WAITS_MS[attempt]);
+    }
+  }
+  // Only the answer may have been lost on its way back.
+  return api.fillStatus(runId).then((status) => status.state === "READY_FOR_USER_SUBMISSION", () => false);
+}
+
+export async function runExtensionFill(input: Readonly<{
+  api: Api;
+  tab: FillTabPort;
+  run: ArmedRun;
+  wait?: (ms: number) => Promise<void>;
+}>): Promise<FillOutcome> {
+  const { api, tab, run, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = input;
   let packet: PublicPacket | null = null;
   let runState = run.state;
   try {
@@ -247,16 +277,18 @@ export async function runExtensionFill(input: Readonly<{ api: Api; tab: FillTabP
       );
     }
 
-    await api.finalizeFill(run.id, finalize);
+    // From here the form is as Fill left it, whatever happens to the record or the outlines.
+    const recorded = await recordFill(api, run.id, finalize, wait);
     const results = fieldResults(finalize);
-    await tab.highlight(questionsLeftForYou(packet, results));
+    await tab.highlight(questionsLeftForYou(packet, results)).catch(() => undefined);
     return {
       phase: "FILLED",
       packet,
       fieldResults: results,
       fieldNotes: notes,
       stoppedCode: finalize.errorCode,
-      ...(lastFileUnconfirmed ? { lastFileUnconfirmed: true as const } : {})
+      ...(lastFileUnconfirmed ? { lastFileUnconfirmed: true as const } : {}),
+      ...(recorded ? {} : { unrecorded: true as const })
     };
   } catch (error) {
     return { phase: "FAILED", code: codeOf(error), packet, runState };

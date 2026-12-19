@@ -7,7 +7,8 @@ import {
   isFromOwnExtensionPage,
   isFromOwnServiceWorker,
   parseFillCommand,
-  parsePanelRequest
+  parsePanelRequest,
+  questionKey
 } from "@/lib/browser-extension/messages";
 
 const ID = "pjhmhcgokpjogapiojdkeiljjifecnhd";
@@ -58,4 +59,12 @@ test("panel requests have exact shapes", () => {
   ]) {
     assert.equal(parsePanelRequest(bad), null, JSON.stringify(bad));
   }
+});
+
+test("a question matches its label whichever required mark the form puts after it", () => {
+  for (const label of ["Full name", "Full name*", "Full  name *", " Full name\n ✱ ", "Full name✱", "FULL NAME ＊"]) {
+    assert.equal(questionKey(label), "full name", JSON.stringify(label));
+  }
+  assert.equal(questionKey("Rate 5* hotels"), "rate 5* hotels", "only a mark at the end");
+  assert.equal(questionKey(null), "");
 });

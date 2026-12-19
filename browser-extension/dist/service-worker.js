@@ -675,8 +675,24 @@
     return error.code !== "FILL_STALE" && error.code !== "FILL_POLICY_DENIED";
   }
   var FILL_WRITE_UNCONFIRMED = "FILL_WRITE_UNCONFIRMED";
+  var FINALIZE_RETRY_WAITS_MS = [1e3, 3e3];
+  function worthRetrying(error) {
+    return !(error instanceof ExtensionApiError) || error.status === 0 || error.status === 429 || error.status >= 500;
+  }
+  async function recordFill(api2, runId, body2, wait) {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        await api2.finalizeFill(runId, body2);
+        return true;
+      } catch (error) {
+        if (!worthRetrying(error) || attempt >= FINALIZE_RETRY_WAITS_MS.length) break;
+        await wait(FINALIZE_RETRY_WAITS_MS[attempt]);
+      }
+    }
+    return api2.fillStatus(runId).then((status) => status.state === "READY_FOR_USER_SUBMISSION", () => false);
+  }
   async function runExtensionFill(input) {
-    const { api: api2, tab, run } = input;
+    const { api: api2, tab, run, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = input;
     let packet = null;
     let runState = run.state;
     try {
@@ -758,16 +774,17 @@
           "FILL_INTERNAL"
         );
       }
-      await api2.finalizeFill(run.id, finalize);
+      const recorded = await recordFill(api2, run.id, finalize, wait);
       const results = fieldResults(finalize);
-      await tab.highlight(questionsLeftForYou(packet, results));
+      await tab.highlight(questionsLeftForYou(packet, results)).catch(() => void 0);
       return {
         phase: "FILLED",
         packet,
         fieldResults: results,
         fieldNotes: notes,
         stoppedCode: finalize.errorCode,
-        ...lastFileUnconfirmed ? { lastFileUnconfirmed: true } : {}
+        ...lastFileUnconfirmed ? { lastFileUnconfirmed: true } : {},
+        ...recorded ? {} : { unrecorded: true }
       };
     } catch (error) {
       return { phase: "FAILED", code: codeOf(error), packet, runState };
@@ -870,10 +887,11 @@
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
+  var UNRECORDED_FILL = "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press";
   var COMPLETABLE_RUN_STATES = /* @__PURE__ */ new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
   function runStateOf(state) {
     const outcome = state.outcome;
-    if (outcome?.phase === "FILLED") return "READY_FOR_USER_SUBMISSION";
+    if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
     if (outcome && "runState" in outcome) return outcome.runState;
     return state.run?.state ?? null;
   }
@@ -1036,6 +1054,8 @@
       case "FILLED":
         if (stoppedPartway(outcome)) {
           message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
+        } else if (outcome?.phase === "FILLED" && outcome.unrecorded) {
+          message = `${UNRECORDED_FILL} the employer's Submit.`;
         } else {
           tone = "ok";
           message = leftForYou.length ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.` : "Filled. Check the form, then press the employer's Submit.";
@@ -1095,10 +1115,10 @@
         const rows = buildPanelModel(state).rows;
         const written = Object.freeze(labels(rows.filter((row) => row.aiWritten && row.state === "FILLED").map((row) => row.question)));
         const saveOnce = Object.freeze(saveOnceLinks(rows.map((row) => row.saveOnce), appOrigin2));
-        if (stoppedPartway(outcome)) {
+        if (stoppedPartway(outcome) || outcome.unrecorded) {
           return Object.freeze({
             tone: "wait",
-            message: "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit.",
+            message: stoppedPartway(outcome) ? "Apply Pilot stopped partway because the form changed. Check every field, fill in the rest yourself, then press Submit." : `${UNRECORDED_FILL} Submit.`,
             leftForYou: Object.freeze(labels(left)),
             writtenByApplyPilot: written,
             saveOnce

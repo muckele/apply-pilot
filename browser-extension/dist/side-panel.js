@@ -66,10 +66,11 @@
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
+  var UNRECORDED_FILL = "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press";
   var COMPLETABLE_RUN_STATES = /* @__PURE__ */ new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
   function runStateOf(state) {
     const outcome = state.outcome;
-    if (outcome?.phase === "FILLED") return "READY_FOR_USER_SUBMISSION";
+    if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
     if (outcome && "runState" in outcome) return outcome.runState;
     return state.run?.state ?? null;
   }
@@ -232,6 +233,8 @@
       case "FILLED":
         if (stoppedPartway(outcome)) {
           message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
+        } else if (outcome?.phase === "FILLED" && outcome.unrecorded) {
+          message = `${UNRECORDED_FILL} the employer's Submit.`;
         } else {
           tone = "ok";
           message = leftForYou.length ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.` : "Filled. Check the form, then press the employer's Submit.";

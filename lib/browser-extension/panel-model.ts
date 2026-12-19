@@ -69,13 +69,16 @@ export function stoppedPartway(outcome: FillOutcome | null): boolean {
   return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
 }
 
+// The form was filled, but the server never confirmed the record of it (fill-session.ts).
+export const UNRECORDED_FILL = "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press";
+
 // The run states the server completes from (state-machine.ts; a test keeps the two in step).
 const COMPLETABLE_RUN_STATES: ReadonlySet<string> = new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
 
 // The run's last known state on the server. A recorded Fill leaves it ready for the user's answer.
 function runStateOf(state: ExtensionTabState): string | null {
   const outcome = state.outcome;
-  if (outcome?.phase === "FILLED") return "READY_FOR_USER_SUBMISSION";
+  if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
   if (outcome && "runState" in outcome) return outcome.runState;
   return state.run?.state ?? null;
 }
@@ -275,6 +278,8 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
     case "FILLED":
       if (stoppedPartway(outcome)) {
         message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
+      } else if (outcome?.phase === "FILLED" && outcome.unrecorded) {
+        message = `${UNRECORDED_FILL} the employer's Submit.`;
       } else {
         tone = "ok";
         message = leftForYou.length
