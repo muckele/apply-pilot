@@ -1568,10 +1568,10 @@ function installProtectedBrowserWorld(input: Readonly<{
         if (leverCardTitles.has(card)) return leverCardTitles.get(card);
         const title = unlessTooLong(() => {
           let words: string | null = null;
-          visitElements(card, false, (element) => {
-            if (element.getAttribute("data-qa") !== "card-name") return;
+          for (const element of card.querySelectorAll('[data-qa="card-name"]')) {
+            charge(context);
             words = appendJoinedText(words, boundedElementText(element, limits.text.formOrSection), limits.text.formOrSection);
-          });
+          }
           return words;
         });
         leverCardTitles.set(card, title);
@@ -1621,10 +1621,11 @@ function installProtectedBrowserWorld(input: Readonly<{
         const radioNames = new Set<string>();
         const checkboxNames = new Set<string>();
         let clear = true;
-        visitElements(box, false, (element) => {
+        // Not a dropdown's options: a list of schools has thousands, and the walk over the whole
+        // page has already counted each one.
+        const visitShown = [(element: Element): void => {
           if (element.classList.contains("application-question")) clear = false;
           if (element.classList.contains("application-label")) labels.push(element);
-          if (element instanceof HTMLOptionElement) return;
           if (!isNativeControl(element)) {
             worded.push(element);
             // Something to answer that isn't a browser's own control is still something the box shows.
@@ -1641,7 +1642,11 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (kind !== "radio" && kind !== "checkbox") return;
           const name = groupingName(element as HTMLInputElement);
           if (name) (kind === "radio" ? radioNames : checkboxNames).add(name);
-        });
+        }][0];
+        for (const element of box.querySelectorAll("*:not(option)")) {
+          charge(context);
+          visitShown(element);
+        }
         if (!clear || labels.length !== 1 || !isVisible(labels[0])) return null;
         const label = labels[0];
         visitElements(label, false, (element) => {
