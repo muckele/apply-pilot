@@ -35,7 +35,9 @@ test("classifier exports the complete closed V1 value sets and version", () => {
   // Version 4: QA-2c reads a combined "Resume/CV" upload label as the résumé.
   // Version 5: the location typeahead's labels and format help.
   // Version 6: where the applicant will work from is their saved location.
-  assert.equal(CLASSIFIER_VERSION, 7);
+  // Version 7: the phone's Country picker.
+  // Version 8: a link asked for under a reference's heading is that person's.
+  assert.equal(CLASSIFIER_VERSION, 8);
   assert.deepEqual(APPLICATION_QUESTION_CLASSIFICATIONS, [
     "CONTACT",
     "PROFESSIONAL_LINK",
@@ -3350,4 +3352,13 @@ test("relocation, other people's places, offices and other meanings in the help 
     assert.notEqual(result.semanticFieldKey, "contact.location", `${question} | ${helpText}`);
     assert.notEqual(result.classification, "CONTACT", `${question} | ${helpText}`);
   }
+});
+
+test("a link asked for under a reference's heading is that person's, not the applicant's", () => {
+  for (const sectionHeading of ["Professional reference", "References", "Your second reference contact"]) {
+    for (const question of ["LinkedIn URL", "Personal website"]) {
+      assert.equal(classify(question, { sectionHeading }).permittedDisposition, "UNSUPPORTED", `${question} / ${sectionHeading}`);
+    }
+  }
+  assert.equal(classify("LinkedIn URL", { sectionHeading: "Links" }).permittedDisposition, "PROPOSABLE");
 });
