@@ -30,7 +30,23 @@ type Variant = {
   customInside?: boolean;
   shadowPanel?: boolean;
   hiddenPanel?: boolean;
+  textConsent?: boolean;
+  focusableNotice?: boolean;
+  editableNotice?: boolean;
 };
+
+// Beside the phone number, employers who text applicants show a notice in a read-only rich-text box
+// and a Yes/No choice with no fieldset, group role or question of its own (two public Ashby forms
+// refused whole for it, 2026-12-18).
+function textConsentHtml(options: Variant): string {
+  const notice = options.editableNotice ? `contenteditable="true"` : `contenteditable="false"${options.focusableNotice ? ` tabindex="0"` : ""}`;
+  const choice = (value: string, words: string) =>
+    `<label><input type="radio" name="communicationConsent" value="${value}"><div contenteditable="false" role="textbox" translate="no"><p>${words}</p></div></label>`;
+  return `<div><label for="q-phone">Phone Number</label><input id="q-phone" name="q-phone" type="tel" required>
+    <div><div ${notice} role="textbox" translate="no"><p>Check <strong>Yes</strong> or <strong>No</strong> to agree to text messages from Acme.</p>
+      <p>View our <a href="https://synthetic.example.test/privacy">Privacy Policy</a></p></div>
+      <div>${choice("given", "<strong>Yes</strong> - I consent to receiving text messages")}${choice("notGiven", "<strong>No</strong> - I do not consent to receiving text messages")}</div></div></div>`;
+}
 
 function ashbyShapedHtml(options: Variant = {}): string {
   return `<!doctype html><html><head><title>Synthetic Role @ Acme</title></head><body><div id="root">
@@ -46,6 +62,7 @@ function ashbyShapedHtml(options: Variant = {}): string {
       <div><label for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file"><button type="button">Upload File</button></div>
       <div><label for="q-why">Why this team?</label><textarea id="q-why" name="q-why" required></textarea></div>
       <div><label for="q-linkedin">LinkedIn</label><input id="q-linkedin" name="q-linkedin" type="text"></div>
+      ${options.textConsent ? textConsentHtml(options) : ""}
       ${options.radioOutside ? `<fieldset><legend>Authorized to work?</legend><label><input type="radio" name="q-auth" value="yes">Yes</label><label><input type="radio" name="q-auth" value="no">No</label></fieldset>` : ""}
       ${options.customInside ? `<synthetic-widget aria-label="Custom widget"></synthetic-widget>` : ""}
       <button type="submit" id="submit-application">Submit Application</button>
@@ -141,6 +158,30 @@ test("on Ashby's hosted page, the application panel is the form: it is read, and
   });
 });
 
+test("a text-message consent beside the phone number is left to the applicant, and the rest of the form still fills", async () => {
+  await withProtectedPage(ASHBY_URL, ashbyShapedHtml({ textConsent: true }), async ({ page, host, controller, unsafeCodes }) => {
+    const generation = await controller.inspect();
+    const normalized = buildNormalizedApplicationFormInspection({ authoritativeApplyHost: host, report: generation.inspectionReport });
+    const fields = normalized.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
+    const manual = fields.filter((field) => field.fieldType === "UNSUPPORTED");
+    assert.deepEqual(manual.map((field) => [field.question, field.unsupportedReason, field.permittedDisposition, field.choices.length]),
+      [[null, "UNSUPPORTED_CONTROL", "UNSUPPORTED", 0]]);
+    const phone = fields.find((field) => field.question === "Phone Number");
+    assert.ok(phone);
+    const approved = {
+      normalizedFieldKey: phone.normalizedFieldKey,
+      fieldFingerprint: phone.fieldFingerprint,
+      fieldType: phone.fieldType as "TEL",
+      proposal: { kind: "SCALAR" as const, value: "+1 555 0100" }
+    };
+    controller.assertAcquiredFillAuthority(generation.generationId, { formFingerprint: normalized.formFingerprint, fields: [approved] });
+    assert.equal((await controller.writeApprovedField(generation.generationId, approved)).status, "FILLED");
+    assert.equal(await page.locator("#q-phone").inputValue(), approved.proposal.value);
+    assert.equal(await page.locator("input[type=radio]:checked").count(), 0);
+    assert.deepEqual(unsafeCodes, []);
+  });
+});
+
 test("the same panel on any other host still needs a real form", async () => {
   await withProtectedPage(OTHER_URL, ashbyShapedHtml(), async ({ controller }) => {
     await assert.rejects(controller.inspect(), refusedAsUnmatched);
@@ -150,6 +191,7 @@ test("the same panel on any other host still needs a real form", async () => {
 test("on Ashby's host, anything beyond one plain panel holding every field still stops reading", async () => {
   const variants: Variant[] = [
     { outsideField: true }, { secondPanel: true }, { nativeForm: true }, { radioOutside: true },
+    { textConsent: true, editableNotice: true }, { textConsent: true, focusableNotice: true },
     { customInside: true }, { shadowPanel: true }, { hiddenPanel: true }
   ];
   for (const variant of variants) {

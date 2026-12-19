@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { parseJobApplicationTarget } from "@/lib/application-runs/host-policy";
+import { isHostAllowedForExecution, isHostBlocked, parseJobApplicationTarget } from "@/lib/application-runs/host-policy";
 import { isExactRunTarget } from "@/lib/browser-extension/targets";
 
 // Greenhouse lists some employers' jobs at boards.greenhouse.io and redirects each to the same
@@ -28,4 +28,15 @@ test("every other address is kept exactly as listed", () => {
     "https://jobs.lever.co/synthetic-co/11111111-2222-3333-4444-555555555555/apply"
   ]) assert.equal(parseJobApplicationTarget(url)?.url.toString(), url);
   assert.equal(parseJobApplicationTarget("http://boards.greenhouse.io/synthetic-co/jobs/1"), null);
+});
+
+test("blocking either Greenhouse address blocks the form, whichever one the job lists", () => {
+  for (const blocked of ["boards.greenhouse.io", "job-boards.greenhouse.io"]) {
+    const policy = { allowedHosts: ["greenhouse.io"], blockedHosts: [blocked] };
+    for (const host of ["boards.greenhouse.io", "job-boards.greenhouse.io"]) {
+      assert.equal(isHostBlocked(host, policy), true, `${host} with ${blocked} blocked`);
+      assert.equal(isHostAllowedForExecution(host, policy), false);
+    }
+  }
+  assert.equal(isHostBlocked("job-boards.greenhouse.io", { blockedHosts: ["jobs.lever.co"] }), false);
 });

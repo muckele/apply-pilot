@@ -133,7 +133,12 @@ export type HostPolicy = {
 
 export function isHostBlocked(host: string, policy: Pick<HostPolicy, "blockedHosts">): boolean {
   const normalizedHost = normalizeHostname(host);
-  return isProhibitedJobBoardHost(normalizedHost) || isHostInPolicyList(normalizedHost, policy.blockedHosts);
+  // Greenhouse's two addresses open the same form, so blocking either one blocks both.
+  const addresses = normalizedHost === RETIRED_GREENHOUSE_HOST || normalizedHost === CURRENT_GREENHOUSE_HOST
+    ? [RETIRED_GREENHOUSE_HOST, CURRENT_GREENHOUSE_HOST]
+    : [normalizedHost];
+  return addresses.some((address) =>
+    isProhibitedJobBoardHost(address) || isHostInPolicyList(address, policy.blockedHosts));
 }
 
 export function isHostAllowedForExecution(host: string, policy: HostPolicy): boolean {

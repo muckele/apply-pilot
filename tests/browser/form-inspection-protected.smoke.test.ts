@@ -1634,6 +1634,40 @@ test("represented forms enforce the four-form ceiling across native and custom e
   }
 });
 
+// Okta and Robinhood ask a Greenhouse question of 585 to 745 characters, and Ramp one of over 500 on
+// Ashby (2026-12-18). Each used to refuse the whole form.
+test("a question longer than a reading may hold is left to the applicant, without its words, and the rest is read", async () => {
+  const long = (start: string) => `${start} ${"notice ".repeat(90)}`;
+  const fixture = await protectedFixture(`<!doctype html><body><form aria-label="Application">
+    <label for="first">First Name</label><input id="first" type="text">
+    <label for="long-a">${long("First long question")}</label><input id="long-a" type="text" required>
+    <label for="long-b">${long("Second long question")}</label><select id="long-b"><option>Yes</option><option>No</option></select>
+    <label><input type="checkbox" id="long-c">${long("I certify this long statement")}</label>
+    <label for="why">Why this team?</label><textarea id="why"></textarea>
+  </form></body>`);
+  try {
+    const extraction = await fixture.session.extractApplicationForm();
+    assert.deepEqual(
+      extraction.report.forms[0].sections[0].fields.map((field) => [field.question, field.fieldType, field.unsupportedReason, field.required]),
+      [
+        ["First Name", "TEXT", null, false],
+        [null, "UNSUPPORTED", "UNSUPPORTED_CONTROL", true],
+        [null, "UNSUPPORTED", "UNSUPPORTED_CONTROL", false],
+        [null, "UNSUPPORTED", "UNSUPPORTED_CONTROL", false],
+        ["Why this team?", "TEXTAREA", null, false]
+      ]
+    );
+    const normalized = buildNormalizedApplicationFormInspection({
+      authoritativeApplyHost: "jobs.example.test",
+      report: extraction.report
+    });
+    assert.ok(!JSON.stringify(normalized.snapshot).includes("notice notice"));
+    await extraction.dispose();
+  } finally {
+    await closeFixture(fixture);
+  }
+});
+
 test("ordinary defined custom decorations without relevant control semantics remain supported", async () => {
   const fixture = await protectedFixture(`<!doctype html><body>
     <form aria-label="Application">
