@@ -149,6 +149,49 @@ test("what a card says above its questions counts for each of them", async () =>
   assert.deepEqual(long.fields.map((field) => field.type), ["UNSUPPORTED"]);
 });
 
+test("words an employer puts elsewhere in a card still reach its questions, and nothing typed does", async () => {
+  const card = (inner: string) => `<div data-qa="additional-cards"><h4 data-qa="card-name">A few questions</h4>${inner}</div>`;
+  const asked = `<ul>${question("Email address", '<input type="text" name="a">')}</ul>`;
+  const words = "Details of your professional reference";
+  for (const inner of [
+    `<ul><li class="application-question"><div class="application-label">${words}</div></li></ul>${asked}`,
+    `<label>${words}</label>${asked}`,
+    `<fieldset><p>${words}</p></fieldset>${asked}`
+  ]) {
+    const { fields } = await read(card(inner));
+    assert.deepEqual(fields.map((field) => [field.help, field.can === "PROPOSABLE"]), [[words, false]], inner);
+  }
+  for (const typed of [
+    '<div contenteditable="true" style="min-height:20px">My private words</div>',
+    '<div role="combobox" tabindex="0">My private words</div>',
+    '<div role="textbox" tabindex="0">My private words</div>',
+    '<label>Notes <textarea name="n">My private words</textarea></label>'
+  ]) {
+    assert.doesNotMatch(JSON.stringify(await read(card(typed + asked))), /private/u, typed);
+  }
+});
+
+test("a legend around a whole card and the card's own title both head its questions", async () => {
+  for (const [legend, title] of [["Professional reference", "Contact details"], ["Contact details", "Professional reference"]]) {
+    const { fields } = await read(`<fieldset><legend>${legend}</legend>${card(title, question("Email address", '<input type="text" name="a">'))}</fieldset>`);
+    assert.equal(fields.length, 1);
+    assert.equal(fields[0].heading, `${legend} ${title}`);
+    assert.notEqual(fields[0].can, "PROPOSABLE");
+  }
+});
+
+test("one label over several fields, or several labels in one box, is the applicant's to sort out", async () => {
+  const several = question("Your reference's contact details",
+    '<input type="text" name="a" aria-label="Email address"><input type="text" name="b" aria-label="Phone">');
+  const labels = `<li class="application-question"><div class="application-label">Your reference</div><div class="application-label">Email address</div><input type="text" name="a" aria-label="Email address"></li>`;
+  for (const inner of [several, labels]) {
+    const { error, fields } = await read(inner + question("Full name", '<input type="text" name="name">'));
+    assert.equal(error, null);
+    assert.ok(fields.every((field) => field.question === "Full name" || field.type === "UNSUPPORTED"), JSON.stringify(fields));
+    assert.deepEqual(fields.filter((field) => field.question === "Full name").map((field) => field.can), ["PROPOSABLE"]);
+  }
+});
+
 test("choices grouped under their own legend are read by that legend", async () => {
   const { fields } = await read(question("Are you legally authorized to work in the United States?",
     `<fieldset><legend>Is your manager a citizen?</legend><ul>${choice("a", "Yes")}${choice("a", "No")}</ul></fieldset>`));

@@ -1593,10 +1593,23 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           return words;
         });
-        const asked = '.application-question, [data-qa="card-name"], label, fieldset, select, textarea';
-        const intro = unlessTooLong(() => looseWords(
-          [card, ...card.querySelectorAll(`*:not(:is(${asked}), :is(${asked}) *)`)], null
-        ));
+        // Not a question's own words, which its field reads, nor any place the applicant types in.
+        const intro = unlessTooLong(() => {
+          const own: Element[] = [card];
+          for (const element of own) {
+            for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
+              charge(context);
+              if (
+                child.matches('[data-qa="card-name"], legend, select, textarea, label[for]') ||
+                (child.matches(".application-question, label") && child.querySelector("input, select, textarea") !== null) ||
+                (child instanceof HTMLElement && meteredContentEditable(context, child)) ||
+                roleTokens(context, child).some((role) => applicantCurrentTextRoles.has(role))
+              ) continue;
+              own.push(child);
+            }
+          }
+          return looseWords(own, null);
+        });
         const words = { title, intro };
         leverCards.set(card, words);
         return words;
@@ -1608,18 +1621,25 @@ function installProtectedBrowserWorld(input: Readonly<{
         const { title, intro } = leverCardWords(card);
         return title === undefined || intro === undefined;
       }][0];
-      const sectionFor = [(control: Element, form: HTMLFormElement | HTMLDivElement): Element | null =>
-        nearestSection(control, form) ?? leverCard(control, form)][0];
+      // The nearer of the two: a fieldset around a whole card doesn't hide the card's title.
+      const sectionFor = [(control: Element, form: HTMLFormElement | HTMLDivElement): Element | null => {
+        const fieldset = nearestSection(control, form);
+        const card = leverCard(control, form);
+        return card !== null && (fieldset === null || fieldset.contains(card)) ? card : fieldset;
+      }][0];
       const sectionHeading = [(section: Element | null, form: HTMLFormElement | HTMLDivElement): string | null => {
-        if (section === null) return null;
-        if (!(section instanceof HTMLFieldSetElement)) return leverCardWords(section).title ?? null;
-        const legend = directLegend(section);
-        const card = leverCard(section, form);
-        return appendJoinedText(
-          card === null ? null : leverCardWords(card).title ?? null,
-          legend ? boundedElementText(legend, limits.text.formOrSection) : null,
-          limits.text.formOrSection
-        );
+        let heading: string | null = null;
+        // On Lever every legend and card title around the question counts, the outermost first: any of
+        // them may say whose details it asks for.
+        for (let at = section; at !== null; at = leverPage ? sectionFor(at, form) : null) {
+          charge(context);
+          const legend = at instanceof HTMLFieldSetElement ? directLegend(at) : null;
+          const words = at instanceof HTMLFieldSetElement
+            ? (legend ? boundedElementText(legend, limits.text.formOrSection) : null)
+            : leverCardWords(at).title ?? null;
+          heading = appendJoinedText(words, heading, limits.text.formOrSection);
+        }
+        return heading;
       }][0];
       // react-select hides its own input (opacity 0) while it shows a chosen value, and a dropdown
       // that can't be typed into always has a hidden dummy input. Such a dropdown is shown when its
@@ -1678,8 +1698,15 @@ function installProtectedBrowserWorld(input: Readonly<{
           charge(context);
           visitShown(element);
         }
-        if (!clear || labels.length !== 1 || !isVisible(labels[0])) return null;
+        if (!clear || labels.length === 0 || (labels.length === 1 && !isVisible(labels[0]))) return null;
         const label = labels[0];
+        // Two labels: which one asks is the applicant's to see.
+        if (labels.length > 1) {
+          return {
+            box, label, text: "", required: false, note: null, leave: true,
+            shown, radioNames: radioNames.size, checkboxNames: checkboxNames.size
+          };
+        }
         visitElements(label, false, (element) => {
           if (isNativeControl(element)) clear = false;
         });
@@ -1748,7 +1775,8 @@ function installProtectedBrowserWorld(input: Readonly<{
           if (group !== null && box.contains(group)) return null;
           return (kind === "radio" ? read.radioNames : read.checkboxNames) <= 1 ? read : null;
         }
-        if (read.shown.length !== 1 || read.shown[0] !== control) return null;
+        // One label over several fields: it may say whose they are, whatever each is named.
+        if (read.shown.length !== 1 || read.shown[0] !== control) return { ...read, leave: true };
         const name = ownName(control, read.label);
         if (name === null) return read;
         // Two different names ("Your reference's email", "Email address"): either may say whose it is.
