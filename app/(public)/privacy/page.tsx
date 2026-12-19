@@ -64,7 +64,7 @@ export default function PrivacyPage() {
         The extension signs in with your Apply Pilot session and gets an access token that lasts 8 hours. The
         token and the form you are working on are kept in Chrome&apos;s session storage, which Chrome clears when
         you close it. The extension also remembers the address of Apply Pilot. We keep only a scrambled copy (a hash)
-        of the token. You can cut off a browser at any time in Settings, under Integrations.
+        of the token. To stop a browser, sign out of Apply Pilot in it, then revoke it in Settings, under Integrations.
       </p>
       <p>
         Apply Pilot&apos;s use of information received from Google APIs, including Chrome APIs, follows the{" "}
