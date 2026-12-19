@@ -1368,11 +1368,14 @@ function installProtectedBrowserWorld(input: Readonly<{
           charge(context);
           visit(root);
         }
-        // Elements only: a list of thousands of options is read without a step for each one's text.
-        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ELEMENT);
+        const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL);
         for (let node = walker.nextNode(); node; node = walker.nextNode()) {
           charge(context);
           if (node instanceof Element) visit(node);
+          // An option that holds one piece of text is one step, not two: a school list can have
+          // thousands. Anything else inside an option is walked as usual.
+          const only = node instanceof HTMLOptionElement ? node.firstChild : null;
+          if (only !== null && only.nodeType === 3 && only.nextSibling === null) walker.currentNode = only;
         }
       }][0];
       const obviousInteractionRoles = new Set([
@@ -1476,19 +1479,35 @@ function installProtectedBrowserWorld(input: Readonly<{
         }
         return null;
       }][0];
+      // Each <label for> with the control it names, worked out once per reading, after the walk that
+      // found every label: asking every label again for every field spent most of a long form's
+      // work budget (Stripe and Coinbase, 2026-12-18).
+      let labelsByControl: Map<Element, HTMLLabelElement[]> | null = null;
+      const explicitLabelsOf = [(control: Element): readonly HTMLLabelElement[] => {
+        if (labelsByControl === null) {
+          labelsByControl = new Map<Element, HTMLLabelElement[]>();
+          for (const label of documentLabels) {
+            charge(context);
+            const named = label.hasAttribute("for") ? meteredNativeLabelControl(context, label) : null;
+            if (named === null) continue;
+            const labels = labelsByControl.get(named);
+            if (labels) labels.push(label);
+            else labelsByControl.set(named, [label]);
+          }
+        }
+        return labelsByControl.get(control) ?? [];
+      }][0];
       const questionFor = [(control: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): string | null => {
         nativeLabelControls.add(control);
         let explicit: string | null = null;
-        for (const label of documentLabels) {
+        for (const label of explicitLabelsOf(control)) {
           charge(context);
-          if (label.hasAttribute("for") && meteredNativeLabelControl(context, label) === control) {
-            nativeLabels.add(label);
-            explicit = appendJoinedText(
-              explicit,
-              boundedElementText(label, limits.text.question),
-              limits.text.question
-            );
-          }
+          nativeLabels.add(label);
+          explicit = appendJoinedText(
+            explicit,
+            boundedElementText(label, limits.text.question),
+            limits.text.question
+          );
         }
         if (explicit) return explicit;
         const wrapper = wrappingLabel(control);
@@ -2143,6 +2162,25 @@ function installProtectedBrowserWorld(input: Readonly<{
           totalChoices += count;
         }][0];
 
+        // A question longer than a reading may hold (a legal notice, say) is the applicant's to read
+        // and answer: reported without its words, never written, and no reason to refuse the rest
+        // of the form. Any other failure, a spent work budget included, still stops the reading.
+        const leavesLongQuestion = [(source: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement): boolean => {
+          if (leverQuestion(source, form) !== null) return false;
+          try {
+            questionFor(source);
+            return false;
+          } catch (error) {
+            if (!(error instanceof NativeError) || error.message !== safeErrorPrefix + "FORM_INSPECTION_OVERSIZE") throw error;
+          }
+          addField({
+            field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", reportedRequired(context, source)),
+            control: source,
+            choices: [],
+            section: nearestSection(source, form)
+          });
+          return true;
+        }][0];
         for (const source of documentElements) {
           charge(context);
           const includedNative = isNativeControl(source) && nativeControlSet.has(source);
@@ -2160,6 +2198,10 @@ function installProtectedBrowserWorld(input: Readonly<{
             addField({ field, control: source, choices: [], section: nearestSection(source, form) });
             continue;
           }
+
+          // A radio's or a grouped checkbox's label is a choice, judged with its group below.
+          const sourceKind = source instanceof HTMLInputElement ? inputKind(source) : "";
+          if (sourceKind !== "radio" && sourceKind !== "checkbox" && leavesLongQuestion(source)) continue;
 
           if (source instanceof NativeHTMLInputElement && isNativeCustomCombobox(context, source)) {
             // A react-select dropdown: a text field marked as one, while closed (or while Fill
@@ -2254,6 +2296,22 @@ function installProtectedBrowserWorld(input: Readonly<{
             if (!name) fail("FORM_STRUCTURE_UNSUPPORTED");
             const lever = leverQuestion(source, form);
             const boundary = lever?.box ?? groupBoundary(source, form);
+            if (!boundary && form === implicitForm) {
+              // Ashby's consent to text messages is a Yes/No with no group and no question (Vanta
+              // and Ramp, 2026-12-18). It is the applicant's to give: never written, and no reason
+              // to refuse the rest of the form.
+              for (const member of visibleRadios) {
+                charge(context);
+                if (groupingName(member) === name) consumed.add(member);
+              }
+              addField({
+                field: unsupportedField(null, null, "UNSUPPORTED_CONTROL", false),
+                control: source,
+                choices: [],
+                section: null
+              });
+              continue;
+            }
             if (!boundary) fail("FORM_STRUCTURE_UNSUPPORTED");
             const sameName: HTMLInputElement[] = [];
             for (const member of visibleRadios) {
@@ -2373,7 +2431,7 @@ function installProtectedBrowserWorld(input: Readonly<{
               });
               continue;
             }
-            if (isEffectivelyDisabled(source)) continue;
+            if (isEffectivelyDisabled(source) || leavesLongQuestion(source)) continue;
             // A lone Lever checkbox is its question and its own words together.
             const ownWords = questionFor(source);
             const bothTexts = lever === null || ownWords === null || ownWords.includes(lever.text)
@@ -2590,6 +2648,15 @@ function installProtectedBrowserWorld(input: Readonly<{
           }
           return false;
         }][0];
+        // Ashby shows notices in its rich-text box switched to read-only: nothing to type in or
+        // focus, only words. Everything inside it is still checked on its own.
+        const isReadOnlyNotice = [(element: Element): boolean => {
+          if (implicitForm === null || !(element instanceof HTMLDivElement)) return false;
+          const roles = roleTokens(context, element);
+          return roles.length === 1 && roles[0] === "textbox" &&
+            element.getAttribute("contenteditable") === "false" &&
+            !meteredContentEditable(context, element) && element.tabIndex < 0;
+        }][0];
         for (const root of completenessRoots) {
           charge(context);
           visitElements(root, true, (element) => {
@@ -2620,6 +2687,7 @@ function installProtectedBrowserWorld(input: Readonly<{
             assertInspectableCustomElement(element);
             if (
               isObviousInteraction(element) &&
+              !isReadOnlyNotice(element) &&
               !isOrdinaryFormAction(element) &&
               !isTypeaheadSuggestion(element)
             ) {
