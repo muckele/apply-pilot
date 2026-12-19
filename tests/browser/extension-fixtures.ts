@@ -2,7 +2,7 @@
 // hypothetical; no vendor markup or real applicant data was copied. Each page counts every way
 // it could be submitted, in its own (main) world.
 
-const INSTRUMENTATION = `<script>
+export const INSTRUMENTATION = `<script>
   window.__submitEvents = 0;
   window.__submitClicks = 0;
   window.__formSubmitCalls = 0;
