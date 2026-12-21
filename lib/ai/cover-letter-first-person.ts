@@ -92,8 +92,9 @@ const namesMany = (word: string) => {
 };
 
 // Whether these words open with what the applicant worked on: "30 patients a day", "the weekly
-// schedule", "product videos".
-function opensWithObject(verb: string, words: readonly string[]) {
+// schedule", "product videos". With noBare, things with no number, amount or "the" before them
+// ("product videos") don't show it, unless they are patients, residents or vital signs.
+function opensWithObject(verb: string, words: readonly string[], noBare = false) {
   const listed = WORKED_ON_VERBS.has(verb);
   // "set up 40 booths", "took over the night shift", "answered promptly all calls".
   let rest = /^(?:up|out|\p{L}+ly)$/iu.test(words[0] ?? "") || (verb === "took" && words[0] === "over") ? words.slice(1) : words;
@@ -118,7 +119,7 @@ function opensWithObject(verb: string, words: readonly string[]) {
   // "Trained all stations" is as often what the applicant learned.
   if (verb === "trained" && !PEOPLE.test(bare(phrase.at(-1)!.split("/")[0]!))) return false;
   if (pointedAt) return listed && !ONLY_COUNTED.has(verb);
-  return (counted || listed) && namesMany(phrase.at(-1)!);
+  return (counted || (listed && (!noBare || /(?:^|\s)(?:patients|residents|vital signs)$/u.test(phrase.map(bare).join(" "))))) && namesMany(phrase.at(-1)!);
 }
 
 // Verbs résumés use in the passive before a preposition ("Recognized for …", "Promoted to …"). With
@@ -193,14 +194,55 @@ function didIt([first = "", ...rest]: readonly string[]): boolean {
 }
 
 // Present work an I already in the letter may stand before ("I configure software workflows …") when
-// the fact is from a current role, on the same evidence as the past form. Only words seldom used as
-// the name of a thing: "Record profits", "Train crews", "Weigh stations" and "Intern at …" start like
-// work.
+// the fact is from a current role. These words are seldom the name of a thing, so they need only the
+// evidence the past form needs.
 const PRESENT_WORK = new Set((
-  "adjust assess calculate calibrate compose configure diagnose disinfect educate encourage enforce enroll ensure explain fabricate finalize gather greet inspect instruct interpret " +
-  "obtain persuade procure proofread replace retrieve sanitize sterilize transcribe vaccinate verify"
+  "adjust assess attend bathe calculate calibrate communicate compose configure diagnose disinfect dispense educate encourage enforce enroll ensure explain fabricate finalize gather greet inspect instruct interact interpret " +
+  "liaise obtain participate persuade procure proofread remove renovate replace respond restore retrieve sanitize send specialize speak sterilize submit transcribe vaccinate verify"
 ).split(" "));
-const pastOf = (word: string) => word.endsWith("y") ? `${word.slice(0, -1)}ied` : `${word}${word.endsWith("e") ? "d" : "ed"}`;
+// Refuses what may be the name of a program or an event ("Fill the Boot volunteer", "Care for Kids"): a
+// capitalized word, unless a plural comes right after it ("the Salesforce records", "Alzheimer's
+// patients"). The PRESENT_WORK verbs and "travel to" don't need it.
+const notNamed = (things: string) => `(?!(?:(?:the|an?|our)\\s+)?\\p{Lu}\\p{Ll}+(?:['’]s)?(?![\\p{Ll}'’-]|\\s+(?:and\\s+\\p{L}+\\s+)?${things}\\b))`;
+const NOT_NAMED = new RegExp(`^${notNamed("\\p{Ll}+s")}`, "u");
+// Live test 2026-12-19: "I care for about 25 patients a day" lost its I. What must follow these verbs to
+// show work by itself: "Care plans", "Travel nurse" and "Assist manager with 10 years …" name things.
+const SHOWS_PRESENT_WORK = new Map([
+  ["assist", new RegExp(`^${notNamed("\\p{Ll}+s")}(?:\\S+\\s+){0,4}with\\s+(?!(?:over\\s+)?\\d+\\+?\\s+y(?:ea)?rs?\\b)`, "u")],
+  ["care", new RegExp(`^for\\s+${notNamed("(?:adults|clients|families|members|patients|residents|veterans)")}`, "u")],
+  ["draw", /^blood\b/u], ["take", /^care\s+of\s/u], ["travel", /^(?:between|to)\s/u]
+]);
+// Words in -ly that describe a thing before those verbs: "Daily care for 8 residents", "Elderly care".
+const NOT_HOW = new Set("biweekly daily early elderly family friendly hourly monthly nightly quarterly weekly yearly".split(" "));
+// These open names and records too ("Grade 5 students", "Type two diabetes", "Record $2M quarter"), so
+// they need "the", "all" or the like after them, or vital signs.
+const OPENS_A_NAME = new Set("code film form grade nurse plant plate record study type".split(" "));
+const IRREGULAR_PAST = new Map(Object.entries({
+  draw: "drew", give: "gave", keep: "kept", make: "made", meet: "met", send: "sent", speak: "spoke", sweep: "swept", take: "took", troubleshoot: "troubleshot"
+}));
+const pastOf = (word: string) => {
+  const regular = word.endsWith("y") && !/[aeo]y$/u.test(word) ? `${word.slice(0, -1)}ied` : `${word}${word.endsWith("e") ? "d" : "ed"}`;
+  return IRREGULAR_PAST.get(word) ?? [regular, `${word}${word.at(-1)}ed`].find((past) => WORKED_ON_VERBS.has(past)) ?? regular;
+};
+
+// Verbs seen after "and" that are on no list above.
+const ALSO_WORK = new Set("demonstrate enter feed put seat set".split(" "));
+
+// Whether the words after this present verb show that the applicant does it.
+function doesIt([first = "", ...rest]: readonly string[]): boolean {
+  const verb = bare(first), past = pastOf(verb), after = rest.join(" ");
+  if (/[,;:.!?]$/u.test(first)) return false;
+  if (SHOWS_PRESENT_WORK.get(verb)?.test(after)) return true;
+  // "Inspect and repair pumps", not "Assess and care plans".
+  const second = /^(?:and|&)$/iu.test(rest[0] ?? "") ? bare(rest[1] ?? "") : "";
+  if (second && !isActiveCoverVerb(second) && !WORKED_ON_VERBS.has(pastOf(second)) && !ALSO_WORK.has(second)) return false;
+  const object = second ? rest.slice(2) : rest;
+  if (PRESENT_WORK.has(verb)) return didIt([past, ...second ? ["and", pastOf(second)] : [], ...object]);
+  // "Treat 30 patients a day", "Open the store on weekends"; not "Plant 1" or "Grade A beef".
+  if (!WORKED_ON_VERBS.has(past) || !NOT_NAMED.test(after) || /^(?:1|A)\s/u.test(after)) return false;
+  if (OPENS_A_NAME.has(verb) && !POINTED_AT.has(bare(rest[0] ?? "")) && !/^vital signs\b/u.test(after)) return false;
+  return opensWithObject(past, object, !/^(?:give|keep|take)$/u.test(verb));
+}
 
 // The words after an added I: an active verb (one -ly adverb may come first), "was" before a
 // passive participle, or am/have/had/"do not", whose own placement the claim grammar checks.
@@ -212,7 +254,7 @@ function verbFollowsI(words: readonly string[], present: boolean) {
   if (first === "am" || first === "have" || first === "had") return true;
   if (first === "do" || first === "does") return second === "not";
   return (isActiveCoverVerb(first) || didIt(words.slice(adverb)) ||
-    (present && PRESENT_WORK.has(first) && didIt([pastOf(first), ...words.slice(adverb + 1)]))) && second !== "by";
+    (present && (doesIt(words) || (adverb > 0 && !(NOT_HOW.has(all[0]!) && SHOWS_PRESENT_WORK.has(first)) && doesIt(words.slice(1)))))) && second !== "by";
 }
 
 // Whether the sentence has an I where the verb rule puts one: at its start or after up to three
