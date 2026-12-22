@@ -11,6 +11,7 @@ import { getCurrentApplicationRun, readAutomationPolicy } from "@/lib/applicatio
 import { checkApplyPage, type ApplyPageStatus } from "@/lib/apply-page/apply-page-check";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import { attachedDocumentState, type AttachedDocument } from "@/lib/apply-page/attached-documents";
+import { loadWrittenLimits, type WrittenLimits } from "@/lib/apply-page/load-written-limits";
 import { isPreparedAndUnfilled, preparedRunOutOfDate } from "@/lib/apply-page/prepared-run-currentness";
 import { buildReadyList, type ReadyLine } from "@/lib/apply-page/ready-list";
 import type { FitEstimateBasis } from "@/lib/jobs/fit-estimate";
@@ -204,15 +205,16 @@ async function loadFactsAndApplyPage(
 /**
  * The Apply page's server state: its progress, whether the account's policy requires a cover
  * letter (Prepare blocks without one), which is step 3's default for "Include a cover letter", and
- * step 4's ready list and run. Only this page checks that the employer's form page still answers
- * (jobApplyUrl is the job's own link, used until a run is prepared).
+ * step 4's ready list and run, and step 5's length limits once the run is filled. Only this page
+ * checks that the employer's form page still answers (jobApplyUrl is the job's own link, used until
+ * a run is prepared).
  */
 export async function loadApplyPageState(
   userId: string,
   detail: JobDetail,
   jobApplyUrl: string | null = null,
   checkPage: (url: string | null) => Promise<ApplyPageStatus> = checkApplyPage
-): Promise<{ progress: ApplyProgress; progressInput: ApplyProgressInput; coverLetterRequired: boolean; prepare: PrepareStepState }> {
+): Promise<{ progress: ApplyProgress; progressInput: ApplyProgressInput; coverLetterRequired: boolean; prepare: PrepareStepState; writtenLimits: WrittenLimits | null }> {
   const [facts, details] = await Promise.all([
     loadFactsAndApplyPage(userId, detail, jobApplyUrl, checkPage),
     loadApplicationDetails(userId)
@@ -230,5 +232,6 @@ export async function loadApplyPageState(
     applyPageGone,
     details
   });
-  return { progress, progressInput, coverLetterRequired: policy.coverLetterRequired, prepare };
+  const writtenLimits = run?.state === "READY_FOR_USER_SUBMISSION" ? await loadWrittenLimits(userId, run.id) : null;
+  return { progress, progressInput, coverLetterRequired: policy.coverLetterRequired, prepare, writtenLimits };
 }

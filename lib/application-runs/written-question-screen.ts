@@ -7,6 +7,7 @@ import {
   classifyApplicationQuestion,
   type ApplicationQuestionClassification
 } from "@/lib/application-runs/question-classification";
+import { statedLimit, type AnswerLimit } from "@/lib/application-runs/stated-limit";
 
 // Which questions on an employer's form QA-3 may draft (D039, Quick Apply spec §5). Plain code with
 // no AI in it, so both sides use the same screen: the Gemini request (lib/ai/written-answers.ts)
@@ -16,9 +17,11 @@ import {
 // Never drafted: work authorization, sponsorship, citizenship, salary, demographic, disability,
 // veteran, criminal-history and legal-attestation questions, anything the classifier excludes, and
 // questions answered from the user's own saved details. Those come only from the user's own saved
-// answers (spec §3 and §8, decision 1), or the user.
+// answers (spec §3 and §8, decision 1), or the user, and those saved answers never go to AI. Only a
+// saved experience answer does, when a drafted question names its skill (D041, written-answers.ts).
 
 export const WRITTEN_ANSWER_MAX_CHARS = 1_200;
+export const MAX_WRITTEN_QUESTIONS_PER_REQUEST = 8;
 
 export const WRITTEN_BY_APPLY_PILOT = Object.freeze({
   source: "APPLY_PILOT_AI_DRAFT",
@@ -145,7 +148,23 @@ function cleanText(value: string | null | undefined, maxChars: number) {
 
 export type ScreenedWrittenQuestion =
   | { kind: "refused"; reason: WrittenAnswerNoAnswerReason }
-  | { kind: "draftable"; question: string; helpText: string | null; maxChars: number };
+  | { kind: "draftable"; question: string; helpText: string | null; maxChars: number; maxWords: number | null };
+
+function smallest(...values: Array<number | null | undefined>) {
+  const limits = values.filter((value): value is number => typeof value === "number" && value > 0);
+  return limits.length ? Math.min(...limits) : null;
+}
+
+// The employer's own limit on an answer: the field's maxLength and any limit its question or help
+// text states, the smallest of each kind.
+export function writtenAnswerLimit(input: Pick<WrittenQuestion, "question" | "helpText" | "maxLength">): AnswerLimit {
+  const question = statedLimit(input.question);
+  const helpText = statedLimit(input.helpText);
+  return {
+    characters: smallest(input.maxLength, question.characters, helpText.characters),
+    words: smallest(question.words, helpText.words)
+  };
+}
 
 export function screenWrittenQuestion(input: WrittenQuestion): ScreenedWrittenQuestion {
   let question: string | null;
@@ -190,8 +209,14 @@ export function screenWrittenQuestion(input: WrittenQuestion): ScreenedWrittenQu
     return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
   }
   if (!isOpenQuestion(question, helpText)) return { kind: "refused", reason: "NOT_A_WRITTEN_QUESTION" };
-  const fieldLimit = typeof input.maxLength === "number" && input.maxLength > 0 ? input.maxLength : WRITTEN_ANSWER_MAX_CHARS;
-  return { kind: "draftable", question, helpText, maxChars: Math.min(fieldLimit, WRITTEN_ANSWER_MAX_CHARS) };
+  const limit = writtenAnswerLimit(input);
+  return {
+    kind: "draftable",
+    question,
+    helpText,
+    maxChars: Math.min(limit.characters ?? WRITTEN_ANSWER_MAX_CHARS, WRITTEN_ANSWER_MAX_CHARS),
+    maxWords: limit.words
+  };
 }
 
 // The same screen the request runs, for the answer packet to check again before it takes a draft.

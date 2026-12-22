@@ -31,6 +31,7 @@ import {
 } from "@/lib/jobs/current-job-match";
 import { assertKeptOwnerFactsClean, assertNewOwnerFactShape, assertOwnerFactClean } from "@/lib/jobs/owner-fact-cleanup";
 import { prisma } from "@/lib/prisma";
+import { keepAnswers, linesWritten } from "@/lib/saved-answers/keep";
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
 
@@ -359,9 +360,10 @@ export async function saveEvidenceSnapshot(
         );
       }
       const acceptedFactActions = normalizeAcceptedFactActions(input, acceptedFacts);
+      const earlierGaps = readReviewGaps(earlierReviewOutput);
       let effectiveFacts: AcceptedEvidenceFact[];
       try {
-        effectiveFacts = effectiveAcceptedFacts(review, acceptedFacts, acceptedFactActions, decisions, readReviewGaps(earlierReviewOutput));
+        effectiveFacts = effectiveAcceptedFacts(review, acceptedFacts, acceptedFactActions, decisions, earlierGaps);
       } catch (error) {
         if (error instanceof PublicApiError) throw error;
         throw evidenceError(
@@ -421,6 +423,16 @@ export async function saveEvidenceSnapshot(
           evidenceSnapshotGeneration: { increment: 1 }
         }
       });
+      // D041: what the user wrote here also goes to their saved answers, or neither is saved.
+      await keepAnswers(transaction, userId, linesWritten({
+        review,
+        decisions,
+        acceptedFacts,
+        actions: acceptedFactActions,
+        job,
+        analysisOutput: analysis.output,
+        requirementIdOf: (originGapId) => answeredRequirementId(originGapId, earlierGaps)
+      }));
       const invalidations = {
         assessmentIds: [analysis.id],
         resumeDocumentIds: application?.resumeVersionId ? [application.resumeVersionId] : [],

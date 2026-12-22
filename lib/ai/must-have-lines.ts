@@ -161,7 +161,8 @@ export function worthShowing(sentences: readonly string[], requirement: string) 
 // with nothing personal in it at all, an answer with nothing personal either, and work that speaks of
 // the requirement, or, for one that asks for experience, counts what was done.
 const PERSONAL_ANSWER = /\b(?:h-?1b|opt|cpt|ead|visa|green\s+card|citizen\p{L}*|passport|sponsor\p{L}*|residen\p{L}+|relocat\p{L}*|commut\p{L}*|travel(?:l?ed|l?ing)?|lived?|living|salary|looking\s+for|asking|available|availability|free|vaccinat\p{L}*|tested\s+(?:negative|positive)|raised\s+in|type\s+[12]|can\s+(?:start|begin|move|relocate)|fired|quit|leave|born|raised\s+(?:\S+\s+)?(?:kids|children|boys|girls|sons|daughters)|phone|email|call\s+me)\b|\d{3}[-.\s]\d{4}\b|@|\bmy\s+(?:own\s+)?(?:wife|husband|partner|kids?|children|son|daughter|mom|dad|mother|father|family|health|back|knee)\b/iu;
-const COUNTS_YEARS_OF_IT = /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?(?:\d+\+?|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:years?|yrs?)['’]?\s+(?:as|of|in|with)\s|^\W*(?:I\s+)?was\s+an?\s+(?:\p{L}+\s+){1,4}for\s+\S+\s+(?:years?|yrs?)\b/iu;
+export const COUNTS_YEARS_OF_IT = /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?(?:\d+\+?|two|three|four|five|six|seven|eight|nine|ten|twelve)\s+(?:years?|yrs?)['’]?\s+(?:as|of|in|with)\s|^\W*(?:I\s+)?was\s+an?\s+(?:\p{L}+\s+){1,4}for\s+\S+\s+(?:years?|yrs?)\b/iu;
+export const STATES_ABILITY = /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:fluent|bilingual|native|certified|licensed)\b/iu;
 // A requirement that is only a name may be a place, so "I worked in Denver" for "Denver" stays out;
 // "I built 3 tools in Python" for "Python" doesn't.
 const ONLY_A_NAME = /^\P{L}*\p{Lu}[\p{L}.]*(?:[\s,/]+(?:(?:or|and)\s+)?\p{Lu}[\p{L}.]*){0,3}\P{L}*$/u;
@@ -169,7 +170,7 @@ const WAS_THERE = /^\W*(?:I(?:['’]ve|\s+have)?\s+)?(?:(?:also|previously)\s+)?
 export function worthKeepingAfterYes(sentence: string, requirement: string) {
   if ((ONLY_A_NAME.test(requirement) && WAS_THERE.test(sentence)) || PLACE_ONLY.test(requirement) || PERSONAL_WORDS.test(requirement) || PERSONAL_ANSWER.test(sentence) || !worthShowing([sentence], requirement)) return false;
   if (!speaksOf(requirement, sentence)) return ASKS_SKILL.test(requirement) && (COUNTS_YEARS_OF_IT.test(sentence) || (tellsOfWork(sentence) && COUNTS_THINGS.test(sentence)));
-  return tellsOfWork(sentence) || COUNTS_YEARS_OF_IT.test(sentence) || /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:fluent|bilingual|native|certified|licensed)\b/iu.test(sentence) ||
+  return tellsOfWork(sentence) || COUNTS_YEARS_OF_IT.test(sentence) || STATES_ABILITY.test(sentence) ||
     /^\W*(?:I\s+(?:have|['’]ve)\s+)?(?:(?:over|about|almost|nearly)\s+)?\d/iu.test(sentence) || (/\d/u.test(sentence) && speaksOf(requirement, sentence.trim().split(/\s+/u)[0] ?? ""));
 }
 

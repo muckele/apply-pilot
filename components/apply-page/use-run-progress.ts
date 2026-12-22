@@ -25,12 +25,17 @@ export function useRunProgress(runId: string | null, initial: RunProgress): RunP
       try {
         const response = await fetch(`/api/application-runs/${encodeURIComponent(runId)}`, { cache: "no-store" });
         if (!response.ok) return;
-        const body = (await response.json()) as { run?: { state?: unknown } };
+        const body = (await response.json()) as { run?: { state?: unknown; stateVersion?: unknown } };
         const state = body?.run?.state;
+        const stateVersion = body?.run?.stateVersion;
         if (!active || ticket !== latest || typeof state !== "string") return;
         setStored((previous) => ({
           runId,
-          run: { state, companionState: previous.runId === runId ? (previous.run?.companionState ?? null) : null }
+          run: {
+            state,
+            companionState: previous.runId === runId ? (previous.run?.companionState ?? null) : null,
+            ...(typeof stateVersion === "number" ? { stateVersion } : {})
+          }
         }));
       } catch {
         // Keep the last known value.

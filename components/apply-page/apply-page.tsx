@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 
 import { ApplyKit } from "@/components/apply-kit/apply-kit";
 import { JobDocumentWorkspace } from "@/components/job-document-workspace";
@@ -14,11 +15,13 @@ import { DocumentsStep } from "@/components/apply-page/documents-step";
 import { ExperienceStep } from "@/components/apply-page/experience-step";
 import { NowCard } from "@/components/apply-page/now-card";
 import { PrepareStep } from "@/components/apply-page/prepare-step";
+import { WrittenLimitsList } from "@/components/apply-page/written-limits";
 import type { ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
 import { useRunProgress } from "@/components/apply-page/use-run-progress";
 import { deriveApplyProgress, type ApplyProgress, type ApplyProgressInput } from "@/lib/apply-page/apply-progress";
 import type { PrepareStepState } from "@/lib/apply-page/load-apply-progress";
 import { APPLY_PAGE_GONE, APPLY_PAGE_GONE_WHY } from "@/lib/apply-page/apply-page-check";
+import type { WrittenLimits } from "@/lib/apply-page/load-written-limits";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 import type { buildDocumentCreationQuote } from "@/lib/jobs/document-creation-quote";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
@@ -43,6 +46,8 @@ export type ApplyPageProps = {
   /** The ticketed /apply-go link for the prepared run (null when the server can't sign one). */
   applyHref?: string | null;
   answeredYes?: boolean;
+  /** The filled form's length limits (null until the run is filled). */
+  writtenLimits?: WrittenLimits | null;
 };
 
 // A run the Apply Pilot browser works on: prepared and not finished. Step 5 keeps its start command
@@ -58,8 +63,14 @@ export function matchResultLine(fit: number, confidence: number | null): string 
   return `${head} ${letter === "B" ? B_GRADE_NOTE : NOT_A_GOOD_FIT}`;
 }
 
-export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, answeredYes = false }: ApplyPageProps) {
-  const [pendingFactChanges, setPendingFactChanges] = useState(false);
+export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, answeredYes = false, writtenLimits = null }: ApplyPageProps) {
+  // Saved answers aren't filled in once the application is recorded: a line nobody asked for would
+  // hold back the documents that were sent.
+  const savedAnswers = kit.canRecordApplied ? detail.savedAnswers : [];
+  // Saved answers step 2 fills in (D041) are unsaved lines from the first render on.
+  const [pendingFactChanges, setPendingFactChanges] = useState(
+    () => !detail.hasValidCurrentSnapshot && savedAnswers.some((answer) => answer.fit !== "none")
+  );
   // Pressing Apply also opens "Apply on my own", so the copy-and-paste answers are there without the extension.
   const [applyPressed, setApplyPressed] = useState(false);
   // "Did you apply?" waiting when the page loads (after step 5's Apply, on the next visit or another
@@ -70,6 +81,15 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
   const progress = progressInput && prepare.run ? deriveApplyProgress({ ...progressInput, run: liveRun }) : serverProgress;
   // The run's state as last read (the tab may have been away while the run moved on).
   const runState = liveRun?.state ?? prepare.run?.state ?? null;
+  // The length-limit list comes with the page: once the run is filled, or filled again, in the other
+  // tab, ask the server for it.
+  const router = useRouter();
+  const filled = runState === "READY_FOR_USER_SUBMISSION";
+  const filledVersion = filled ? liveRun?.stateVersion : undefined;
+  const shownVersion = writtenLimits?.stateVersion;
+  useEffect(() => {
+    if (filledVersion !== undefined && filledVersion !== shownVersion) router.refresh();
+  }, [filledVersion, shownVersion, router]);
   const scoreConfirm = useInPageConfirm();
   const hasDocuments = detail.resumeVersions.length > 0 || detail.coverLetters.length > 0;
   const jobId = detail.view.id;
@@ -120,6 +140,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             quote={tailorServer.quote}
             draftKey={experienceDraftKey(detail.draftUserKey, jobId)}
             generationAvailable={tailorServer.generationAvailable}
+            savedAnswers={savedAnswers}
             onPendingChanges={setPendingFactChanges}
           />
         ) : (
@@ -153,7 +174,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             <h2 id="documents-heading" tabIndex={-1} className="job-section-title">Review and edit</h2>
             <p className="job-card-copy">Read each document, edit anything you like, and download it. Your own edits are marked as yours; changed facts are flagged for you to confirm before export.</p>
             {pendingFactChanges ? (
-              <p role="status" className="job-message job-message-info">You&apos;ve written lines in step 2 that these documents don&apos;t include yet. Update your score, then write new versions to use them; export waits until then.</p>
+              <p role="status" className="job-message job-message-info">Step 2 has lines these documents don&apos;t include yet. Update your score, then write new versions to use them; export waits until then.</p>
             ) : null}
             <div className="application-review-workspace job-documents">
               <JobDocumentWorkspace resumeVersions={detail.resumeVersions} coverLetters={detail.coverLetters} evidenceInvalidated={pendingFactChanges} />
@@ -201,6 +222,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
         ) : (
           <p className="job-note">After Prepare, press Apply here.</p>
         )}
+        {filled && writtenLimits ? <WrittenLimitsList lines={writtenLimits.lines} /> : null}
       </section>
 
       {/* Open when it's the way to apply (from "Choose what I sent", without application automation, or

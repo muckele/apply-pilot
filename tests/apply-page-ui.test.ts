@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import React, { act } from "react";
+import { renderToString } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 
 import { ApplyPage, matchResultLine, type ApplyPageProps } from "@/components/apply-page/apply-page";
 import { loadApplyKitView, type ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
@@ -80,6 +82,7 @@ async function pageProps(overrides: PageOverrides = {}): Promise<ApplyPageProps>
     contacts: [],
     salaryTarget: null,
     evidenceReview: review(),
+    savedAnswers: [],
     ...detailOverrides
   } as unknown as JobDetail;
   return {
@@ -451,6 +454,26 @@ test("unsaved lines in step 2 hold back the documents in step 3", async () => {
     assert.doesNotMatch(harness.text(), /these documents don.t include yet/u);
     await harness.type(harness.container.querySelector("#step-2 textarea"), "Earned the Quenby certification in 2024.");
     assert.match(harness.container.querySelector("#step-3")?.textContent ?? "", /these documents don.t include yet/u);
+  });
+});
+
+test("a saved answer filled in on a new job counts as an unsaved line from the first render", async () => {
+  const savedAnswers = [{ key: requirements[0], text: "Earned the Quenby certification in 2024.", fit: "whole", same: true, sure: true }];
+  const router = { back() {}, forward() {}, prefetch() {}, push() {}, replace() {}, refresh() {} };
+  const html = renderToString(React.createElement(AppRouterContext.Provider, { value: router } as never,
+    React.createElement(ApplyPage, await pageProps({ detail: { savedAnswers, resumeVersions: [VERSION] } }))));
+  assert.match(html, /these documents don(?:'|&#x27;)t include yet/u);
+  assert.doesNotMatch(html, /Nothing to add/u);
+  await withPage({ detail: { savedAnswers, resumeVersions: [VERSION] } }, async (harness) => {
+    assert.match(harness.container.querySelector("#step-3")?.textContent ?? "", /Step 2 has lines these documents don.t include yet/u);
+    assert.equal(harness.container.querySelector("#step-3 [data-blocked-reason]")?.textContent, "Update my score in step 2 first, so your documents include your new lines.");
+    await harness.type(harness.container.querySelector("#step-2 textarea"), "");
+    assert.doesNotMatch(harness.text(), /these documents don.t include yet/u);
+  });
+  // Nothing is filled in once the application is recorded: that would hold back its documents.
+  await withPage({ detail: { savedAnswers, resumeVersions: [VERSION] }, kitPatch: { canRecordApplied: false } }, async (harness) => {
+    assert.equal(harness.container.querySelector<HTMLTextAreaElement>("#step-2 textarea")?.value, "");
+    assert.doesNotMatch(harness.text(), /these documents don.t include yet/u);
   });
 });
 
@@ -882,6 +905,26 @@ test("the Apply page checks the page Apply would open: the run's form once prepa
     assert.equal(unprepared.progress.current, 4);
     assert.equal(unprepared.progress.now, APPLY_PAGE_GONE);
 
+    assert.equal(prepared.writtenLimits, null, "no length limits before the form is filled");
+    run = { ...runRow, state: "READY_FOR_USER_SUBMISSION" };
+    const form = prisma.applicationRunFormInspection as unknown as { findFirst: unknown };
+    const answers = prisma.applicationRunAnswer as unknown as { findMany: unknown };
+    const steps = prisma.applicationRunStep as unknown as { findMany: unknown };
+    const formOriginals = [form.findFirst, answers.findMany, steps.findMany] as const;
+    try {
+      form.findFirst = async () => ({ normalizedSnapshot: { forms: [{ sections: [{ heading: null, fields: [
+        { normalizedFieldKey: "field-1", question: "Why us?", helpText: null, autocomplete: null, fieldType: "TEXTAREA", constraints: { maxLength: 200 } }
+      ] }] }] } });
+      answers.findMany = async () => [];
+      steps.findMany = async () => [];
+      const filled = await loadApplyPageState(userId, detail, jobLink, async () => "live");
+      assert.equal(filled.writtenLimits?.stateVersion, 3);
+      assert.deepEqual(filled.writtenLimits?.lines.map((line) => line.question), ["Why us?"]);
+    } finally {
+      [form.findFirst, answers.findMany, steps.findMany] = formOriginals;
+      run = null;
+    }
+
     const live = await loadApplyPageState(userId, detail, jobLink, async () => "live");
     assert.equal(live.prepare.applyPageGone, false);
     assert.equal(live.progressInput.applyPageGone, false);
@@ -975,6 +1018,51 @@ test("step 5 follows the run's live state when you come back to the tab", async 
     await act(async () => { harness.window.document.dispatchEvent(new harness.window.Event("visibilitychange")); });
     await settled();
     assert.equal(harness.container.querySelector("#step-5 [data-browser-step]"), null);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("step 5 lists the form's length limits once the run is filled, and asks for them again only when it moved on", async () => {
+  const live = { state: "REVIEW_REQUIRED", stateVersion: 4 };
+  const fetchImpl = (async (input: RequestInfo | URL) => String(input) === `/api/application-runs/${RUN_ID}`
+    ? new Response(JSON.stringify({ run: live }), { status: 200 })
+    : new Response("{}")) as typeof fetch;
+  const harness = createDomHarness({ fetch: fetchImpl, confirm: () => true });
+  const comeBack = async () => {
+    Object.defineProperty(harness.window.document, "visibilityState", { configurable: true, value: "visible" });
+    await act(async () => { harness.window.document.dispatchEvent(new harness.window.Event("visibilitychange")); });
+    await settled();
+  };
+  const step5 = () => harness.container.querySelector("#step-5")?.textContent ?? "";
+  const progressInput = { ...PROGRESS_INPUT, reviewSaved: true, resumeAttached: true, run: { state: "REVIEW_REQUIRED", companionState: null } };
+  const writtenLimits = (stateVersion: number) => ({
+    stateVersion,
+    lines: [{ key: "field-1", question: "Describe your Salesforce experience", limit: { characters: 200, words: null }, answer: { characters: 164, words: 30 } }]
+  });
+  try {
+    await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runAt("REVIEW_REQUIRED"), progressInput })));
+    await settled();
+    assert.equal(harness.refreshes, 0);
+    assert.doesNotMatch(step5(), /whole sentences/u);
+    // Filled in the other tab: coming back asks the server for the page's fresh state, once.
+    Object.assign(live, { state: "READY_FOR_USER_SUBMISSION", stateVersion: 6 });
+    await comeBack();
+    assert.equal(harness.refreshes, 1);
+    await harness.render(React.createElement(ApplyPage, await pageProps({
+      prepare: runAt("READY_FOR_USER_SUBMISSION"), progressInput, writtenLimits: writtenLimits(6)
+    })));
+    assert.match(step5(), /“Describe your Salesforce experience” takes up to 200 characters\. Your answer uses 164\./u);
+    await comeBack();
+    assert.equal(harness.refreshes, 1, "nothing changed");
+    // Apply pressed again, and the form filled again.
+    live.stateVersion = 9;
+    await comeBack();
+    assert.equal(harness.refreshes, 2);
+    // A fill still going on shows no list from the one before.
+    Object.assign(live, { state: "FILLING", stateVersion: 10 });
+    await comeBack();
+    assert.doesNotMatch(step5(), /whole sentences/u);
   } finally {
     await harness.close();
   }
