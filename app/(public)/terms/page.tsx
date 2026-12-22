@@ -63,7 +63,7 @@ export default function TermsPage() {
       <h2>The legal part</h2>
       <p>
         Apply Pilot is provided as it is, without guarantees, as far as the law allows. You must
-        be {LEGAL_DETAILS.minimumAge} or over to use it. The law of {LEGAL_DETAILS.governingLaw} applies to these terms.
+        be {LEGAL_DETAILS.minimumAge} or over to use it, and by agreeing to these terms you confirm that you are. The law of {LEGAL_DETAILS.governingLaw} applies to these terms.
         Questions: {LEGAL_DETAILS.contactEmail}.
       </p>
     </PublicTextPage>

@@ -52,6 +52,7 @@ import {
   type SignUpSave,
   type WorkStyle
 } from "@/lib/sign-up/answers";
+import { LEGAL_DETAILS } from "@/lib/legal-details";
 import { readSignUpLocal, writeSignUpLocal, type SignUpLocal } from "@/lib/sign-up/local-store";
 import type { BuilderJob, ResumeBuilderAnswers } from "@/lib/sign-up/resume-builder";
 import {
@@ -596,7 +597,7 @@ function Flow({ initial, signedIn, googleConfigured, startGoogle, restart }: Pro
           onChange={(event) => setTermsAcceptedAt(event.target.checked ? new Date().toISOString() : undefined)}
         />
         <span>
-          I agree to Apply Pilot&apos;s <a href="/terms" target="_blank" rel="noopener noreferrer">terms of use</a>. The{" "}
+          I&apos;m {LEGAL_DETAILS.minimumAge} or over, and I agree to Apply Pilot&apos;s <a href="/terms" target="_blank" rel="noopener noreferrer">terms of use</a>. The{" "}
           <a href="/privacy" target="_blank" rel="noopener noreferrer">privacy policy</a> says what happens to your data.
         </span>
       </label>

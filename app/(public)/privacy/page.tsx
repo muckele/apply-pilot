@@ -133,7 +133,8 @@ export default function PrivacyPage() {
 
       <h2>Age, and changes to this policy</h2>
       <p>
-        Apply Pilot is for people aged {LEGAL_DETAILS.minimumAge} or over. If this policy changes, we will update this
+        Apply Pilot is for people aged {LEGAL_DETAILS.minimumAge} or over and isn&apos;t meant for anyone younger. We don&apos;t
+        ask for your date of birth. If this policy changes, we will update this
         page and its date. See also our <Link href="/terms">terms of use</Link>.
       </p>
     </PublicTextPage>

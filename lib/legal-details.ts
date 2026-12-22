@@ -8,7 +8,7 @@ export const LEGAL_DETAILS = {
   effectiveDate: "[TESTER LAUNCH DAY IN EARLY JANUARY, NOT SET YET]",
   // How long Vercel and Neon keep backups and logs after something is deleted.
   backupRetention: "45 days",
-  minimumAge: "[MINIMUM AGE]",
+  minimumAge: "18",
   governingLaw: "the State of California"
 };
 
