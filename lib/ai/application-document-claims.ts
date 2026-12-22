@@ -153,7 +153,7 @@ export function buildApplicationDocumentCitationJsonSchema(payload: ApplicationD
   } as const;
 }
 
-function resolveReference(payload: ApplicationDocumentPayload, ref: string) {
+export function resolveReference(payload: ApplicationDocumentPayload, ref: string) {
   const reviewedFact = ref.match(/^reviewedEvidence\.facts\[(\d+)\]\.fact$/u);
   if (reviewedFact && Array.isArray(payload.reviewedEvidence?.facts)) {
     const value = payload.reviewedEvidence.facts[Number(reviewedFact[1])];
