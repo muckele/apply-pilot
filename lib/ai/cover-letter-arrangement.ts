@@ -68,7 +68,8 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
-function employersOf(payload: ApplicationDocumentPayload): Employer[] {
+// The employer of each work record, in résumé order; records that share a company name share a key.
+export function employersOf(payload: ApplicationDocumentPayload): Employer[] {
   const records: unknown = payload.resume?.workHistory;
   if (!Array.isArray(records)) return [];
   const rankByKey = new Map<string, number>();

@@ -4,6 +4,7 @@ import test from "node:test";
 import { validateCoverLetterClaims, type ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { assembleCoverLetterProviderOutput, buildApplicationDocumentFactCatalog } from "@/lib/ai/application-document-facts";
 import { coverLetterRemovals, finalizeCoverLetter } from "@/lib/ai/application-document-quality";
+import { getCoverLetterLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 import { buildApplicationDocumentPayload } from "@/lib/ai/resume-tailoring-payload";
 import { coverLetterPrompt } from "@/prompts/coverLetterPrompt";
 
@@ -11,7 +12,8 @@ import { coverLetterPrompt } from "@/prompts/coverLetterPrompt";
 // drafts, from three engines, were refused only as "not varied". Their facts were true and all came
 // from work history. The prompt called the whole résumé one kind of source, while the check counted
 // each résumé section as its own and wanted two. Résumé facts now satisfy the check on their own,
-// whichever section they come from; saved lines alone, or profile facts alone, still do not.
+// whichever section they come from; saved lines alone, or profile facts alone, still do not. Letters
+// let in this way name each employer once, and never mix two employers in one paragraph.
 
 const NOT_VARIED = "Cover letter evidence is not varied across the available source context.";
 const NOT_ENOUGH = "Cover letter does not use enough distinct available applicant evidence.";
@@ -29,6 +31,10 @@ const RENTALS: Job = {
 };
 // One person's only job, with enough in it for a whole letter.
 const ONLY_JOB: Job = { ...ANALYTICS, bullets: [...ANALYTICS.bullets, "Coached six new support agents.", "Managed 80 partner accounts."] };
+// Says its own employer in one bullet.
+const ROTA = "At Northwind Rentals, managed the weekend rota.";
+const I_ROTA = "At Northwind Rentals, I managed the weekend rota.";
+const RENTALS_NAMED: Job = { ...RENTALS, bullets: [...RENTALS.bullets, ROTA] };
 // No first-person rule rewords these, so the repair has no résumé fact to add.
 const FRAGMENTS_ONLY: Job = { ...ANALYTICS, bullets: ["Escalated urgent customer support tickets in Zendesk.", "Responsible for the weekly rota."] };
 
@@ -43,8 +49,8 @@ const SAVED = [
 ];
 const PROFILE = ["Clear weekly status reports", "Calm phone support", "Careful handover notes"];
 
-function payloadOf({ jobs = [ANALYTICS, RENTALS], projects = PROJECTS.slice(0, 1), saved = [], profile = [] }: {
-  jobs?: Job[]; projects?: string[]; saved?: string[]; profile?: string[];
+function payloadOf({ jobs = [ANALYTICS, RENTALS], projects = PROJECTS.slice(0, 1), saved = [], profile = [], unsorted = [] }: {
+  jobs?: Job[]; projects?: string[]; saved?: string[]; profile?: string[]; unsorted?: string[];
 } = {}): ApplicationDocumentPayload {
   return buildApplicationDocumentPayload(
     {
@@ -57,7 +63,7 @@ function payloadOf({ jobs = [ANALYTICS, RENTALS], projects = PROJECTS.slice(0, 1
       rawText: [
         "Robin Sample", "robin@example.test | +1 555 010 0142 | Riverton", "",
         ...jobs.length ? ["EXPERIENCE", ...jobs.flatMap((job) => [job.header, ...job.bullets.map((bullet) => `• ${bullet}`), ""])] : [],
-        "PROJECTS", ...projects.map((project) => `• ${project}`), "",
+        ...unsorted, "PROJECTS", ...projects.map((project) => `• ${project}`), "",
         "SKILLS", SKILLS.join(", "), "",
         "EDUCATION", EDUCATION
       ].join("\n"),
@@ -108,6 +114,9 @@ function draft(payload: ApplicationDocumentPayload, body: readonly Sentence[][])
 
 const finalize = (payload: ApplicationDocumentPayload, body: readonly Sentence[][]) => finalizeCoverLetter(payload, draft(payload, body));
 
+const paragraphsOf = (letter: string) => letter.split(/\n\s*\n/u);
+const timesIn = (letter: string, line: string) => letter.split(line).length - 1;
+
 const refusedWith = (message: string) => (error: { message?: string; details?: { code?: string; fieldPath?: string } }) => {
   assert.equal(error.message, message);
   assert.equal(error.details?.code, "APPLICATION_DOCUMENT_INCOMPLETE");
@@ -128,6 +137,7 @@ function assertCites(result: ReturnType<typeof finalize>, sentences: readonly st
 
 const [REDUCED, DASHBOARD] = ANALYTICS.bullets.map(inFirstPerson) as [string, string];
 const [COACHED, TICKETS] = RENTALS.bullets.map(inFirstPerson) as [string, string];
+const [FIRST, SECOND, THIRD, FOURTH] = ONLY_JOB.bullets.map(inFirstPerson) as [string, string, string, string];
 const TWO_JOBS = [[REDUCED, DASHBOARD], [COACHED, TICKETS]];
 
 test("a letter whose facts all come from two jobs passes", () => {
@@ -137,9 +147,65 @@ test("a letter whose facts all come from two jobs passes", () => {
 });
 
 test("so does one whose facts all come from the person's only job", () => {
-  const [first, second, third, fourth] = ONLY_JOB.bullets.map(inFirstPerson) as [string, string, string, string];
-  const result = finalize(payloadOf({ jobs: [ONLY_JOB] }), [[first, second], [third, fourth]]);
-  assertCites(result, [first, second, third, fourth], "resume.workHistory[0]");
+  const payload = payloadOf({ jobs: [ONLY_JOB] });
+  const result = finalize(payload, [[FIRST, SECOND], [THIRD, FOURTH]]);
+  assertCites(result, [FIRST, SECOND, THIRD, FOURTH], "resume.workHistory[0]");
+  // The job is named once, not at the start of both paragraphs.
+  const [lead] = getCoverLetterLeadLines(payload);
+  assert.equal(timesIn(result.coverLetter, lead!.line), 1, result.coverLetter);
+  assert.deepEqual(paragraphsOf(result.coverLetter).slice(3, 5), [`${lead!.line} ${FIRST} ${SECOND}`, `${THIRD} ${FOURTH}`]);
+  assert.deepEqual(coverLetterRemovals(result), []);
+  // Checking the finished letter again changes nothing.
+  assert.equal(finalizeCoverLetter(payload, result).coverLetter, result.coverLetter);
+});
+
+test("a lead line the engine repeats itself is taken out and reported", () => {
+  const payload = payloadOf({ jobs: [ONLY_JOB] });
+  const lead = getCoverLetterLeadLines(payload)[0]!.line;
+  const written = draft(payload, [[FIRST, SECOND], [THIRD, FOURTH]]);
+  const coverLetter = written.coverLetter.replace(FIRST, `${lead} ${FIRST}`).replace(THIRD, `${lead} ${THIRD}`);
+  const result = finalizeCoverLetter(payload, { ...written, coverLetter });
+  assert.equal(timesIn(result.coverLetter, lead), 1, result.coverLetter);
+  assert.deepEqual(coverLetterRemovals(result), [{ text: lead, reason: "misplaced_lead_line" }]);
+});
+
+test("a job is named again when another job's paragraph came between", () => {
+  const payload = payloadOf({ jobs: [ONLY_JOB, { ...RENTALS, bullets: RENTALS.bullets.slice(1) }] });
+  const [only, rentals] = getCoverLetterLeadLines(payload).map(({ line }) => line);
+  const result = finalize(payload, [[FIRST, SECOND], [TICKETS], [THIRD, FOURTH]]);
+  assert.deepEqual(paragraphsOf(result.coverLetter).slice(3, 6),
+    [`${only} ${FIRST} ${SECOND}`, `${rentals} ${TICKETS}`, `${only} ${THIRD} ${FOURTH}`]);
+});
+
+// Letters that passed before this change keep every word, the repeated line included.
+test("a letter that also cites a project reads as it did before", () => {
+  const payload = payloadOf({ jobs: [ONLY_JOB] });
+  const lead = getCoverLetterLeadLines(payload)[0]!.line;
+  const project = inFirstPerson(PROJECTS[0]!);
+  const result = finalize(payload, [[FIRST, SECOND], [THIRD, FOURTH], [project]]);
+  assert.deepEqual(paragraphsOf(result.coverLetter).slice(3, 6), [`${lead} ${FIRST} ${SECOND}`, `${lead} ${THIRD} ${FOURTH}`, project]);
+});
+
+// Grouped by employer this letter has one paragraph of "I …" sentences where the writing check wants
+// two, so the engine's own order is checked next, where the 18% reads as Northwind's.
+test("a true fact that reads as another employer's is refused", () => {
+  const payload = payloadOf({ jobs: [ONLY_JOB, RENTALS_NAMED] });
+  const rota = { says: I_ROTA, cites: ROTA };
+  assert.throws(() => finalize(payload, [[rota, FIRST, SECOND], [FOURTH, TICKETS]]), refusedWith(NOT_VARIED));
+});
+
+test("two roles at one employer may share a paragraph", () => {
+  const promoted: Job = { ...RENTALS, header: "Support Agent | Northwind Rentals | 2015 – 2017", title: "Support Agent", startDate: "2015", endDate: "2017", bullets: ["Managed 80 partner accounts."] };
+  const result = finalize(payloadOf({ jobs: [ANALYTICS, RENTALS, promoted] }), [[REDUCED, DASHBOARD], [COACHED, TICKETS, FOURTH]]);
+  assertCites(result, [REDUCED, DASHBOARD, COACHED, TICKETS, FOURTH], "resume.workHistory[");
+  assert.ok(paragraphsOf(result.coverLetter).includes(`${COACHED} ${TICKETS} ${FOURTH}`), result.coverLetter);
+});
+
+// Lines the résumé reader left outside every section carry no employer, so nothing shows whether
+// a paragraph mixes two.
+test("a letter of résumé lines that belong to no section is still refused", () => {
+  const payload = payloadOf({ jobs: [], unsorted: [...ANALYTICS.bullets, ...RENTALS.bullets] });
+  assert.throws(() => finalize(payload, TWO_JOBS), refusedWith(NOT_VARIED));
 });
 
 test("saved lines and profile skills the letter leaves out do not cost it", () => {
@@ -201,7 +267,7 @@ test("the truth check itself still rejects an invented claim cited to work histo
 });
 
 test("the prompt states the rule the check applies", () => {
-  assert.match(coverLetterPrompt, /resume facts alone satisfy this rule, whichever resume section they come from/u);
+  assert.match(coverLetterPrompt, /resume facts alone satisfy the variety part of this rule, whichever resume section they come from/u);
   assert.match(coverLetterPrompt, /profile or reviewed_evidence facts alone never satisfy this rule/u);
   assert.doesNotMatch(coverLetterPrompt, /applicant facts from at least two provenance kinds/u);
 });
