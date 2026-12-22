@@ -1,4 +1,4 @@
-import type { EvidenceCorrectionDecision, EvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-review";
+import type { EvidenceCorrectionDecision, EvidenceCorrectionReview, EvidenceReviewGap } from "@/lib/jobs/evidence-correction-review";
 import type { AcceptedFactActionInput } from "@/lib/jobs/evidence-snapshot-contracts";
 
 // The job page's plain-language gap choices, mapped onto the unchanged evidence-snapshot save
@@ -13,6 +13,22 @@ export const EMPTY_GAP_DRAFT: GapDraft = { choice: "skip", line: "", attested: f
 export const EMPTY_SAVED_LINE_DRAFT: SavedLineDraft = { action: "RETAIN", line: "", attested: false };
 
 const JOB_ONLY = { reuseScope: "JOB_ONLY" as const, masterProfileOptIn: false as const };
+
+// Drafts and saved answers are matched to requirements by their text, so they survive a re-score
+// that renumbers them.
+export function requirementKey(text: string) {
+  return text.trim().replace(/\s+/gu, " ");
+}
+
+// What step 2 asks, in order: the gaps, then the requirements the match didn't check, each text once.
+export function askedInStepTwo(review: Pick<EvidenceCorrectionReview, "gaps" | "uncheckedRequirements">) {
+  const asked = new Map<string, { key: string; gap: EvidenceReviewGap }>();
+  for (const gap of [...review.gaps, ...review.uncheckedRequirements]) {
+    const key = requirementKey(gap.requirement);
+    if (key && !asked.has(key)) asked.set(key, { key, gap });
+  }
+  return [...asked.values()];
+}
 
 export function resumeSourceFact(review: EvidenceCorrectionReview) {
   return review.facts.find((fact) => fact.ref === "resume.rawText" && fact.sourceAuthoritative) ?? null;

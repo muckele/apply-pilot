@@ -52,6 +52,7 @@ function stubPrisma(options: { job: boolean; analysis?: unknown; analyses?: unkn
   stub("application", "findUnique", options.application ?? null);
   stub("applicationEvent", "findFirst", null);
   stub("contact", "findMany", []);
+  stub("applicationAnswer", "findMany", []);
   stub("aIAnalysis", "findMany", options.analyses ?? (options.analysis ? [options.analysis] : []));
   return () => { for (const [target, method, value] of originals) target[method] = value; };
 }
@@ -153,4 +154,29 @@ test("step 2 doesn't ask again about a requirement an earlier score found on you
   };
   assert.deepEqual(await unchecked([row("analysis-2", [])]), ["requirement:0", "requirement:1"]);
   assert.deepEqual(await unchecked([row("analysis-2", []), earlier]), ["requirement:1"]);
+});
+
+test("the loader brings back this user's own saved answers for what step 2 asks", async () => {
+  const job = {
+    ...jobRow, requirements: ["Kubernetes operations"], currentEvidenceSnapshotId: null, evidenceSnapshotGeneration: 0, currentEvidenceSnapshot: null
+  };
+  const inputHash = currentJobMatchInputHash(buildCurrentJobMatchContext({ job: job as never, resume: resumeRow as never, profile: null }).matchInput);
+  const analysis = {
+    id: "analysis-1", inputHash, model: "m", promptVersion: JOB_MATCH_PROMPT_VERSION, evidenceSnapshotId: null, createdAt: new Date("2026-11-02T00:00:00.000Z"),
+    output: { contractVersion: "3", promptVersion: JOB_MATCH_PROMPT_VERSION, overallFitScore: 70, factualMatches: [], requirementGaps: [] }
+  };
+  const restore = stubPrisma({ job: true, jobRow: job, analysis });
+  const delegate = prisma.applicationAnswer as unknown as { findMany: unknown };
+  const queries: Array<Record<string, unknown>> = [];
+  delegate.findMany = async (query: Record<string, unknown>) => {
+    queries.push(query);
+    return [{ id: "a", question: "Kubernetes", answer: "Ran Kubernetes for two years.", skills: ["Kubernetes"], updatedAt: new Date("2026-12-01T00:00:00.000Z") }];
+  };
+  try {
+    const detail = await loadJobDetail(userId, "job-1");
+    assert.deepEqual(detail?.savedAnswers, [{ key: "Kubernetes operations", text: "Ran Kubernetes for two years.", fit: "whole" }]);
+    assert.deepEqual(queries.map(({ where, orderBy, take }) => ({ where, orderBy, take })), [{
+      where: { userId, category: "EXPERIENCE", isActive: true, sensitive: false }, orderBy: { updatedAt: "desc" }, take: 200
+    }]);
+  } finally { restore(); }
 });

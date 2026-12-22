@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import React, { act } from "react";
+import { renderToString } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 
 import { ApplyPage, matchResultLine, type ApplyPageProps } from "@/components/apply-page/apply-page";
 import { loadApplyKitView, type ApplyKitView } from "@/lib/apply-kit/apply-kit-view";
@@ -80,6 +82,7 @@ async function pageProps(overrides: PageOverrides = {}): Promise<ApplyPageProps>
     contacts: [],
     salaryTarget: null,
     evidenceReview: review(),
+    savedAnswers: [],
     ...detailOverrides
   } as unknown as JobDetail;
   return {
@@ -451,6 +454,26 @@ test("unsaved lines in step 2 hold back the documents in step 3", async () => {
     assert.doesNotMatch(harness.text(), /these documents don.t include yet/u);
     await harness.type(harness.container.querySelector("#step-2 textarea"), "Earned the Quenby certification in 2024.");
     assert.match(harness.container.querySelector("#step-3")?.textContent ?? "", /these documents don.t include yet/u);
+  });
+});
+
+test("a saved answer filled in on a new job counts as an unsaved line from the first render", async () => {
+  const savedAnswers = [{ key: requirements[0], text: "Earned the Quenby certification in 2024.", fit: "whole" }];
+  const router = { back() {}, forward() {}, prefetch() {}, push() {}, replace() {}, refresh() {} };
+  const html = renderToString(React.createElement(AppRouterContext.Provider, { value: router } as never,
+    React.createElement(ApplyPage, await pageProps({ detail: { savedAnswers, resumeVersions: [VERSION] } }))));
+  assert.match(html, /these documents don(?:'|&#x27;)t include yet/u);
+  assert.doesNotMatch(html, /Nothing to add/u);
+  await withPage({ detail: { savedAnswers, resumeVersions: [VERSION] } }, async (harness) => {
+    assert.match(harness.container.querySelector("#step-3")?.textContent ?? "", /Step 2 has lines these documents don.t include yet/u);
+    assert.equal(harness.container.querySelector("#step-3 [data-blocked-reason]")?.textContent, "Update my score in step 2 first, so your documents include your new lines.");
+    await harness.type(harness.container.querySelector("#step-2 textarea"), "");
+    assert.doesNotMatch(harness.text(), /these documents don.t include yet/u);
+  });
+  // Nothing is filled in once the application is recorded: that would hold back its documents.
+  await withPage({ detail: { savedAnswers, resumeVersions: [VERSION] }, kitPatch: { canRecordApplied: false } }, async (harness) => {
+    assert.equal(harness.container.querySelector<HTMLTextAreaElement>("#step-2 textarea")?.value, "");
+    assert.doesNotMatch(harness.text(), /these documents don.t include yet/u);
   });
 });
 

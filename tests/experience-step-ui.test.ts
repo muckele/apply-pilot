@@ -2,8 +2,11 @@ import "@/tests/fixtures/dom-globals";
 import assert from "node:assert/strict";
 import test from "node:test";
 import React from "react";
+import { renderToString } from "react-dom/server";
+import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
 
 import { ExperienceStep, type ExperienceStepProps } from "@/components/apply-page/experience-step";
+import type { SavedAnswerSuggestion } from "@/lib/saved-answers/suggest";
 import type { DocumentCreationQuote } from "@/lib/jobs/document-creation-plan";
 import { buildEvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-review";
 import { experienceDraftKey } from "@/lib/jobs/experience-drafts";
@@ -798,4 +801,160 @@ test("with no older lines to place, a score tied to the saved review stays Done"
   } finally {
     await harness.close();
   }
+});
+
+// ---- Saved answers (D041) ---------------------------------------------------------------------
+
+const QUENBY = "Current Quenby certification";
+const SQL = "Working knowledge of SQL";
+const SAVED_LINE = "Earned the Quenby certification in 2024.";
+const SAVED: SavedAnswerSuggestion[] = [{ key: QUENBY, text: SAVED_LINE, fit: "whole" }];
+const fromSaved = (harness: Harness, requirement: string) => box(harness, requirement).querySelector("[data-from-saved]")?.textContent ?? null;
+const offer = (harness: Harness, requirement: string) => box(harness, requirement).querySelector("[data-saved-offer]")?.textContent ?? null;
+
+async function withStep(overrides: Partial<ExperienceStepProps>, run: (harness: Harness, calls: Call[], remount: () => Promise<void>) => Promise<void>) {
+  const { harness, calls } = setup();
+  const mount = () => harness.render(React.createElement(ExperienceStep, props(overrides)));
+  try {
+    await mount();
+    await run(harness, calls, async () => { await harness.render(React.createElement("div")); await mount(); });
+  } finally {
+    await harness.close();
+  }
+}
+
+test("a new job starts with the saved answer filled in, and one press includes it without the truth tick", async () => {
+  const pending: boolean[] = [];
+  await withStep({ savedAnswers: SAVED, onPendingChanges: (value) => pending.push(value) }, async (harness, calls) => {
+    assert.equal(textarea(harness, QUENBY).value, SAVED_LINE);
+    assert.equal(fromSaved(harness, QUENBY), "From your saved answers.");
+    assert.equal(textarea(harness, SQL).value, "");
+    assert.equal(fromSaved(harness, SQL), null);
+    assert.deepEqual(pending, [true]);
+    assert.doesNotMatch(harness.text(), /Nothing to add|Saved on this computer/u);
+    assert.equal(tick(harness).checked, false);
+    assert.equal(blockedReason(harness), null);
+    assert.equal(storedDrafts(harness), null, "a filled-in answer isn't a draft");
+
+    await harness.click(harness.button("Update my score · about 8¢"));
+    await harness.waitForText(/saves your lines for this job first, including 1 from your saved answers\./u);
+    await harness.click(harness.button("Confirm"));
+    await harness.waitForText(/Your lines were saved and your score was updated\./u);
+    const body = calls[0]!.body as { decisions: Array<Record<string, unknown>> };
+    assert.deepEqual(body.decisions, [
+      { gapId: "gap:0", kind: "OWNER_ATTESTATION", attestedFact: SAVED_LINE, ownerAttested: true, reuseScope: "JOB_ONLY", masterProfileOptIn: false },
+      { gapId: "gap:1", kind: "UNRESOLVED", reuseScope: "JOB_ONLY", masterProfileOptIn: false }
+    ]);
+    // Sent once: the box doesn't fill again while the page still shows the old review.
+    assert.equal(textarea(harness, QUENBY).value, "");
+    assert.equal(offer(harness, QUENBY), null);
+    assert.equal(pending.at(-1), false);
+  });
+});
+
+test("the server's first render already counts the filled-in answer", () => {
+  const router = { back() {}, forward() {}, prefetch() {}, push() {}, replace() {}, refresh() {} };
+  const html = renderToString(React.createElement(AppRouterContext.Provider, { value: router } as never,
+    React.createElement(ExperienceStep, props({ savedAnswers: SAVED }))));
+  assert.match(html, /Earned the Quenby certification in 2024\./u);
+  assert.match(html, /From your saved answers/u);
+  assert.doesNotMatch(html, /Nothing to add/u);
+});
+
+test("an edited saved answer is an ordinary typed line that needs the tick", async () => {
+  await withStep({ savedAnswers: SAVED }, async (harness, calls, remount) => {
+    await harness.type(textarea(harness, QUENBY), "Earned the Quenby certification in 2023.");
+    assert.equal(fromSaved(harness, QUENBY), null);
+    assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
+    await remount();
+    assert.equal(textarea(harness, QUENBY).value, "Earned the Quenby certification in 2023.", "a typed draft wins");
+    assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
+    // Typed back to what was saved: the user already confirmed that.
+    await harness.type(textarea(harness, QUENBY), SAVED_LINE);
+    assert.equal(blockedReason(harness), null);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test("the tick covers typed lines only: a filled-in answer beside one is still sent as confirmed", async () => {
+  await withStep({ savedAnswers: SAVED }, async (harness, calls) => {
+    await harness.type(textarea(harness, SQL), "Wrote SQL reports.");
+    assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
+    await harness.check(tick(harness));
+    await harness.click(harness.button("Update my score · about 8¢"));
+    await harness.click(harness.button("Confirm"));
+    await harness.waitForText(/score was updated/u);
+    const body = calls[0]!.body as { decisions: Array<{ ownerAttested?: boolean }> };
+    assert.deepEqual(body.decisions.map((decision) => decision.ownerAttested), [true, true]);
+  });
+});
+
+test("a cleared saved answer stays cleared on this job, and can be used again", async () => {
+  await withStep({ savedAnswers: SAVED }, async (harness, _calls, remount) => {
+    await harness.type(textarea(harness, QUENBY), "");
+    assert.ok(harness.button("Nothing to add · update my score"));
+    await remount();
+    assert.equal(textarea(harness, QUENBY).value, "");
+    assert.ok(harness.button("Nothing to add · update my score"));
+    assert.doesNotMatch(box(harness, QUENBY).textContent ?? "", /Saved on this computer/u);
+    assert.match(offer(harness, QUENBY) ?? "", /Earned the Quenby certification in 2024\./u);
+    await harness.click(harness.button(`Use it for: ${QUENBY}`));
+    assert.equal(textarea(harness, QUENBY).value, SAVED_LINE);
+    assert.equal(blockedReason(harness), null);
+  });
+});
+
+test("a finished step stays Done: the saved answer is offered, not filled in", async () => {
+  await withStep({ savedAnswers: SAVED, hasValidCurrentSnapshot: true, matchBoundToReview: true }, async (harness, calls) => {
+    assert.equal(textarea(harness, QUENBY).value, "");
+    assert.equal(harness.container.querySelector("[data-experience-done]")?.textContent, "Done");
+    assert.match(offer(harness, QUENBY) ?? "", /^From your saved answers: Earned the Quenby certification in 2024\./u);
+    await harness.click(harness.button(`Use it for: ${QUENBY}`));
+    assert.equal(textarea(harness, QUENBY).value, SAVED_LINE);
+    assert.equal(fromSaved(harness, QUENBY), "From your saved answers.");
+    assert.equal(harness.container.querySelector("[data-experience-done]") === null, true);
+    assert.equal(blockedReason(harness), null, "no tick: they already confirmed it");
+    await harness.click(harness.button("Update my score · about 8¢"));
+    await harness.waitForText(/including 1 from your saved answers/u);
+    assert.equal(calls.length, 0);
+  });
+});
+
+test("a shortened answer says so, and one that can't fit is offered in full", async () => {
+  const full = `Ran Quenby audits ${"across many teams ".repeat(14)}for years.`;
+  await withStep({ savedAnswers: [{ key: QUENBY, text: SAVED_LINE, fit: "shortened" }, { key: SQL, text: full, fit: "none" }] }, async (harness) => {
+    assert.equal(fromSaved(harness, QUENBY),
+      "From your saved answers. This box takes 200 characters, so only the whole sentences that fit are here. The full answer stays in your saved answers.");
+    assert.equal(textarea(harness, SQL).value, "");
+    assert.equal(offer(harness, SQL), `Your saved answer is over 200 characters, so it doesn't fit here. Write a shorter line from it: ${full}`);
+    assert.equal(harness.maybeButton(`Use it for: ${SQL}`) === undefined, true);
+    await harness.type(textarea(harness, SQL), "Ran Quenby audits.");
+    assert.ok(offer(harness, SQL), "the full answer stays in view while they shorten it");
+    assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
+  });
+});
+
+test("choosing a résumé line instead of a filled-in answer, and changing back, loses neither", async () => {
+  await withStep({ savedAnswers: SAVED }, async (harness, calls) => {
+    await harness.click([...box(harness, QUENBY).querySelectorAll("button")].find((node) => node.textContent === "It's on my résumé"));
+    await harness.type(box(harness, QUENBY).querySelector("select"), RESUME_LINE);
+    await harness.click([...box(harness, QUENBY).querySelectorAll("button")].find((node) => node.textContent === "Write my own line instead"));
+    assert.equal(textarea(harness, QUENBY).value, SAVED_LINE);
+    await harness.click([...box(harness, QUENBY).querySelectorAll("button")].find((node) => node.textContent === "It's on my résumé"));
+    await harness.type(box(harness, QUENBY).querySelector("select"), RESUME_LINE);
+    await harness.click(harness.button("Update my score · about 8¢"));
+    await harness.waitForText(/saves your lines for this job first\./u);
+    await harness.click(harness.button("Confirm"));
+    await harness.waitForText(/score was updated/u);
+    assert.equal((calls[0]!.body as { decisions: Array<{ kind: string }> }).decisions[0]!.kind, "SOURCE_CORRECTION");
+  });
+});
+
+test("the intro gives the limit and says where lines are kept", async () => {
+  await withStep({ savedAnswers: SAVED }, async (harness) => {
+    const intro = harness.container.querySelector("[data-experience-intro]")!;
+    assert.equal(intro.textContent, "Apply Pilot couldn't find these on your résumé, or didn't check them. Write up to 200 characters for each, or leave a box blank to skip it. Lines about your experience are also kept in your saved answers, so later jobs don't ask again. They never change your master résumé.");
+    assert.equal(intro.querySelector("a")?.getAttribute("href"), "/settings/application-answers");
+    assert.doesNotMatch(harness.text(), /\b(?:fact|attest\w*|snapshot|vault)\b/iu);
+  });
 });

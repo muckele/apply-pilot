@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Loader2, Sparkles } from "lucide-react";
 
@@ -8,7 +9,7 @@ import { useInPageConfirm } from "@/components/ui/in-page-confirm";
 import { fetchWithApprovedAiCost } from "@/lib/ai/browser-request";
 import { SENT_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
 import { formatCentsCeiling, formatUsdMicros, type DocumentCreationQuote } from "@/lib/jobs/document-creation-plan";
-import type { EvidenceCorrectionReview, EvidenceReviewGap } from "@/lib/jobs/evidence-correction-review";
+import type { EvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-review";
 import { evidenceSnapshotSaveResponseSchema } from "@/lib/jobs/evidence-snapshot-contracts";
 import {
   clearExperienceDrafts,
@@ -24,9 +25,11 @@ import {
   ownerFactShapeProblems,
   type OwnerFactProblem
 } from "@/lib/jobs/owner-fact-cleanup";
+import type { SavedAnswerSuggestion } from "@/lib/saved-answers/suggest";
 import {
   EMPTY_GAP_DRAFT,
   EMPTY_SAVED_LINE_DRAFT,
+  askedInStepTwo,
   buildEvidenceSaveBody,
   resumeLines,
   type GapDraft,
@@ -37,6 +40,11 @@ import {
 // Step 2 of the Apply page: one box per requirement (blank = skip), drafts kept in this browser
 // as you type, problems shown as you type, one truth tick, and "Update my score", which only
 // saves the lines and re-scores. Nothing reaches the server before Update.
+//
+// Saved answers (D041): on a job with no saved review, a box starts with the user's saved answer
+// that fits. It is a line like any other, except that it needs no truth tick while it is unchanged
+// (they already confirmed it). On a reviewed job it is offered with a button instead, so a finished
+// step isn't reopened.
 
 export type ExperienceStepProps = {
   jobId: string;
@@ -51,10 +59,15 @@ export type ExperienceStepProps = {
   // A real AI provider is configured. Without one the re-score can't run (JOB_MATCH refuses
   // local mode), so Update stays off.
   generationAvailable: boolean;
+  // The user's saved answers that fit what this job asks for (D041).
+  savedAnswers?: readonly SavedAnswerSuggestion[];
   // Unsaved lines or changes: the documents in step 3 don't include them yet.
   onPendingChanges?: (pending: boolean) => void;
 };
 
+const NO_SAVED_ANSWERS: readonly SavedAnswerSuggestion[] = [];
+const EMPTY_DRAFT: ExperienceDraft = { line: "", resumeLine: "" };
+const SHORTENED = ` This box takes ${OWNER_FACT_MAX_CHARACTERS} characters, so only the whole sentences that fit are here. The full answer stays in your saved answers.`;
 const PLACEHOLDER = "If you have this, say what you did.";
 const SAYS_LACKING = "This line says you don't have it, so it won't help your score. To skip this requirement, leave the box blank.";
 const TRUTH = "Everything I wrote above is true.";
@@ -62,16 +75,10 @@ const STALE = "This job's review changed in another tab. Reload to continue; you
 const STALE_NOT_KEPT = "This job's review changed in another tab. Copy your lines, then reload to continue; this browser can't keep them.";
 const STALE_CODES = new Set(["EVIDENCE_SOURCE_STALE", "EVIDENCE_ANALYSIS_STALE"]);
 
-type Item = { key: string; gap: EvidenceReviewGap };
 type Mode = "write" | "resume";
 type Message = { tone: "success" | "error" | "info"; text: string };
 type Phase = "asking" | "saving" | "scoring";
 type ErrorPayload = { error?: unknown; code?: unknown; billingStatus?: unknown; actualCostMicros?: unknown } | null;
-
-// Drafts are matched to requirements by their text, so they survive a re-score that renumbers them.
-function requirementKey(text: string) {
-  return text.trim().replace(/\s+/gu, " ");
-}
 
 function hasContent(draft: ExperienceDraft | undefined) {
   return Boolean(draft && (draft.line.trim() || draft.resumeLine));
@@ -158,6 +165,7 @@ export function ExperienceStep({
   quote,
   draftKey,
   generationAvailable,
+  savedAnswers = NO_SAVED_ANSWERS,
   onPendingChanges
 }: ExperienceStepProps) {
   const router = useRouter();
@@ -166,17 +174,7 @@ export function ExperienceStep({
   const idPrefix = useId();
   const reviewable = Boolean(review.analysisId);
 
-  const items = useMemo(() => {
-    const seen = new Set<string>();
-    const list: Item[] = [];
-    for (const gap of [...review.gaps, ...review.uncheckedRequirements]) {
-      const key = requirementKey(gap.requirement);
-      if (!key || seen.has(key)) continue;
-      seen.add(key);
-      list.push({ key, gap });
-    }
-    return list;
-  }, [review.gaps, review.uncheckedRequirements]);
+  const items = useMemo(() => askedInStepTwo(review), [review]);
   const lines = useMemo(() => resumeLines(review), [review]);
 
   // What this browser kept, read once the page is live. Edits replace it from then on.
@@ -201,6 +199,8 @@ export function ExperienceStep({
   const storageAvailable = stored.available && !writeFailed;
 
   const [modes, setModes] = useState<Record<string, Mode>>({});
+  // Saved a moment ago: these boxes don't fill again while the page still shows the old review.
+  const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
   const [savedLines, setSavedLines] = useState<Record<string, SavedLineDraft>>({});
   const [attested, setAttested] = useState(false);
   const [phase, setPhase] = useState<Phase | null>(null);
@@ -213,16 +213,26 @@ export function ExperienceStep({
   const saveRequest = useRef<{ id: string; signature: string } | null>(null);
 
   const modeOf = (key: string): Mode => modes[key] ?? (drafts[key]?.resumeLine ? "resume" : "write");
+  const savedAnswerFor = (key: string) => savedAnswers.find((answer) => answer.key === key);
+  // What a box holds until the user changes it. A box they emptied is kept as an empty draft, so
+  // their saved answer stays out of it.
+  const startingDraft = (key: string): ExperienceDraft => {
+    const saved = hasValidCurrentSnapshot || sent.has(key) ? undefined : savedAnswerFor(key);
+    return saved && saved.fit !== "none" ? { line: saved.text, resumeLine: "" } : EMPTY_DRAFT;
+  };
+  const draftOf = (key: string) => drafts[key] ?? startingDraft(key);
   const savedLine = (factId: string) => savedLines[factId] ?? EMPTY_SAVED_LINE_DRAFT;
 
   const entries = items.map((item) => {
-    const draft = drafts[item.key] ?? { line: "", resumeLine: "" };
+    const draft = draftOf(item.key);
     const mode = modeOf(item.key);
     const chosen = lines.includes(draft.resumeLine) ? draft.resumeLine : "";
+    const saved = sent.has(item.key) ? undefined : savedAnswerFor(item.key);
+    const fromSaved = mode === "write" && saved !== undefined && saved.fit !== "none" && draft.line.trim() === saved.text;
     const gapDraft: GapDraft = mode === "resume"
       ? (chosen ? { choice: "onResume", line: "", attested: false, resumeLine: chosen } : EMPTY_GAP_DRAFT)
-      : (draft.line.trim() ? { choice: "add", line: draft.line, attested, resumeLine: "" } : EMPTY_GAP_DRAFT);
-    return { item, draft, mode, chosen, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
+      : (draft.line.trim() ? { choice: "add", line: draft.line, attested: attested || fromSaved, resumeLine: "" } : EMPTY_GAP_DRAFT);
+    return { item, draft, mode, chosen, saved, fromSaved, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
   });
   const factEntries = review.acceptedFacts.map((fact) => {
     const draft = savedLine(fact.factId);
@@ -233,7 +243,7 @@ export function ExperienceStep({
 
   const pending = entries.some((entry) => entry.gapDraft.choice !== "skip") ||
     factEntries.some((entry) => entry.draft.action !== "RETAIN");
-  const needsTick = entries.some((entry) => entry.gapDraft.choice === "add") || factEntries.some((entry) => entry.replacing);
+  const needsTick = entries.some((entry) => entry.gapDraft.choice === "add" && !entry.fromSaved) || factEntries.some((entry) => entry.replacing);
   // Lines saved before 2026-12-08 that still carry an older gap number: one more save stores them
   // by the requirement they answer, so the re-score is told what each one answers.
   const linesToLink = review.savedLinesToLink > 0;
@@ -243,6 +253,7 @@ export function ExperienceStep({
   // "Nothing to add" saved it and the re-score failed or was cancelled).
   const rescoreOnly = !reviewable && hasValidCurrentSnapshot;
   const savesReview = reviewable && (savesLines || !hasValidCurrentSnapshot);
+  const savedAnswersUsed = entries.filter((entry) => entry.fromSaved).length;
   const running = phase !== null;
 
   const firstProblem = entries.find((entry) => entry.problems.length)?.item.gap.requirement ??
@@ -276,9 +287,10 @@ export function ExperienceStep({
   function updateDraft(key: string, patch: Partial<ExperienceDraft>) {
     changed();
     const next: ExperienceDrafts = { ...drafts };
-    const value = { ...(drafts[key] ?? { line: "", resumeLine: "" }), ...patch };
-    if (value.line || value.resumeLine) next[key] = value;
-    else delete next[key];
+    const start = startingDraft(key);
+    const value = { ...draftOf(key), ...patch };
+    if (value.line === start.line && value.resumeLine === start.resumeLine) delete next[key];
+    else next[key] = value;
     if (removedNow) setRemovedEarlier((count) => count + removedNow);
     setEdited(next);
     setWriteFailed(!writeExperienceDrafts(draftKey, next, browserStorage()));
@@ -302,6 +314,7 @@ export function ExperienceStep({
     if (Object.keys(remaining).length) setWriteFailed(!writeExperienceDrafts(draftKey, remaining, browserStorage()));
     else clearExperienceDrafts(draftKey, browserStorage());
     setEdited(remaining);
+    setSent(sentKeys);
     setRemovedEarlier(0);
     setModes({});
     setSavedLines({});
@@ -330,7 +343,9 @@ export function ExperienceStep({
       const approved = await confirm({
         title: "Update my score?",
         body: [
-          savesLines ? "Apply Pilot saves your lines for this job first." : null,
+          savesLines
+            ? `Apply Pilot saves your lines for this job first${savedAnswersUsed ? `, including ${savedAnswersUsed} from your saved answers` : ""}.`
+            : null,
           `Sends ${SENT_TO_GEMINI} to Google Gemini to update your score.`,
           quote
             ? `This could cost up to ${formatUsdMicros(quote.jobMatchMicros)}; the final charge is usually lower.`
@@ -444,13 +459,15 @@ export function ExperienceStep({
       <fieldset disabled={running} className="job-gap-list">
         {entries.length ? (
           <p className="job-step-copy" data-experience-intro>
-            Apply Pilot couldn&apos;t find these on your résumé, or didn&apos;t check them. Leave a box blank to skip it. Lines are
-            used for this job only and never change your master résumé.
+            Apply Pilot couldn&apos;t find these on your résumé, or didn&apos;t check them. Write up to{" "}
+            {OWNER_FACT_MAX_CHARACTERS} characters for each, or leave a box blank to skip it. Lines about your experience are also
+            kept in your <Link className="job-inline-link" href="/settings/application-answers">saved answers</Link>, so later
+            jobs don&apos;t ask again. They never change your master résumé.
           </p>
         ) : (
           <p className="job-note">Apply Pilot didn&apos;t flag any listed requirement as missing from your résumé. It can&apos;t check every requirement (years of experience, for example), so read your match before you apply.</p>
         )}
-        {entries.map(({ item, draft, mode, chosen, problems }, index) => (
+        {entries.map(({ item, draft, mode, chosen, saved, fromSaved, problems }, index) => (
           <fieldset key={item.key} className="job-gap" data-requirement={item.gap.id}>
             <legend className="job-gap-requirement">{item.gap.requirement}</legend>
             {item.gap.tenureSummary ? <p className="job-hint" data-tenure>{item.gap.tenureSummary}</p> : null}
@@ -462,10 +479,24 @@ export function ExperienceStep({
                     value={draft.line}
                     placeholder={PLACEHOLDER}
                     aria-label={`Your line for: ${item.gap.requirement}`}
-                    aria-describedby={`${idPrefix}-requirement-${index}`}
+                    aria-describedby={`${idPrefix}-saved-answer-${index} ${idPrefix}-requirement-${index}`}
                     onChange={(event) => updateDraft(item.key, { line: event.target.value })}
                   />
                 </div>
+                <div id={`${idPrefix}-saved-answer-${index}`}>
+                  {saved && fromSaved ? (
+                    <p className="job-hint" data-from-saved>From your saved answers.{saved.fit === "shortened" ? SHORTENED : ""}</p>
+                  ) : saved?.fit === "none" ? (
+                    <p className="job-hint" data-saved-offer>
+                      Your saved answer is over {OWNER_FACT_MAX_CHARACTERS} characters, so it doesn&apos;t fit here. Write a shorter line from it: {saved.text}
+                    </p>
+                  ) : saved && !draft.line.trim() ? (
+                    <p className="job-hint" data-saved-offer>From your saved answers: {saved.text}{saved.fit === "shortened" ? SHORTENED : ""}</p>
+                  ) : null}
+                </div>
+                {saved && saved.fit !== "none" && !draft.line.trim() ? (
+                  <button type="button" className="job-link-button" aria-label={`Use it for: ${item.gap.requirement}`} onClick={() => updateDraft(item.key, { line: saved.text })}>Use it</button>
+                ) : null}
                 <LineHints id={`${idPrefix}-requirement-${index}`} line={draft.line} problems={problems} lacking={ownerFactSaysLacking(draft.line)} />
                 {lines.length ? (
                   <button type="button" className="job-link-button" onClick={() => setMode(item.key, "resume")}>It&apos;s on my résumé</button>
@@ -483,7 +514,7 @@ export function ExperienceStep({
                 <button type="button" className="job-link-button" onClick={() => setMode(item.key, "write")}>Write my own line instead</button>
               </div>
             )}
-            {hasContent(draft) ? (
+            {hasContent(drafts[item.key]) ? (
               <p className="job-hint" data-draft-storage>{storageAvailable ? "Saved on this computer" : "Not kept between visits on this browser"}</p>
             ) : null}
           </fieldset>

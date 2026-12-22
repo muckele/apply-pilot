@@ -59,7 +59,13 @@ export function matchResultLine(fit: number, confidence: number | null): string 
 }
 
 export function ApplyPage({ detail, kit, automationAvailable, progress: serverProgress, progressInput, prepare, coverLetterRequired, tailorServer, appOrigin, applyHref = null, answeredYes = false }: ApplyPageProps) {
-  const [pendingFactChanges, setPendingFactChanges] = useState(false);
+  // Saved answers aren't filled in once the application is recorded: a line nobody asked for would
+  // hold back the documents that were sent.
+  const savedAnswers = kit.canRecordApplied ? detail.savedAnswers : [];
+  // Saved answers step 2 fills in (D041) are unsaved lines from the first render on.
+  const [pendingFactChanges, setPendingFactChanges] = useState(
+    () => !detail.hasValidCurrentSnapshot && savedAnswers.some((answer) => answer.fit !== "none")
+  );
   // Pressing Apply also opens "Apply on my own", so the copy-and-paste answers are there without the extension.
   const [applyPressed, setApplyPressed] = useState(false);
   // "Did you apply?" waiting when the page loads (after step 5's Apply, on the next visit or another
@@ -120,6 +126,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             quote={tailorServer.quote}
             draftKey={experienceDraftKey(detail.draftUserKey, jobId)}
             generationAvailable={tailorServer.generationAvailable}
+            savedAnswers={savedAnswers}
             onPendingChanges={setPendingFactChanges}
           />
         ) : (
@@ -153,7 +160,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             <h2 id="documents-heading" tabIndex={-1} className="job-section-title">Review and edit</h2>
             <p className="job-card-copy">Read each document, edit anything you like, and download it. Your own edits are marked as yours; changed facts are flagged for you to confirm before export.</p>
             {pendingFactChanges ? (
-              <p role="status" className="job-message job-message-info">You&apos;ve written lines in step 2 that these documents don&apos;t include yet. Update your score, then write new versions to use them; export waits until then.</p>
+              <p role="status" className="job-message job-message-info">Step 2 has lines these documents don&apos;t include yet. Update your score, then write new versions to use them; export waits until then.</p>
             ) : null}
             <div className="application-review-workspace job-documents">
               <JobDocumentWorkspace resumeVersions={detail.resumeVersions} coverLetters={detail.coverLetters} evidenceInvalidated={pendingFactChanges} />

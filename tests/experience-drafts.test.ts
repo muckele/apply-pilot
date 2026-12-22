@@ -46,6 +46,13 @@ test("round trip", () => {
   assert.deepEqual(readExperienceDrafts(key, storage), { drafts: {}, available: true });
 });
 
+test("an emptied box is kept, so a saved answer the user cleared doesn't come back", () => {
+  const storage = memoryStorage();
+  const cleared = { ...drafts, Salesforce: { line: "", resumeLine: "" } };
+  assert.equal(writeExperienceDrafts("k", cleared, storage), true);
+  assert.deepEqual(readExperienceDrafts("k", storage).drafts, cleared);
+});
+
 test("throwing storage is unavailable and never throws", () => {
   assert.deepEqual(readExperienceDrafts("k", throwing), { drafts: {}, available: false });
   assert.equal(writeExperienceDrafts("k", drafts, throwing), false);
