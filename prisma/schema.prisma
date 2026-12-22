@@ -788,6 +788,8 @@ model ApplicationAnswer {
   question           String
   normalizedQuestion String
   answer             String
+  // EXPERIENCE answers: the skills the answer shows, so a later job that asks for one reuses it (D041).
+  skills             String[] @default([])
   sensitive          Boolean  @default(false)
   isActive           Boolean  @default(true)
   createdAt          DateTime @default(now())
