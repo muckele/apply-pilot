@@ -116,3 +116,18 @@ test("several saved answers for one common question are all shown for the user t
   assert.equal(linkedin.status, "SAVED");
   assert.deepEqual(linkedin.status === "SAVED" ? linkedin.answers.map((answer) => answer.id).sort() : [], ["l1", "l2"]);
 });
+
+test("what the user explained in step 2 is listed on its own, never as their years of experience", () => {
+  const answers = buildApplyKitAnswers([
+    row("step-2", "5+ years of experience", "I ran support desks for 8 years.", { category: "EXPERIENCE" }),
+    row("step-2b", "Experience with Salesforce", "Ran Salesforce reports.", { category: "EXPERIENCE" }),
+    row("step-2c", "GitHub", "Used GitHub every day.", { category: "EXPERIENCE" }),
+    row("years", "How many years of experience do you have?", "8", { category: "EXPERIENCE" }),
+    row("proud", "Something I'm proud of that isn't on my résumé", "Built a support desk.", { category: "EXPERIENCE" }),
+    row("why", "Why do you want to work here?", "I like reliable systems.")
+  ]);
+  const years = answers.common.find((question) => question.id === "years-experience")!;
+  assert.deepEqual(years.status === "SAVED" ? years.answers.map((answer) => answer.id) : [], ["years"]);
+  assert.deepEqual(answers.experience.map((answer) => answer.id), ["step-2", "step-2b", "step-2c"]);
+  assert.deepEqual(answers.otherSaved.map((answer) => answer.id), ["proud", "why"]);
+});

@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { PublicApiError } from "@/lib/api-errors";
-import { applicationAnswerCategories } from "@/lib/application-answers";
+import { applicationAnswerCategories, parseSkills, SAVED_SKILL_MAX_CHARACTERS, SAVED_SKILLS_MAX } from "@/lib/application-answers";
 import { normalizeText } from "@/lib/normalize";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -12,6 +12,7 @@ const createAnswerSchema = z.object({
   category: z.enum(applicationAnswerCategories).default("GENERAL"),
   question: z.string().trim().min(3).max(300),
   answer: z.string().trim().min(1).max(4000),
+  skills: z.array(z.string().trim().min(1).max(SAVED_SKILL_MAX_CHARACTERS)).max(SAVED_SKILLS_MAX).transform(parseSkills).optional(),
   sensitive: z.boolean().default(false),
   isActive: z.boolean().default(true)
 });

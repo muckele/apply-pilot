@@ -5,8 +5,9 @@ import { WORK_AUTH_COUNTRIES, countryInQuestion, locationLine } from "@/lib/sign
  * Sign-up answers kept as the person's own saved answers (Answer Vault rows), in the shape QA-1's
  * Fill reads: an active, unmasked row in the right category, whose question classifies to the
  * field it answers. Fill types the answer exactly as saved. These rows are never sent to AI and
- * never used for matching. Work authorization and sponsorship name their country, so one
- * country's answer is never used for another.
+ * never used for matching; the one exception is an EXPERIENCE row the person tags with a skill in
+ * Settings, which step 2 may then offer them on a job (D041). Work authorization and sponsorship
+ * name their country, so one country's answer is never used for another.
  */
 
 export type VaultEntry = Readonly<{ category: string; question: string }>;

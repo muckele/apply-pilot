@@ -6,7 +6,8 @@ import { useRouter } from "next/navigation";
 
 import {
   applicationAnswerCategories,
-  formatApplicationAnswerCategory
+  formatApplicationAnswerCategory,
+  SAVED_SKILLS_MAX
 } from "@/lib/application-answers";
 import { PrimaryButton, SecondaryButton } from "@/components/ui";
 
@@ -15,16 +16,19 @@ type AnswerRecord = {
   category: string;
   question: string;
   answer: string;
+  skills: string[];
   sensitive: boolean;
   isActive: boolean;
 };
 
-type Draft = Omit<AnswerRecord, "id">;
+// The form holds the skills as typed, separated by commas.
+type Draft = Omit<AnswerRecord, "id" | "skills"> & { skills: string };
 
 const emptyDraft: Draft = {
   category: "GENERAL",
   question: "",
   answer: "",
+  skills: "",
   sensitive: false,
   isActive: true
 };
@@ -51,6 +55,7 @@ export function ApplicationAnswerVault({ initialAnswers }: { initialAnswers: Ans
       category: answer.category,
       question: answer.question,
       answer: answer.answer,
+      skills: answer.skills.join(", "),
       sensitive: answer.sensitive,
       isActive: answer.isActive
     });
@@ -75,7 +80,10 @@ export function ApplicationAnswerVault({ initialAnswers }: { initialAnswers: Ans
       {
         method: editingId ? "PATCH" : "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(draft)
+        body: JSON.stringify({
+          ...draft,
+          skills: draft.category === "EXPERIENCE" ? draft.skills.split(/[,\n]/u).map((skill) => skill.trim()).filter(Boolean) : undefined
+        })
       }
     );
     const json = await readJson(response);
@@ -153,6 +161,10 @@ export function ApplicationAnswerVault({ initialAnswers }: { initialAnswers: Ans
         <p className="text-xs leading-5 text-slate-500 lg:col-span-2">
           Do not store passwords, Social Security numbers, identity documents, banking details, or other secrets here.
         </p>
+        <p className="text-xs leading-5 text-slate-500 lg:col-span-2">
+          Apply Pilot uses experience answers as facts about you, so write only what&apos;s true. Editing or deleting one
+          doesn&apos;t change applications you&apos;ve already prepared.
+        </p>
         <label className="text-sm font-medium text-slate-700">
           Category
           <select
@@ -186,6 +198,21 @@ export function ApplicationAnswerVault({ initialAnswers }: { initialAnswers: Ans
             className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2 leading-6"
           />
         </label>
+        {draft.category === "EXPERIENCE" ? (
+          <label className="text-sm font-medium text-slate-700 lg:col-span-2">
+            Skills
+            <input
+              value={draft.skills}
+              onChange={(event) => updateDraft("skills", event.target.value)}
+              placeholder="Salesforce, HubSpot"
+              aria-describedby="answer-skills-hint"
+              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
+            />
+            <span id="answer-skills-hint" className="mt-1 block text-xs font-normal text-slate-500">
+              Separate skills with commas, {SAVED_SKILLS_MAX} at most. A later job that asks for one of them gets this answer.
+            </span>
+          </label>
+        ) : null}
         <div className="flex flex-wrap items-center gap-4 lg:col-span-2">
           <label className="flex items-center gap-2 text-sm text-slate-700">
             <input
@@ -245,6 +272,13 @@ export function ApplicationAnswerVault({ initialAnswers }: { initialAnswers: Ans
                     <p className="mt-2 whitespace-pre-wrap text-sm leading-6 text-slate-700">
                       {visible ? answer.answer : "Sensitive answer hidden"}
                     </p>
+                    {answer.category === "EXPERIENCE" && answer.skills.length ? (
+                      <p className="mt-2 flex flex-wrap gap-2">
+                        {answer.skills.map((skill) => (
+                          <span key={skill} className="rounded-md bg-slate-100 px-2 py-1 text-xs font-semibold text-slate-600" data-skill>{skill}</span>
+                        ))}
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-2">
                     {answer.sensitive ? (
