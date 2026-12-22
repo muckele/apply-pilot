@@ -3,7 +3,7 @@
  * with the real one; whatever is still in brackets shows as is and is listed by unfilledLegalDetails.
  */
 export const LEGAL_DETAILS = {
-  legalName: "[LEGAL NAME OF THE PERSON OR COMPANY THAT RUNS APPLY PILOT]",
+  legalName: "Uckele Group, LLC, doing business as Built and Kept",
   contactEmail: "[CONTACT EMAIL]",
   effectiveDate: "[EFFECTIVE DATE]",
   // How long Vercel and Neon keep backups and logs after something is deleted.
