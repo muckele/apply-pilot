@@ -121,7 +121,8 @@ export default function PrivacyPage() {
       </p>
       <p>
         We keep your data until you delete it. To delete your account, type DELETE MY DATA there. This removes your
-        account and everything stored under it from our database and file storage, and it can&apos;t be undone. Three things remain:
+        account and everything stored under it from our database and file storage, and it can&apos;t be undone. We finish every
+        deletion request within {LEGAL_DETAILS.backupRetention}, and we aim to finish much sooner. Three things remain:
       </p>
       <ul>
         <li>Applications you already sent. Ask the employer about those.</li>
