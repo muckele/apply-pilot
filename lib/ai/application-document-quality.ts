@@ -250,7 +250,11 @@ export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
   const usedFamilies = new Set(substantiveClaims.flatMap((entry) =>
     entry.citations.map((citation) => referenceFamily(citation.ref))
   ));
-  if (availableFamilies.size >= 2 && usedFamilies.size < 2) {
+  // Résumé facts are variety enough, whichever section they come from, as the prompt says: a truthful
+  // letter whose facts all came from work history was refused here. Saved lines alone, or profile
+  // facts alone, are not.
+  const usesResume = [...usedFamilies].some((family) => family.startsWith("resume."));
+  if (availableFamilies.size >= 2 && usedFamilies.size < 2 && !usesResume) {
     incomplete("claimsUsed", "Cover letter evidence is not varied across the available source context.");
   }
 
