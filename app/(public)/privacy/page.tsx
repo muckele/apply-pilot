@@ -80,7 +80,10 @@ export default function PrivacyPage() {
       </p>
 
       <h2>What goes to AI</h2>
-      <p>Apply Pilot uses Google Gemini. We send it only what each task needs, when that task runs:</p>
+      <p>
+        Apply Pilot uses Google Gemini. During testing we may also use Anthropic&apos;s Claude for some of the same tasks.
+        We send the AI only what each task needs, when that task runs:
+      </p>
       <ul>
         <li>When you add your résumé: its full text, including any contact details written in it.</li>
         <li>When you check a match, write a résumé or cover letter, or press Prepare: the job post, your résumé, your job preferences, and the lines you wrote for that job.</li>
@@ -89,7 +92,11 @@ export default function PrivacyPage() {
         <li>When you ask for an email reply: the email and the job it is about.</li>
         <li>If you turn on scoring for new jobs: the same details as checking a match, for each job it scores.</li>
       </ul>
-      <p>Google handles what we send under its own terms for the Gemini API.</p>
+      <p>
+        Each company handles what we send under its own API terms. Google keeps what we send to Gemini for 55 days to
+        watch for abuse. Anthropic deletes what we send to Claude within 30 days, but keeps it for up to 2 years if its
+        safety systems flag it. We can&apos;t delete these copies early.
+      </p>
 
       <h2>Gmail, only if you connect it</h2>
       <p>
@@ -99,12 +106,14 @@ export default function PrivacyPage() {
         can disconnect at any time, which clears them, and delete saved messages when you do.
       </p>
 
-      <h2>Who else handles your data</h2>
+      <h2>Third parties we share data with</h2>
+      <p>We share your data only with these companies, and only for the reason given:</p>
       <ul>
-        <li>Google, for sign-in, Gemini, and Gmail if you connect it.</li>
-        <li>Vercel, which hosts Apply Pilot and can store private files. Like any web host, it sees technical details such as your IP address.</li>
-        <li>Neon, which hosts our database.</li>
-        <li>Job search services such as USAJOBS, TheirStack and SerpApi. When you search for new jobs they can get the roles and place you typed, but not your name or email.</li>
+        <li>Google: your name and email when you sign in with Google, what each AI task needs when Gemini runs it (see What goes to AI), and your Gmail messages if you connect Gmail.</li>
+        <li>Anthropic: what each AI task needs, if we use Claude for that task during testing (see What goes to AI).</li>
+        <li>Vercel: everything you use in Apply Pilot passes through it, because it hosts the app and stores your uploaded files. Like any web host, it sees technical details such as your IP address, and its logs clear within {LEGAL_DETAILS.backupRetention}.</li>
+        <li>Neon: everything Apply Pilot stores about you, because it hosts our database. Its backups clear within {LEGAL_DETAILS.backupRetention}.</li>
+        <li>USAJOBS, TheirStack and SerpApi: the roles and place you type when you search for new jobs, so they can find them. They don&apos;t get your name or email.</li>
         <li>Employers and the sites that run their forms, when you submit an application.</li>
       </ul>
       <p>
@@ -122,12 +131,13 @@ export default function PrivacyPage() {
       <p>
         We keep your data until you delete it. To delete your account, type DELETE MY DATA there. This removes your
         account and everything stored under it from our database and file storage, and it can&apos;t be undone. We finish every
-        deletion request within {LEGAL_DETAILS.backupRetention}, and we aim to finish much sooner. Three things remain:
+        deletion request within {LEGAL_DETAILS.deletionDeadline}, and we aim to finish much sooner. A few things remain:
       </p>
       <ul>
         <li>Applications you already sent. Ask the employer about those.</li>
         <li>Request counters that hold an internal account number and nothing else about you. A routine cleanup removes them.</li>
-        <li>Copies in our hosting companies&apos; backups and logs, for up to {LEGAL_DETAILS.backupRetention}.</li>
+        <li>Copies in our hosting companies&apos; backups and logs, which clear within {LEGAL_DETAILS.backupRetention}.</li>
+        <li>What the AI services already received, which they keep for the periods described under What goes to AI.</li>
       </ul>
       <p>You can also remove Apply Pilot&apos;s access in your Google Account settings.</p>
 
