@@ -9,7 +9,7 @@ export const LEGAL_DETAILS = {
   // How long Vercel and Neon keep backups and logs after something is deleted.
   backupRetention: "[BACKUP AND LOG RETENTION PERIOD]",
   minimumAge: "[MINIMUM AGE]",
-  governingLaw: "[STATE OR COUNTRY WHOSE LAW APPLIES]"
+  governingLaw: "the State of California"
 };
 
 export function unfilledLegalDetails(details: typeof LEGAL_DETAILS = LEGAL_DETAILS): string[] {
