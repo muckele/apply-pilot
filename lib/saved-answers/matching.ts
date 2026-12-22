@@ -1,5 +1,6 @@
 import { typedSentences } from "@/lib/ai/must-have-lines";
 import { parseSkills, SAVED_SKILL_MAX_CHARACTERS } from "@/lib/application-answers";
+import { hasEvidenceNegationCue } from "@/lib/evidence-negation";
 import { detectTechStack } from "@/lib/job-sources/utils";
 
 // Saved answers (D041): what the user wrote about an experience once, kept in their Answer Vault
@@ -22,10 +23,20 @@ function oneLine(value: string) {
   return value.replace(/\s+/gu, " ").trim();
 }
 
-function namedAt(text: string, skill: string) {
+function positionOf(text: string, skill: string) {
   // "C" is not "C++" or "C#", and "Java" is not "JavaScript".
   const escaped = skill.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "u").test(text);
+  return text.search(new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "u"));
+}
+
+const namedAt = (text: string, skill: string) => positionOf(text, skill) >= 0;
+
+// "I ran Salesforce but never used HubSpot", "HubSpot: none": naming a skill to say no to it.
+function saysNoTo(line: string, skill: string) {
+  return line.split(/[.;\n]\s|\bbut\b/u).some((part) => {
+    const at = positionOf(part, skill);
+    return at >= 0 && (hasEvidenceNegationCue(part.slice(0, at)) || /^[\s:–—-]*(?:no|none|not|never)\b/u.test(part.slice(at + skill.length)));
+  });
 }
 
 // Whether the text names the skill as a whole word. A skill with a capital letter needs its
@@ -34,6 +45,14 @@ export function namesSkill(text: string, skill: string) {
   const wanted = oneLine(skill);
   if (!wanted) return false;
   return /\p{Lu}/u.test(wanted) ? namedAt(text, wanted) : namedAt(text.toLocaleLowerCase(), wanted.toLocaleLowerCase());
+}
+
+export const foldText = (text: string) => oneLine(text).toLocaleLowerCase();
+
+// Whether a text has all of another in it, as whole words. Case and spacing don't count.
+export function holdsText(text: string, part: string) {
+  const wanted = foldText(part);
+  return Boolean(wanted) && namedAt(foldText(text), wanted);
 }
 
 // The vault's question for a line: the requirement it answers, cut at a word when it is very long.
@@ -46,17 +65,18 @@ export function savedQuestion(requirement: string) {
 // The skills a new line is saved under: those the requirement asks for and the line names. A line
 // that names none of them ("Managed 3,000 accounts in it") takes the requirement's only skill, and
 // no skill when it asks for several: one posting listing Salesforce and HubSpot doesn't make a
-// Salesforce line HubSpot experience.
+// Salesforce line HubSpot experience. A skill the line says no to is never one of them.
 export function skillsFor(line: string, asked: AskedRequirement) {
   const wanted = parseSkills([...asked.missingKeywords, ...detectTechStack(asked.requirement)].filter((skill) =>
     /\p{L}/u.test(skill) && !/\d\s*\+|\byears?\b|\byrs?\b/iu.test(skill) && oneLine(skill).length <= SAVED_SKILL_MAX_CHARACTERS));
-  const typed = line.toLocaleLowerCase();
+  const typed = line.toLocaleLowerCase().replace(/’/gu, "'");
   const named = wanted.filter((skill) => namedAt(typed, skill.toLocaleLowerCase()));
-  return named.length ? named : wanted.length === 1 ? wanted : [];
+  if (!named.length) return wanted.length === 1 && !hasEvidenceNegationCue(typed) ? wanted : [];
+  return named.filter((skill) => !saysNoTo(typed, skill.toLocaleLowerCase()));
 }
 
 function sameQuestion(saved: SavedExperienceAnswer, asked: AskedRequirement) {
-  return oneLine(saved.question).toLocaleLowerCase() === savedQuestion(asked.requirement).toLocaleLowerCase();
+  return foldText(saved.question) === foldText(savedQuestion(asked.requirement));
 }
 
 // The best saved answer for each requirement, or null: the one given for the same requirement, then

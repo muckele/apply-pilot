@@ -84,7 +84,10 @@ function installTransaction(t: TestContext) {
     resume: { findFirst: async () => resume },
     userProfile: { findUnique: async () => null },
     aIAnalysis: { findFirst: async () => analysis },
-    application: { findUnique: async () => null }
+    application: { findUnique: async () => null },
+    // A saved line is also kept in the saved answers (D041, tests/saved-answer-keep.test.ts).
+    applicationAnswer: { findMany: async () => [], createMany: async () => ({ count: 1 }) },
+    auditLog: { create: async () => ({}) }
   };
   stub(t, prisma, "$transaction", async (callback: (transaction: typeof tx) => unknown) => callback(tx));
   return created;

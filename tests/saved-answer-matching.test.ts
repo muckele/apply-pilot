@@ -4,6 +4,7 @@ import test from "node:test";
 import { parseSkills } from "@/lib/application-answers";
 import {
   fitWholeSentences,
+  holdsText,
   matchSavedAnswers,
   namesSkill,
   savedQuestion,
@@ -55,6 +56,18 @@ test("one asked-for skill tags a line that doesn't repeat its name; several do n
 
 test("a line typed in lower case still gets the posting's spelling as its tag", () => {
   assert.deepEqual(skillsFor("ran salesforce reports weekly", gap("Salesforce or HubSpot", ["Salesforce", "HubSpot"])), ["Salesforce"]);
+});
+
+test("a skill the line says they don't have is never a tag", () => {
+  const asked = gap("Salesforce or HubSpot", ["Salesforce", "HubSpot"]);
+  assert.deepEqual(skillsFor("I ran Salesforce but never used HubSpot.", asked), ["Salesforce"]);
+  assert.deepEqual(skillsFor("Ran Salesforce daily; haven’t touched HubSpot.", asked), ["Salesforce"]);
+  assert.deepEqual(skillsFor("Ran Salesforce daily. HubSpot: none.", asked), ["Salesforce"]);
+  assert.deepEqual(skillsFor("Moved 40 accounts to Salesforce without downtime.", asked), ["Salesforce"]);
+  assert.deepEqual(skillsFor("Not only ran Salesforce but trained 12 reps on HubSpot.", asked), ["Salesforce", "HubSpot"]);
+  // The only skill asked for isn't a tag either when the line says no to it.
+  assert.deepEqual(skillsFor("Ran a call center with no HubSpot.", gap("HubSpot", ["HubSpot"])), []);
+  assert.deepEqual(skillsFor("Ran a call center with no CRM.", gap("HubSpot", ["HubSpot"])), []);
 });
 
 test("known product names in the requirement are tags when the gap lists no keywords", () => {
@@ -129,4 +142,10 @@ test("nothing is offered when not even the first sentence fits", () => {
 
 test("line breaks in a saved answer become spaces when it is fitted", () => {
   assert.deepEqual(fitWholeSentences("Ran reports.\nTrained reps.", 200), { text: "Ran reports. Trained reps.", shortened: false });
+});
+
+test("a text holds another only as whole words, whatever the case and spacing", () => {
+  assert.equal(holdsText("Ran  Salesforce reports weekly. Trained reps.", "ran salesforce\nreports weekly."), true);
+  assert.equal(holdsText("Wrote NoSQL", "SQL"), false);
+  assert.equal(holdsText("anything", " "), false);
 });
