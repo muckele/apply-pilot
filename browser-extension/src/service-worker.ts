@@ -18,7 +18,7 @@ import {
   type PanelRequest
 } from "@/lib/browser-extension/messages";
 import { buildPageNote } from "@/lib/browser-extension/page-note";
-import { COMPANY_SITE, failureMessage, isSamePress, type ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
+import { COMPANY_SITE, failureMessage, isSamePress, pressOver, type ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
 import {
   applyTabSurface,
   failedPressNoteDue,
@@ -82,13 +82,26 @@ async function saveState(tabId: number, state: TabState): Promise<void> {
   await applyTabSurface(surfaceChrome, tabId, state);
 }
 
+// Each tab's competing writes run one at a time, so a check and the write it allows can't have a
+// new press's write land between them.
+const tabWrites = new Map<number, Promise<unknown>>();
+function inTabOrder<T>(tabId: number, work: () => Promise<T>): Promise<T> {
+  const turn = (tabWrites.get(tabId) ?? Promise.resolve()).then(work, work);
+  tabWrites.set(tabId, turn.catch(() => undefined));
+  return turn;
+}
+
 // Saves a press's state only while the tab still holds that press. Apply pressed again in the same
 // tab replaces it, and the older press's work, finishing later, is then dropped instead of written
-// over the new one (so "Yes, it went through" can't record the wrong application).
-async function saveIfCurrent(tabId: number, state: TabState): Promise<boolean> {
-  if (!isSamePress(await loadState(tabId), state)) return false;
-  await saveState(tabId, state);
-  return true;
+// over the new one (so "Yes, it went through" can't record the wrong application). A press the
+// user has already answered Yes to stays answered.
+function saveIfCurrent(tabId: number, state: TabState): Promise<boolean> {
+  return inTabOrder(tabId, async () => {
+    const stored = await loadState(tabId);
+    if (!isSamePress(stored, state) || stored?.phase === "COMPLETED") return false;
+    await saveState(tabId, state);
+    return true;
+  });
 }
 
 function errorCode(error: unknown): string {
@@ -125,7 +138,7 @@ async function arm(tabId: number, press: { runId: string; ticket: string }): Pro
   fillsInFlight.delete(tabId);
   const state: TabState = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false, armedAt: Date.now() };
   // Saving also points this tab's toolbar icon at its side panel instead of the popup.
-  await saveState(tabId, state);
+  await inTabOrder(tabId, () => saveState(tabId, state));
   try {
     const confirmed = await (await api()).applies(press.runId, press.ticket);
     state.run = confirmed.run;
@@ -140,6 +153,14 @@ const arming = new Map<number, Promise<void>>();
 // Set synchronously before any await, so two quick "complete" events for one tab (an SPA's
 // replaceState during load, say) can never start two Fills for one Apply press.
 const fillsInFlight = new Set<number>();
+// Which press took a tab's in-flight mark, so a Fill that a newer press replaced can give back only
+// its own mark (and never the newer Fill's).
+const fillOwner = new Map<number, number | undefined>();
+function releaseFill(tabId: number, state: TabState): void {
+  if (fillOwner.get(tabId) !== state.armedAt) return;
+  fillOwner.delete(tabId);
+  fillsInFlight.delete(tabId);
+}
 
 function tabPort(tabId: number, documentId: string | undefined): FillTabPort {
   const send = (message: Record<string, unknown>) =>
@@ -161,22 +182,24 @@ function tabPort(tabId: number, documentId: string | undefined): FillTabPort {
 async function fill(tabId: number, state: TabState, url: string): Promise<void> {
   if (!state.run || state.fillStarted || fillsInFlight.has(tabId)) return;
   fillsInFlight.add(tabId);
+  fillOwner.set(tabId, state.armedAt);
   if (!isExactRunTarget(url, state.run.applyUrl)) {
     state.phase = "WRONG_PAGE";
     if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
+    else releaseFill(tabId, state);
     return;
   }
   state.fillStarted = true;
   state.fillStartedAt = Date.now();
   state.phase = "FILLING";
-  if (!(await saveIfCurrent(tabId, state))) return;
+  if (!(await saveIfCurrent(tabId, state))) return releaseFill(tabId, state);
   const run = state.run;
   let filledDocumentId: string | undefined;
   try {
     const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
     filledDocumentId = injected[0]?.documentId;
     state.documentId = filledDocumentId;
-    if (!(await saveIfCurrent(tabId, state))) return;
+    if (!(await saveIfCurrent(tabId, state))) return releaseFill(tabId, state);
     const client = await api();
     const outcome = await keepingAwake(
       () => void chrome.runtime.getPlatformInfo(),
@@ -222,7 +245,7 @@ async function openedOnCompanySite(tabId: number, armedAt: number | undefined): 
   if (state?.phase !== "ARMED" || state.armedAt !== armedAt) return;
   state.phase = "WRONG_PAGE";
   state.error = COMPANY_SITE;
-  await saveState(tabId, state);
+  await saveIfCurrent(tabId, state);
 }
 
 // A tab left at "Filling the form…" by a worker Chrome stopped: say so, on the form too when the
@@ -231,7 +254,7 @@ async function settleInterrupted(tabId: number, state: TabState): Promise<TabSta
   if (!pressInterrupted(state, fillsInFlight.has(tabId), Date.now())) return state;
   state.phase = "FAILED";
   state.error = "INTERRUPTED";
-  await saveState(tabId, state);
+  if (!(await saveIfCurrent(tabId, state))) return (await loadState(tabId)) ?? state;
   if (state.documentId) await showNote(tabId, state, state.documentId);
   return state;
 }
@@ -262,8 +285,7 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     // to can't show a note, so there the icon alone leads to the reason.
     if (state && failedPressNoteDue(state, tab.url, origin, Date.now())) {
       state.failureNoted = tab.url !== undefined;
-      await saveState(tabId, state);
-      await showNote(tabId, state);
+      if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
       return;
     }
     if (!tab.url) {
@@ -292,6 +314,8 @@ chrome.action.onClicked.addListener((tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   arming.delete(tabId);
   fillsInFlight.delete(tabId);
+  fillOwner.delete(tabId);
+  tabWrites.delete(tabId);
   void chrome.storage.session.remove(STATE_KEY(tabId));
 });
 
@@ -327,9 +351,14 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
     case "COMPLETE": {
       const state = await loadState(request.tabId);
       if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
+      // Yes answers only for the press the panel showed, and only once that press has finished:
+      // a newer Apply in this tab since then means the user hasn't seen its job yet.
+      if (state.armedAt !== request.armedAt || !pressOver(state)) {
+        throw new ExtensionApiError(409, "PRESS_CHANGED", "This tab moved on to another application.");
+      }
       await (await api()).completeByUser(state.run.id);
       state.phase = "COMPLETED";
-      await saveState(request.tabId, state);
+      await saveIfCurrent(request.tabId, state);
       return { state };
     }
   }

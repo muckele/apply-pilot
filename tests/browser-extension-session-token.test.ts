@@ -236,6 +236,8 @@ test("a presented token is replaced when it is another account's, revoked, nearl
     ["another account", (row) => { row.userId = "user-b"; }],
     ["revoked", (row) => { row.revokedAt = NOW; }],
     ["nearly expired", (row) => { row.expiresAt = new Date(NOW.getTime() + KEEP_TOKEN_MIN_REMAINING_MS - 1); }],
+    ["already expired", (row) => { row.expiresAt = new Date(NOW.getTime() - 1); }],
+    ["with no expiry", (row) => { row.expiresAt = null; }],
     ["a Settings token", (row) => { row.scopes = ["JOB_CAPTURE"]; }]
   ];
   for (const [name, change] of cases) {
@@ -248,6 +250,24 @@ test("a presented token is replaced when it is another account's, revoked, nearl
     assert.notEqual(body.token, held.token, name);
     assert.equal(client.rows.length, 2, name);
   }
+});
+
+test("a kept token is answered no-store, an unknown or malformed one mints as before, and no cookie is still signed out", async () => {
+  const client = fakePrisma();
+  const held = await mintExtensionSessionToken({ prismaClient: client as never, now: () => NOW }, "user-a");
+  const kept = await handlers(client).POST(postWithToken(held.token));
+  assert.equal(kept.status, 200);
+  assert.match(kept.headers.get("cache-control") ?? "", /no-store/);
+  for (const presented of ["jmc_never_issued", "not-a-token"]) {
+    const response = await handlers(client).POST(postWithToken(presented));
+    assert.equal(response.status, 201, presented);
+  }
+  const malformed = new NextRequest("http://localhost/api/browser-extension/session", {
+    method: "POST",
+    headers: new Headers({ origin: EXTENSION_ORIGIN, authorization: "Basic abc" })
+  });
+  assert.equal((await handlers(client).POST(malformed)).status, 201);
+  assert.equal((await handlers(client, null).POST(postWithToken(held.token))).status, 401, "a token alone never signs in");
 });
 
 test("DELETE revokes only the presented token", async () => {

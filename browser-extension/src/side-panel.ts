@@ -14,6 +14,8 @@ const STATE_LABELS: Record<PanelRow["state"], string> = {
 
 const byId = (id: string) => document.getElementById(id) as HTMLElement;
 let tabId: number | null = null;
+// The Apply press the panel last showed: Yes answers for that press only.
+let shownArmedAt: number | null = null;
 let lastRendered = "";
 // "Not yet" puts the question aside: it shrinks to the one button that answers it later.
 let answerLater = false;
@@ -69,6 +71,7 @@ function renderRow(row: PanelRow, appOrigin: string | null): HTMLLIElement {
 }
 
 function render(state: ExtensionTabState | null, appOrigin: string | null): void {
+  shownArmedAt = state?.armedAt ?? null;
   const model = buildPanelModel(state);
   const fingerprint = JSON.stringify({ model, answerLater, appOrigin });
   if (fingerprint === lastRendered) return;
@@ -104,7 +107,7 @@ async function refresh(): Promise<void> {
 byId("yes").addEventListener("click", () => {
   const button = byId("yes") as HTMLButtonElement;
   button.disabled = true;
-  void ask({ request: "COMPLETE", tabId }).then(refresh, (error: Error) => {
+  void ask({ request: "COMPLETE", tabId, armedAt: shownArmedAt }).then(refresh, (error: Error) => {
     button.disabled = false;
     byId("message").textContent = error.message;
     byId("message").className = "message error";

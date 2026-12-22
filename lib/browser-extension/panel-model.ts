@@ -34,6 +34,11 @@ export function isSamePress(
   return stored !== null && stored.runId === own.runId && stored.ticket === own.ticket && stored.armedAt === own.armedAt;
 }
 
+// Whether the tab's press has finished and not yet been answered, which is when Yes can be asked.
+export function pressOver(state: Pick<ExtensionTabState, "run" | "phase">): boolean {
+  return state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+}
+
 export type ExtensionTabState = {
   runId: string;
   ticket: string;
@@ -226,7 +231,8 @@ const ANY_FAILURE: Record<string, (next: string) => string> = {
   NOT_INVITED: () => "This account isn't on Apply Pilot's invite list yet. Ask the person who invited you to add your email address.",
   EXTENSION_ORIGIN_REFUSED: () => "Apply Pilot doesn't recognize this copy of the extension. Remove it from Chrome, then add it again from Apply Pilot's website.",
   UNREACHABLE: (next) => `Apply Pilot couldn't be reached. Check your internet connection, then ${next}.`,
-  HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`
+  HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`,
+  PRESS_CHANGED: () => "This tab has moved on to another application, so nothing was recorded. Check the panel, then answer again."
 };
 
 const FILL_FAILURE: Record<string, string> = {
@@ -287,7 +293,7 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
   const notes = done?.fieldNotes ?? {};
   const rows = packet ? rowsFor(packet, results, notes) : [];
   const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
-  const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+  const over = pressOver(state);
   const completable = COMPLETABLE_RUN_STATES.has(runStateOf(state) ?? "");
 
   let tone: PanelModel["tone"] = "wait";
@@ -337,8 +343,8 @@ export function buildPanelModel(state: ExtensionTabState | null): PanelModel {
     message,
     rows: Object.freeze(rows),
     leftForYou: Object.freeze(leftForYou),
-    askDidItGoThrough: pressOver && completable,
-    markAppliedElsewhere: pressOver && !completable,
+    askDidItGoThrough: over && completable,
+    markAppliedElsewhere: over && !completable,
     completed: state.phase === "COMPLETED"
   });
 }

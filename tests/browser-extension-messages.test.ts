@@ -48,7 +48,14 @@ test("fill commands have exact shapes", () => {
 
 test("panel requests have exact shapes", () => {
   assert.ok(parsePanelRequest({ channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: 7 }));
+  // Yes names the Apply press the panel showed.
+  assert.ok(parsePanelRequest({ channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: 1_766_400_000_000 }));
   for (const bad of [
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7 },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: null },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: "1766400000000" },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: 0 },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: 1.5 },
     { channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: -1 },
     { channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: "7" },
     // QA-5: the panel no longer approves answers one by one.

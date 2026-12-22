@@ -64,6 +64,9 @@
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
   var COMPANY_SITE = "COMPANY_SITE";
+  function pressOver(state) {
+    return state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+  }
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
@@ -171,7 +174,8 @@
     NOT_INVITED: () => "This account isn't on Apply Pilot's invite list yet. Ask the person who invited you to add your email address.",
     EXTENSION_ORIGIN_REFUSED: () => "Apply Pilot doesn't recognize this copy of the extension. Remove it from Chrome, then add it again from Apply Pilot's website.",
     UNREACHABLE: (next) => `Apply Pilot couldn't be reached. Check your internet connection, then ${next}.`,
-    HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`
+    HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`,
+    PRESS_CHANGED: () => "This tab has moved on to another application, so nothing was recorded. Check the panel, then answer again."
   };
   var FILL_FAILURE = {
     // The link carries a 12-hour ticket, so the same link would fail again until the page is refreshed.
@@ -225,7 +229,7 @@
     const notes = done?.fieldNotes ?? {};
     const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
-    const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+    const over = pressOver(state);
     const completable = COMPLETABLE_RUN_STATES.has(runStateOf(state) ?? "");
     let tone = "wait";
     let message;
@@ -269,8 +273,8 @@
       message,
       rows: Object.freeze(rows),
       leftForYou: Object.freeze(leftForYou),
-      askDidItGoThrough: pressOver && completable,
-      markAppliedElsewhere: pressOver && !completable,
+      askDidItGoThrough: over && completable,
+      markAppliedElsewhere: over && !completable,
       completed: state.phase === "COMPLETED"
     });
   }
@@ -284,6 +288,7 @@
   };
   var byId = (id) => document.getElementById(id);
   var tabId = null;
+  var shownArmedAt = null;
   var lastRendered = "";
   var answerLater = false;
   async function ask(request) {
@@ -329,6 +334,7 @@
     return item;
   }
   function render(state, appOrigin) {
+    shownArmedAt = state?.armedAt ?? null;
     const model = buildPanelModel(state);
     const fingerprint = JSON.stringify({ model, answerLater, appOrigin });
     if (fingerprint === lastRendered) return;
@@ -360,7 +366,7 @@
   byId("yes").addEventListener("click", () => {
     const button = byId("yes");
     button.disabled = true;
-    void ask({ request: "COMPLETE", tabId }).then(refresh, (error) => {
+    void ask({ request: "COMPLETE", tabId, armedAt: shownArmedAt }).then(refresh, (error) => {
       button.disabled = false;
       byId("message").textContent = error.message;
       byId("message").className = "message error";

@@ -10,6 +10,7 @@ import {
   failureMessage,
   isSamePress,
   NO_MATCHING_CHOICE_NOTE,
+  pressOver,
   type ExtensionTabState
 } from "@/lib/browser-extension/panel-model";
 
@@ -428,4 +429,12 @@ test("a Fill's state counts as the tab's only while no newer Apply press replace
   assert.equal(isSamePress({ ...press, runId: "run-b", ticket: "ticket-b", armedAt: 2_000 }, press), false, "Apply on another job");
   assert.equal(isSamePress({ ...press, ticket: "ticket-a2", armedAt: 2_000 }, press), false, "Apply on the same job again");
   assert.equal(isSamePress({ ...press, armedAt: 2_000 }, press), false);
+  assert.equal(isSamePress({ ...press, ticket: "ticket-a2" }, press), false, "only the ticket differs");
+});
+
+test("Yes can be asked only once a press has finished and before it is answered", () => {
+  const run = { id: "r" } as ExtensionTabState["run"];
+  for (const phase of ["FILLED", "FAILED", "RELOADED", "WRONG_PAGE"] as const) assert.equal(pressOver({ run, phase }), true, phase);
+  for (const phase of ["ARMED", "FILLING", "COMPLETED"] as const) assert.equal(pressOver({ run, phase }), false, phase);
+  assert.equal(pressOver({ run: null, phase: "FAILED" }), false, "a press Apply Pilot never confirmed");
 });

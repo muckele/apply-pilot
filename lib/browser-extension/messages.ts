@@ -88,7 +88,8 @@ export type PanelRequest =
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "SET_APP_ORIGIN"; appOrigin: string }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "CAPTURE_JOB"; job: Record<string, unknown> }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "TAB_STATE"; tabId: number }>
-  | Readonly<{ channel: typeof PANEL_CHANNEL; request: "COMPLETE"; tabId: number }>;
+  // armedAt names the Apply press the panel showed when the user pressed Yes.
+  | Readonly<{ channel: typeof PANEL_CHANNEL; request: "COMPLETE"; tabId: number; armedAt: number }>;
 
 export function parsePanelRequest(value: unknown): PanelRequest | null {
   if (!isRecord(value) || value.channel !== PANEL_CHANNEL || typeof value.request !== "string") return null;
@@ -104,8 +105,12 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
     case "CAPTURE_JOB":
       return exactKeys(value, ["channel", "request", "job"]) && isRecord(value.job) ? value as PanelRequest : null;
     case "TAB_STATE":
-    case "COMPLETE":
       return exactKeys(value, ["channel", "request", "tabId"]) && validTab ? value as PanelRequest : null;
+    case "COMPLETE":
+      return exactKeys(value, ["channel", "request", "tabId", "armedAt"]) && validTab &&
+        typeof value.armedAt === "number" && Number.isSafeInteger(value.armedAt) && value.armedAt > 0
+        ? value as PanelRequest
+        : null;
     default:
       return null;
   }

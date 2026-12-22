@@ -888,8 +888,9 @@
       case "CAPTURE_JOB":
         return exactKeys3(value, ["channel", "request", "job"]) && isRecord3(value.job) ? value : null;
       case "TAB_STATE":
-      case "COMPLETE":
         return exactKeys3(value, ["channel", "request", "tabId"]) && validTab ? value : null;
+      case "COMPLETE":
+        return exactKeys3(value, ["channel", "request", "tabId", "armedAt"]) && validTab && typeof value.armedAt === "number" && Number.isSafeInteger(value.armedAt) && value.armedAt > 0 ? value : null;
       default:
         return null;
     }
@@ -919,6 +920,9 @@
   var COMPANY_SITE = "COMPANY_SITE";
   function isSamePress(stored, own) {
     return stored !== null && stored.runId === own.runId && stored.ticket === own.ticket && stored.armedAt === own.armedAt;
+  }
+  function pressOver(state) {
+    return state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
   }
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
@@ -1027,7 +1031,8 @@
     NOT_INVITED: () => "This account isn't on Apply Pilot's invite list yet. Ask the person who invited you to add your email address.",
     EXTENSION_ORIGIN_REFUSED: () => "Apply Pilot doesn't recognize this copy of the extension. Remove it from Chrome, then add it again from Apply Pilot's website.",
     UNREACHABLE: (next) => `Apply Pilot couldn't be reached. Check your internet connection, then ${next}.`,
-    HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`
+    HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`,
+    PRESS_CHANGED: () => "This tab has moved on to another application, so nothing was recorded. Check the panel, then answer again."
   };
   var FILL_FAILURE = {
     // The link carries a 12-hour ticket, so the same link would fail again until the page is refreshed.
@@ -1081,7 +1086,7 @@
     const notes = done?.fieldNotes ?? {};
     const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
-    const pressOver = state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+    const over = pressOver(state);
     const completable = COMPLETABLE_RUN_STATES.has(runStateOf(state) ?? "");
     let tone = "wait";
     let message;
@@ -1125,8 +1130,8 @@
       message,
       rows: Object.freeze(rows),
       leftForYou: Object.freeze(leftForYou),
-      askDidItGoThrough: pressOver && completable,
-      markAppliedElsewhere: pressOver && !completable,
+      askDidItGoThrough: over && completable,
+      markAppliedElsewhere: over && !completable,
       completed: state.phase === "COMPLETED"
     });
   }
@@ -1296,10 +1301,19 @@
     await chrome.storage.session.set({ [STATE_KEY(tabId)]: state });
     await applyTabSurface(surfaceChrome, tabId, state);
   }
-  async function saveIfCurrent(tabId, state) {
-    if (!isSamePress(await loadState(tabId), state)) return false;
-    await saveState(tabId, state);
-    return true;
+  var tabWrites = /* @__PURE__ */ new Map();
+  function inTabOrder(tabId, work) {
+    const turn = (tabWrites.get(tabId) ?? Promise.resolve()).then(work, work);
+    tabWrites.set(tabId, turn.catch(() => void 0));
+    return turn;
+  }
+  function saveIfCurrent(tabId, state) {
+    return inTabOrder(tabId, async () => {
+      const stored = await loadState(tabId);
+      if (!isSamePress(stored, state) || stored?.phase === "COMPLETED") return false;
+      await saveState(tabId, state);
+      return true;
+    });
   }
   function errorCode(error) {
     return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
@@ -1323,7 +1337,7 @@
   async function arm(tabId, press) {
     fillsInFlight.delete(tabId);
     const state = { ...press, phase: "ARMED", run: null, outcome: null, error: null, fillStarted: false, armedAt: Date.now() };
-    await saveState(tabId, state);
+    await inTabOrder(tabId, () => saveState(tabId, state));
     try {
       const confirmed = await (await api()).applies(press.runId, press.ticket);
       state.run = confirmed.run;
@@ -1335,6 +1349,12 @@
   }
   var arming = /* @__PURE__ */ new Map();
   var fillsInFlight = /* @__PURE__ */ new Set();
+  var fillOwner = /* @__PURE__ */ new Map();
+  function releaseFill(tabId, state) {
+    if (fillOwner.get(tabId) !== state.armedAt) return;
+    fillOwner.delete(tabId);
+    fillsInFlight.delete(tabId);
+  }
   function tabPort(tabId, documentId) {
     const send = (message) => chrome.tabs.sendMessage(tabId, { channel: FILL_CHANNEL, ...message }, documentId ? { documentId } : { frameId: 0 });
     return {
@@ -1352,22 +1372,24 @@
   async function fill(tabId, state, url) {
     if (!state.run || state.fillStarted || fillsInFlight.has(tabId)) return;
     fillsInFlight.add(tabId);
+    fillOwner.set(tabId, state.armedAt);
     if (!isExactRunTarget(url, state.run.applyUrl)) {
       state.phase = "WRONG_PAGE";
       if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
+      else releaseFill(tabId, state);
       return;
     }
     state.fillStarted = true;
     state.fillStartedAt = Date.now();
     state.phase = "FILLING";
-    if (!await saveIfCurrent(tabId, state)) return;
+    if (!await saveIfCurrent(tabId, state)) return releaseFill(tabId, state);
     const run = state.run;
     let filledDocumentId;
     try {
       const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
       filledDocumentId = injected[0]?.documentId;
       state.documentId = filledDocumentId;
-      if (!await saveIfCurrent(tabId, state)) return;
+      if (!await saveIfCurrent(tabId, state)) return releaseFill(tabId, state);
       const client = await api();
       const outcome = await keepingAwake(
         () => void chrome.runtime.getPlatformInfo(),
@@ -1403,13 +1425,13 @@
     if (state?.phase !== "ARMED" || state.armedAt !== armedAt) return;
     state.phase = "WRONG_PAGE";
     state.error = COMPANY_SITE;
-    await saveState(tabId, state);
+    await saveIfCurrent(tabId, state);
   }
   async function settleInterrupted(tabId, state) {
     if (!pressInterrupted(state, fillsInFlight.has(tabId), Date.now())) return state;
     state.phase = "FAILED";
     state.error = "INTERRUPTED";
-    await saveState(tabId, state);
+    if (!await saveIfCurrent(tabId, state)) return await loadState(tabId) ?? state;
     if (state.documentId) await showNote(tabId, state, state.documentId);
     return state;
   }
@@ -1435,8 +1457,7 @@
       const state = await loadState(tabId);
       if (state && failedPressNoteDue(state, tab.url, origin, Date.now())) {
         state.failureNoted = tab.url !== void 0;
-        await saveState(tabId, state);
-        await showNote(tabId, state);
+        if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
         return;
       }
       if (!tab.url) {
@@ -1459,6 +1480,8 @@
   chrome.tabs.onRemoved.addListener((tabId) => {
     arming.delete(tabId);
     fillsInFlight.delete(tabId);
+    fillOwner.delete(tabId);
+    tabWrites.delete(tabId);
     void chrome.storage.session.remove(STATE_KEY(tabId));
   });
   async function handlePanel(request) {
@@ -1492,9 +1515,12 @@
       case "COMPLETE": {
         const state = await loadState(request.tabId);
         if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
+        if (state.armedAt !== request.armedAt || !pressOver(state)) {
+          throw new ExtensionApiError(409, "PRESS_CHANGED", "This tab moved on to another application.");
+        }
         await (await api()).completeByUser(state.run.id);
         state.phase = "COMPLETED";
-        await saveState(request.tabId, state);
+        await saveIfCurrent(request.tabId, state);
         return { state };
       }
     }
