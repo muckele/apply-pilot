@@ -309,6 +309,25 @@ This supersedes "Prepare's 85 fit and confidence rule" in D036 item 6 and D037 i
    - the Fill rules;
    - the user's own Submit (D027).
 
+### D041 — Saved answers: explain an experience once, reuse it on later jobs
+**Status:** owner-requested 2026-12-21, built on `feature/saved-answers`, not merged. The owner: "if you don't save those answers... it's not going to know from a previous application that, hey, I do have this experience." The design is in `docs/superpowers/specs/2026-12-21-saved-answers-design.md`.
+
+Until now a line typed in step 2 of the Apply page belonged to one job, so the next job asked again. This is the later owner decision that `docs/EVIDENCE_CORRECTION_SNAPSHOT_DESIGN.md` left open.
+
+1. **Step 2 keeps what the user explains.**
+   - A new or changed line is also saved in the Answer Vault as an experience answer, tagged with the skills the line itself names, together with the job's review or not at all.
+   - Never kept: a line that says the user lacks something, anything about eligibility, pay, health, place or other personal matters, and a line picked from the résumé.
+   - The same answer is kept once. Paused, masked and other kinds of answers, and the sign-up's own, are never changed.
+2. **It comes back on later jobs** that ask for the same requirement or for a tagged skill.
+   - On a job with no current saved review, the box is filled in and labelled "From your saved answers". Unchanged, it needs no new tick, because the user already confirmed it. Changed, it does.
+   - On a job already reviewed, or already applied to, nothing is filled in. A reviewed job offers it with a button.
+   - A longer answer is fitted by whole sentences, never cut inside one, or shown in full for the user to shorten.
+3. **The user stays in charge.** Settings shows each answer and its skills, and lets the user edit, pause or delete it. That doesn't change applications already prepared.
+4. **Career facts now have two sources:** the master résumé, and what the user wrote and confirmed themselves. Neither is ever inferred, and the master résumé is never changed.
+5. **Unchanged:**
+   - snapshot schemas and hashes, prompts, truth checks and AI consent. A saved answer reaches AI only as a line the user saved on that job;
+   - sensitive answers are never sent to AI, and Fill never types an experience answer as saved.
+
 ## 3. Still requires an explicit decision
 
 - Provider/region/account plan, DPA/retention terms, funded experiment budget, and credentials.

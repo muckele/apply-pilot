@@ -144,6 +144,8 @@ Do not write owner-attested or job-specific corrections into the parsed `Resume`
 
 That is broader fact-authority work. The smallest package rejects durable `MASTER_PROFILE` decisions and stores job-only review. A later owner decision can approve a `CareerFact` ledger without rewriting these immutable snapshots.
 
+**2026-12-21:** D041 is that later owner decision, in a smaller form. There is no `CareerFact` ledger: a line the user writes in step 2 is also kept as an `EXPERIENCE` row in their Answer Vault, and offered back on later jobs. It becomes a fact for a job only when the user saves it there, as an ordinary job-only owner attestation in that job's own snapshot. `MASTER_PROFILE` decisions are still rejected, the parsed `Resume` is still never written, and snapshot schemas and hashes are unchanged.
+
 ## Save endpoint trust boundary
 
 The browser-built fact list, gap list, hashes, provenance markers, and `sourceAuthoritative` flags are untrusted preview data. The implemented save endpoint:
