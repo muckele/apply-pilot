@@ -24,9 +24,11 @@ function oneLine(value: string) {
 }
 
 function positionOf(text: string, skill: string) {
-  // "C" is not "C++" or "C#", and "Java" is not "JavaScript".
+  // "C" is not "C++" or "C#", and "Java" is not "JavaScript". One or two letters are often part of a
+  // longer name: "Go-to-market", "C-level", "R&D".
   const escaped = skill.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  return text.search(new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "u"));
+  const joined = skill.length <= 2 ? "&-" : "";
+  return text.search(new RegExp(`(?<![\\p{L}\\p{N}${joined}])${escaped}(?![\\p{L}\\p{N}+#${joined}])`, "u"));
 }
 
 const namedAt = (text: string, skill: string) => positionOf(text, skill) >= 0;
@@ -100,12 +102,13 @@ function sameQuestion(saved: SavedExperienceAnswer, asked: AskedRequirement) {
 
 // `same`: given for this very requirement. `sure`: that, or it names a skill the requirement asks for,
 // so what the user confirmed once is what this job asks. An answer that only carries the skill as a
-// tag still comes back, but the user confirms it again.
+// tag still comes back, but the user confirms it again. So does one for a skill that is also an
+// ordinary word, because the requirement may mean the word ("Access control", "Make cold calls").
 export type MatchedAnswer = SavedExperienceAnswer & Readonly<{ same: boolean; sure: boolean }>;
 
 // The best saved answer for each requirement, or null: the one given for the same requirement, then
-// one that names the skill, then the one with the most matching skills, then the newest. Each answer
-// is used once.
+// one the user needn't confirm again, then the one with the most matching skills, then the newest.
+// Each answer is used once.
 export function matchSavedAnswers(
   asked: readonly AskedRequirement[],
   saved: readonly SavedExperienceAnswer[]
@@ -115,7 +118,7 @@ export function matchSavedAnswers(
     return saved.flatMap((entry) => {
       const same = sameQuestion(entry, requirement);
       const skills = entry.skills.filter((skill) => namesSkill(text, skill));
-      const sure = same || skills.some((skill) => showsSkill(entry.answer, skill));
+      const sure = same || skills.some((skill) => !ORDINARY_WORDS.has(foldText(skill)) && showsSkill(entry.answer, skill));
       return same || skills.length ? [{ index, entry: { ...entry, same, sure }, skills: skills.length }] : [];
     });
   }).sort((left, right) =>

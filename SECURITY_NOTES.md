@@ -53,5 +53,5 @@
 - Matching distinguishes supported keywords from missing or risky keywords.
 - Resume tailoring warns against unsupported keywords.
 - Drafts are saved for user review; they are not sent automatically.
-- Application answers can be revealed and copied. Only saved experience answers (D041) are sent to Google Gemini, as facts for a form's written questions that name the same skill, and only on the user's Apply press. The app and extension never submit employer forms.
+- Application answers can be revealed and copied. Only saved experience answers (D041) are sent to Google Gemini, and only when the user presses a button: as facts for a form's written questions that name the same skill, and, for one used in step 2 of a job, with that job's score, résumé and cover letter like any other line there. The app and extension never submit employer forms.
 - The Answer Vault is for recurring job-application responses, not passwords, government identifiers, identity documents, or financial credentials.

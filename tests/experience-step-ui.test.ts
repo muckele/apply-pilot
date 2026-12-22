@@ -890,21 +890,40 @@ test("a saved answer that doesn't name what is asked is filled in, but the user 
   });
 });
 
-test("writing something else over a saved answer says the saved one still stands, and where to change it", async () => {
-  const still = (harness: Harness) => box(harness, QUENBY).querySelector("[data-saved-still]");
-  await withStep({ savedAnswers: SAVED }, async (harness) => {
-    assert.equal(still(harness) === null, true);
-    await harness.type(textarea(harness, QUENBY), "I haven't earned the Quenby certification.");
-    assert.equal(still(harness)?.textContent, `Your saved answer still says: ${SAVED_LINE} If that's wrong, change it in your saved answers.`);
-    assert.equal(still(harness)?.querySelector("a")?.getAttribute("href"), "/settings/application-answers");
-    await harness.type(textarea(harness, QUENBY), SAVED_LINE);
-    assert.equal(still(harness) === null, true);
-  });
-  // The answer to this very requirement changes with the save.
-  await withStep({ savedAnswers: [{ ...SAVED[0]!, same: true }] }, async (harness) => {
-    await harness.type(textarea(harness, QUENBY), "Earned the Quenby certification in 2023.");
-    assert.equal(still(harness) === null, true);
-  });
+test("writing something else over a saved answer shows what the saved one says, and where to change it", async () => {
+  const says = (harness: Harness) => box(harness, QUENBY).querySelector("[data-saved-says]");
+  // Also for this very requirement: not every line written over an answer replaces or pauses it
+  // ("I don't have 5 years of it"), so a claim they took back must never stand unsaid.
+  for (const saved of [SAVED[0]!, { ...SAVED[0]!, same: true }, { ...SAVED[0]!, same: true, fit: "shortened" as const }]) {
+    await withStep({ savedAnswers: [saved] }, async (harness) => {
+      assert.equal(says(harness) === null, true);
+      for (const line of ["I haven't earned the Quenby certification.", "I only took the Quenby class, not the exam."]) {
+        await harness.type(textarea(harness, QUENBY), line);
+        assert.equal(says(harness)?.textContent, `Your saved answer says: ${SAVED_LINE} If that's wrong, change it in your saved answers.`, line);
+      }
+      assert.equal(says(harness)?.querySelector("a")?.getAttribute("href"), "/settings/application-answers");
+      await harness.type(textarea(harness, QUENBY), SAVED_LINE);
+      assert.equal(says(harness) === null, true);
+    });
+  }
+});
+
+test("a tick given for one filled-in answer doesn't cover another that takes its place", async () => {
+  const { harness, calls } = setup();
+  const show = (text: string) => harness.render(React.createElement(ExperienceStep, props({ savedAnswers: [{ ...SAVED[0]!, text, sure: false }] })));
+  try {
+    await show(SAVED_LINE);
+    await harness.check(tick(harness));
+    assert.equal(blockedReason(harness), null);
+    await show(SAVED_LINE);
+    assert.equal(tick(harness).checked, true, "the same answers again keep the tick");
+    await show("Audited 12 Quenby sites.");
+    assert.equal(tick(harness).checked, false);
+    assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
+    assert.equal(calls.length, 0);
+  } finally {
+    await harness.close();
+  }
 });
 
 test("coming back to the tab reads the saved answers again, and keeps what was typed", async () => {
@@ -928,8 +947,38 @@ test("coming back to the tab reads the saved answers again, and keeps what was t
     assert.equal(refreshed, 1);
     await harness.type(textarea(harness, SQL), "Wrote SQL reports.");
     await show([{ ...SAVED[0]!, text: "Earned the Quenby certification in 2023." }]);
+    assert.equal(refreshed, 1);
     assert.equal(textarea(harness, QUENBY).value, "Earned the Quenby certification in 2023.");
     assert.equal(textarea(harness, SQL).value, "Wrote SQL reports.");
+  } finally {
+    await harness.close();
+  }
+});
+
+test("coming back to the tab while the score updates reads nothing again", async () => {
+  const calls: Call[] = [];
+  const stub = apiStub(calls);
+  let finishMatch: (response: Response) => void = () => {};
+  const { harness } = setup({ calls, fetch: (async (input: RequestInfo | URL, init?: RequestInit) =>
+    String(input).endsWith("/match") && new Headers(init?.headers).get("x-ai-cost-confirmed")
+      ? new Promise<Response>((resolve) => { finishMatch = resolve; })
+      : stub(input, init)) as typeof fetch });
+  let refreshed = 0;
+  const router = { back() {}, forward() {}, prefetch() {}, push() {}, replace() {}, refresh() { refreshed += 1; } };
+  try {
+    await harness.render(React.createElement(AppRouterContext.Provider, { value: router } as never,
+      React.createElement(ExperienceStep, props({ savedAnswers: SAVED }))));
+    await harness.click(harness.button("Update my score · about 8¢"));
+    await harness.click(harness.button("Confirm"));
+    await harness.waitForText(/Updating your score…/u);
+    const before = refreshed;
+    Object.defineProperty(harness.window.document, "visibilityState", { configurable: true, value: "visible" });
+    harness.window.document.dispatchEvent(new harness.window.Event("visibilitychange"));
+    assert.equal(refreshed, before);
+    finishMatch(json(200, { cached: false }));
+    await harness.waitForText(/score was updated/u);
+    harness.window.document.dispatchEvent(new harness.window.Event("visibilitychange"));
+    assert.equal(refreshed > before, true);
   } finally {
     await harness.close();
   }

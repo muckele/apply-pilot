@@ -45,7 +45,8 @@ by question wording, or not at all. None documents tagging by skill.
 - **No duplicates, nothing lost.** The same answer again only adds tags. The same requirement with
   different words updates that answer, unless the new line is just a shortened form of it. A changed
   line updates the saved answer it came from on the same job. On another job it does so only for the same
-  requirement; for another one, step 2 says what the saved answer still says, with a link. A masked or
+  requirement. Whenever something else is typed over a saved answer, step 2 shows what the saved answer
+  says, with a link, because not every line changes it. A masked or
   non-experience row is never touched. A paused one is replaced, and used again, only by a new answer
   to the same requirement.
 - Removing a line from one job doesn't delete the saved answer. Settings does.
@@ -59,7 +60,8 @@ by question wording, or not at all. None documents tagging by skill.
   recent.
 - On a job with no saved review, the box is **filled in**, marked "From your saved answers". No new
   truth tick is needed while it is unchanged, whole, and either given for the same requirement or naming
-  the skill itself; otherwise the tick is asked for. Coming back to the tab reads the saved answers
+  the skill itself; otherwise, and for a product named like an ordinary word ("Access", "Make"), the
+  tick is asked for. Coming back to the tab reads the saved answers
   again, so one changed or deleted in Settings isn't used. The user can edit or clear it, and a cleared box stays
   clear. On a job already reviewed, it is offered with a button, so a finished step isn't reopened.
 - From there it is an ordinary owner-attested line. The snapshot, its hashes, the score, the

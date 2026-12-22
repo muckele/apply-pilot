@@ -202,7 +202,10 @@ export function ExperienceStep({
   // Saved a moment ago: these boxes don't fill again while the page still shows the old review.
   const [sent, setSent] = useState<ReadonlySet<string>>(new Set());
   const [savedLines, setSavedLines] = useState<Record<string, SavedLineDraft>>({});
-  const [attested, setAttested] = useState(false);
+  // The tick covers the saved answers shown when it was given: another text in a box needs its own.
+  const savedTexts = savedAnswers.map((answer) => answer.text).join("\n");
+  const [tickedFor, setTickedFor] = useState<string | null>(null);
+  const attested = tickedFor === savedTexts;
   const [phase, setPhase] = useState<Phase | null>(null);
   // The label pressed, kept while it runs: a save clears the drafts before the re-score, and the
   // label worked out from them would read "Nothing to add" during the re-score.
@@ -230,14 +233,10 @@ export function ExperienceStep({
     const saved = sent.has(item.key) ? undefined : savedAnswerFor(item.key);
     const fromSaved = mode === "write" && saved !== undefined && saved.fit !== "none" && draft.line.trim() === saved.text;
     const confirmed = fromSaved && saved.sure;
-    // What they wrote here instead doesn't change that saved answer, so say it still stands. One given
-    // for this very requirement does change, unless only part of it fits; a no always pauses it.
-    const savedStays = mode === "write" && saved !== undefined && saved.fit !== "none" && Boolean(draft.line.trim()) && !fromSaved &&
-      !(saved.same && (saved.fit === "whole" || ownerFactSaysLacking(draft.line)));
     const gapDraft: GapDraft = mode === "resume"
       ? (chosen ? { choice: "onResume", line: "", attested: false, resumeLine: chosen } : EMPTY_GAP_DRAFT)
       : (draft.line.trim() ? { choice: "add", line: draft.line, attested: attested || confirmed, resumeLine: "" } : EMPTY_GAP_DRAFT);
-    return { item, draft, mode, chosen, saved, fromSaved, confirmed, savedStays, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
+    return { item, draft, mode, chosen, saved, fromSaved, confirmed, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
   });
   const factEntries = review.acceptedFacts.map((fact) => {
     const draft = savedLine(fact.factId);
@@ -335,7 +334,7 @@ export function ExperienceStep({
     setRemovedEarlier(0);
     setModes({});
     setSavedLines({});
-    setAttested(false);
+    setTickedFor(null);
   }
 
   function saveBody() {
@@ -484,7 +483,7 @@ export function ExperienceStep({
         ) : (
           <p className="job-note">Apply Pilot didn&apos;t flag any listed requirement as missing from your résumé. It can&apos;t check every requirement (years of experience, for example), so read your match before you apply.</p>
         )}
-        {entries.map(({ item, draft, mode, chosen, saved, fromSaved, savedStays, problems }, index) => (
+        {entries.map(({ item, draft, mode, chosen, saved, fromSaved, problems }, index) => (
           <fieldset key={item.key} className="job-gap" data-requirement={item.gap.id}>
             <legend className="job-gap-requirement">{item.gap.requirement}</legend>
             {item.gap.tenureSummary ? <p className="job-hint" data-tenure>{item.gap.tenureSummary}</p> : null}
@@ -509,9 +508,10 @@ export function ExperienceStep({
                     </p>
                   ) : saved && !draft.line.trim() ? (
                     <p className="job-hint" data-saved-offer>From your saved answers: {saved.text}{saved.fit === "shortened" ? SHORTENED : ""}</p>
-                  ) : saved && savedStays ? (
-                    <p className="job-hint" data-saved-still>
-                      Your saved answer still says: {saved.text} If that&apos;s wrong, change it in
+                  ) : saved ? (
+                    // What they wrote here instead doesn't always change that answer, so say what it says.
+                    <p className="job-hint" data-saved-says>
+                      Your saved answer says: {saved.text} If that&apos;s wrong, change it in
                       your <Link className="job-inline-link" href="/settings/application-answers">saved answers</Link>.
                     </p>
                   ) : null}
@@ -571,7 +571,7 @@ export function ExperienceStep({
         ) : null}
 
         <label className="job-check">
-          <input type="checkbox" checked={attested} onChange={(event) => { changed(); setAttested(event.target.checked); }} />
+          <input type="checkbox" checked={attested} onChange={(event) => { changed(); setTickedFor(event.target.checked ? savedTexts : null); }} />
           {TRUTH}
         </label>
       </fieldset>

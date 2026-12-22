@@ -39,13 +39,16 @@ const MAXIMUM_BEFORE = new RegExp(`(?:${[
   // A live counter: "0/200 characters".
   "\\b0 ?(?:\\/|of|out of)"
 ].join("|")})(?: an?)?[ :=(-]{0,3}$`, "iu");
+// Plain also for a few: "Keep it within 80 characters", and "Describe yourself in 5 words." at the end.
+const KEEP_BEFORE = /\bkeep(?: [a-z'’]+){1,4} (?:within|under|below)(?: an?)? ?$/iu;
+const IN_FEW_BEFORE = /\bin(?: (?:under|(?:less|fewer) than))? ?$/iu;
 // The looser wordings, where they open their own phrase: "Up to 50 characters", "Tagline (within 60 characters)".
 const LOOSE_BEFORE = /(?:\blimited(?: [a-z'’]+){0,4}|\bup to|\bwithin)(?: an?)?[ :=(-]{0,3}$/iu;
 const LOOSE_ALONE = /(?:^|[.:;([?!–—]) ?(?:limited to|up to|within)(?: an?)?[ :=(-]{0,3}$/iu;
 const UNDER_BEFORE = /(?:\b(?:under|below|(?:less|fewer|shorter) than)|<)(?: an?)?[ (]{0,2}$/iu;
 const IN_BEFORE = /\bin ?$/iu;
-// The mention stands on its own: "(200 characters)", or "What did you build? 200 characters."
-const ALONE_BEFORE = /(?:^|[([?!–—-]|(?<!\bapprox|\bca)\.) ?$/iu;
+// The mention stands on its own: "(200 characters)", "Headline: 60 characters", or "What did you build? 200 characters."
+const ALONE_BEFORE = /(?:^|[([?!:–—-]|(?<!\bapprox|\bca)\.) ?$/iu;
 const ALONE_AFTER = /^ ?(?:$|[)\].;])/u;
 
 const isWords = (unit: string) => /^w/iu.test(unit);
@@ -66,8 +69,10 @@ function limitAt(text: string, match: RegExpMatchArray): number | null {
   if (MINIMUM_AFTER.test(after)) return null;
   const alone = ALONE_BEFORE.test(before) && ALONE_AFTER.test(after);
   if (value < FEW[isWords(unit!) ? "words" : "characters"]) {
-    return !MINIMUM_BEFORE.test(before) && (alone || MAXIMUM_AFTER.test(after) || LOOSE_ALONE.test(before) ||
-      (MAXIMUM_BEFORE.test(before) && !LOOSE_BEFORE.test(before))) ? value : null;
+    if (MINIMUM_BEFORE.test(before)) return null;
+    if (KEEP_BEFORE.test(before) || (IN_FEW_BEFORE.test(before) && ALONE_AFTER.test(after))) return UNDER_BEFORE.test(before) ? value - 1 : value;
+    return alone || MAXIMUM_AFTER.test(after) || LOOSE_ALONE.test(before) ||
+      (MAXIMUM_BEFORE.test(before) && !LOOSE_BEFORE.test(before)) ? value : null;
   }
   if (low) {
     if (count(low) < value && (separator!.toLowerCase() !== "and" || /\bbetween ?$/iu.test(before))) return value;

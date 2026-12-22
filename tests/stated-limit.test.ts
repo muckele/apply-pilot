@@ -66,6 +66,11 @@ test("a few characters or words are read as the limit only when the text says so
     "Describe a time you wrote ad copy limited to 30 characters.", "Tell us about a game you designed with up to 12 characters.",
     "How do you write a text message within 90 characters?", "Sum up your style in 3 words, then explain."
   ]) assert.deepEqual(statedLimit(text), { characters: null, words: null }, text);
+  for (const [text, limit] of [
+    ["Describe yourself in 5 words.", { characters: null, words: 5 }], ["Headline: 60 characters", { characters: 60, words: null }],
+    ["Pitch us in under 50 characters.", { characters: 49, words: null }], ["Please keep it within 80 characters.", { characters: 80, words: null }],
+    ["Keep your headline under 60 characters", { characters: 59, words: null }]
+  ] as const) assert.deepEqual(statedLimit(text), limit, text);
   assert.equal(words("Max 5 words"), 5);
   assert.equal(words("In 5 words or less"), 5);
   assert.equal(characters("No more than 50 characters."), 50);

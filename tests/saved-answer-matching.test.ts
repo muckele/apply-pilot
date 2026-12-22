@@ -34,6 +34,19 @@ test("a skill is named only as a whole word", () => {
   assert.equal(namesSkill("We use Salesforce.", "Salesforce"), true);
 });
 
+test("a one- or two-letter skill is not a part of a longer name", () => {
+  for (const [text, skill] of [
+    ["Go-to-market strategy experience", "Go"], ["Presenting to C-level executives", "C"], ["C-suite reporting", "C"], ["R&D budget ownership", "R"], ["P&C licensing", "C"],
+    ["Objective-C apps", "C"]
+  ] as const) {
+    assert.equal(namesSkill(text, skill), false, text);
+    assert.deepEqual(matchSavedAnswers([gap(text)], [answer("a", { skills: [skill], answer: `Wrote ${skill} services for 3 years.` })]), [null], text);
+  }
+  for (const [text, skill] of [["Go, Rust or C", "Go"], ["Go, Rust or C", "C"], ["Experience with R/Python", "R"], ["Salesforce-based reporting", "Salesforce"]] as const) {
+    assert.equal(namesSkill(text, skill), true, text);
+  }
+});
+
 test("a tag with a capital needs its capitals; a lower-case tag does not care", () => {
   assert.equal(namesSkill("You excel at customer communication", "Excel"), false);
   assert.equal(namesSkill("Advanced Excel models", "Excel"), true);
@@ -144,6 +157,9 @@ test("an answer needs no new yes only for the same requirement, or when it names
   assert.deepEqual(sure(answer("a", { question: "salesforce  Apex development", answer: "Managed 3,000 accounts." })), [true, true]);
   assert.deepEqual(sure(answer("b", { skills: ["Salesforce"], answer: "Ran Salesforce for 40 reps." })), [false, true]);
   assert.deepEqual(sure(answer("c", { skills: ["Salesforce"], answer: "Managed 3,000 accounts for 40 reps." })), [false, false]);
+  // "Access control", "Spring 2027", "Make cold calls": an ordinary word may not be the product here.
+  assert.deepEqual(matchSavedAnswers([gap("Access control systems")], [answer("d", { skills: ["Access"], answer: "Built Access databases." })])
+    .map((found) => found?.sure), [false]);
   // The one that names it goes first, even when the other is newer.
   const newer = answer("newer", { skills: ["Salesforce"], answer: "Managed 3,000 accounts.", updatedAt: "2026-12-20T00:00:00.000Z" });
   const names = answer("names", { skills: ["Salesforce"], answer: "Ran Salesforce for 40 reps." });
