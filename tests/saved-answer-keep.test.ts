@@ -81,13 +81,63 @@ test("a line that says no, or is about eligibility or something personal, is nev
     typed("Ran Salesforce reports weekly. No HubSpot experience.", "Salesforce or HubSpot"),
     typed("I am authorized to work in the US.", "Service delivery"),
     typed("Ran Salesforce reports weekly. I live in Denver.", "Salesforce"),
-    typed("Ran Salesforce reports weekly.", "Must be willing to travel 25%"),
+    typed("Happy to be on the road every week.", "Must be willing to travel 25%"),
+    typed("Any weekend works.", "Weekend shifts"),
     typed("Ran Salesforce reports weekly. My salary was 90k.", "Salesforce"),
+    typed("I negotiated a salary of 90k.", "Negotiation"),
+    typed("I served in the military for four years.", "Leadership"),
+    typed("I received disability benefits.", "Claims handling"),
+    typed("I requested an accommodation at my last job.", "Communication"),
+    typed("I passed a drug test.", "Safety"),
+    typed("I hold a secret clearance.", "Government projects"),
     typed("Ran a support desk for four years.", "Active security clearance or citizenship")
   ];
   for (const line of refused) {
     const { rows, audits } = await keep([], line);
     assert.deepEqual([rows.length, audits.length], [0, 0], line.line);
+  }
+});
+
+test("work with pay, visas, health or people of an age is experience, and is kept", async () => {
+  const work: Array<[line: string, requirement: string]> = [
+    ["Ran payroll for hourly wages.", "Payroll experience"],
+    ["Processed visa applications for 30 clients.", "Experience processing visa applications"],
+    ["Ran new-hire orientation for 40 people.", "Onboarding"],
+    ["Managed consent forms for a clinic.", "Clinic administration"],
+    ["Supported military families at a clinic.", "Family support"],
+    ["Led age-group swim classes.", "Coaching"]
+  ];
+  for (const [line, requirement] of work) assert.deepEqual((await keep([], typed(line, requirement))).rows.map(({ answer }) => answer), [line]);
+});
+
+test("a requirement that only sounds personal keeps an answer that tells of work", async () => {
+  const requirements = [
+    "Salesforce administration within a B2B company", "Hybrid cloud architecture", "Local SEO", "Commission-based sales",
+    "Own the sales pipeline for the US market", "Kubernetes in production, 99.9% uptime", "Drug safety reporting", "Able to lift 50 pounds"
+  ];
+  for (const requirement of requirements) assert.equal((await keep([], typed("Ran this for 12 shops for two years.", requirement))).rows.length, 1, requirement);
+});
+
+test("changing an answer to a no pauses it, so the old claim never comes back", async () => {
+  const saved = () => [row("a", "HubSpot", "Ran HubSpot campaigns for a year.", { skills: ["HubSpot"] }), row("b", "SQL", "Wrote SQL reports.")];
+  const changed = await keep(saved(), typed("I haven't used HubSpot.", "HubSpot", ["HubSpot"], "Ran HubSpot campaigns for a year."));
+  assert.deepEqual(changed.rows.map(({ answer, isActive }) => [answer, isActive]), [["Ran HubSpot campaigns for a year.", false], ["Wrote SQL reports.", true]]);
+  assert.deepEqual(changed.audits.map((entry) => entry.metadata), [{ created: 0, updated: 0, paused: 1 }]);
+  // The same on a later job that asks for the same thing.
+  const later = await keep(saved(), typed("No HubSpot experience.", "HubSpot", ["HubSpot"]));
+  assert.deepEqual(later.rows.map(({ isActive }) => isActive), [false, true]);
+  // A personal line isn't a no, and a no to something else says nothing about this answer.
+  for (const line of [typed("I live in Denver.", "HubSpot"), typed("I haven't used Marketo.", "Marketo")]) {
+    const other = await keep(saved(), line);
+    assert.deepEqual([other.rows.map(({ isActive }) => isActive), other.audits.length], [[true, true], 0], line.line);
+  }
+});
+
+test("a no never touches the sign-up's own answers or a masked one", async () => {
+  const own = SIGN_UP_VAULT_ENTRIES.yearsExperience;
+  for (const kept of [row("a", own.question, "Six years."), row("a", "HubSpot", "Ran HubSpot.", { sensitive: true })]) {
+    const { rows, audits } = await keep([kept], typed("I have never done this.", kept.question));
+    assert.deepEqual([rows[0]!.isActive, audits.length], [true, 0]);
   }
 });
 

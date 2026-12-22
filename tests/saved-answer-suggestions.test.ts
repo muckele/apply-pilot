@@ -61,6 +61,13 @@ test("an answer that says no, is personal, or needs fixing never comes back", ()
   ])[0]?.text, "Ran Salesforce.");
 });
 
+test("an answer about work with pay or visas comes back", () => {
+  const asked = [gap("gap:0", "Experience processing visa applications", ["visa applications"])];
+  const answer = saved("a", "Processed visa applications for 30 clients.", { question: "Experience processing visa applications", skills: [] });
+  assert.deepEqual(suggestSavedAnswers(review(asked), [answer]).map(({ text }) => text), ["Processed visa applications for 30 clients."]);
+  assert.deepEqual(suggestSavedAnswers(review(asked), [saved("b", "Yes, on an H-1B.", { question: answer.question })]), []);
+});
+
 test("an answer this job already has isn't offered again", () => {
   assert.deepEqual(suggestSavedAnswers(review(CRM, ["ran  Salesforce reports weekly."]), [saved("a", "Ran Salesforce reports weekly.")]), []);
   const fitted = suggestSavedAnswers(review(CRM), [saved("a", LONG)])[0]!.text;

@@ -316,7 +316,8 @@ Until now a line typed in step 2 of the Apply page belonged to one job, so the n
 
 1. **Step 2 keeps what the user explains.**
    - A new or changed line is also saved in the Answer Vault as an experience answer, tagged with the skills the line itself names, together with the job's review or not at all.
-   - Never kept: a line that says the user lacks something, anything about eligibility, pay, health, place or other personal matters, and a line picked from the résumé.
+   - Never kept: a line that says the user lacks something, anything about their own eligibility, pay, health, place or other personal matters, and a line picked from the résumé. Work with such things ("Ran payroll for hourly wages") is experience, and is kept.
+   - When the user changes a line to a no, or answers the same requirement with one, the saved answer that said they do is paused, never deleted.
    - The same answer is kept once. Paused, masked and other kinds of answers, and the sign-up's own, are never changed.
 2. **It comes back on later jobs** that ask for the same requirement or for a tagged skill.
    - On a job with no current saved review, the box is filled in and labelled "From your saved answers". Unchanged, it needs no new tick, because the user already confirmed it. Changed, it does.

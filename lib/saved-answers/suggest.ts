@@ -2,8 +2,7 @@ import type { EvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-re
 import { OWNER_FACT_MAX_CHARACTERS, ownerFactProblems } from "@/lib/jobs/owner-fact-cleanup";
 import { askedInStepTwo } from "@/lib/jobs/tailor-decisions";
 import { fitWholeSentences, holdsText, matchSavedAnswers, type SavedExperienceAnswer } from "@/lib/saved-answers/matching";
-import { isOwnQuestion, onlyTellsExperience } from "@/lib/saved-answers/screen";
-import { isSensitiveWording } from "@/lib/application-runs/written-question-screen";
+import { asksExperience, isOwnQuestion, onlyTellsExperience } from "@/lib/saved-answers/screen";
 
 // D041: the saved answer step 2 of a job shows for each requirement it asks about, and no more than
 // it shows. "shortened": only the first whole sentences fit step 2's box. "none": not even one does,
@@ -23,7 +22,7 @@ export function suggestSavedAnswers(
 ): SavedAnswerSuggestion[] {
   const asked = askedInStepTwo(review);
   const usable = saved.filter(({ question, answer, skills }) =>
-    onlyTellsExperience(answer) && !ownerFactProblems(answer).length && !isSensitiveWording(question) &&
+    onlyTellsExperience(answer) && !ownerFactProblems(answer).length && asksExperience(question, answer) &&
     // The sign-up's own answers belong to other questions, unless the user tagged one with a skill.
     (!isOwnQuestion(question) || skills.length > 0) &&
     !review.acceptedFacts.some(({ fact }) => holdsText(fact, fitted(answer).text)));

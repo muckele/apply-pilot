@@ -1,8 +1,6 @@
 import type { Prisma } from "@prisma/client";
 
-import { asksEligibility } from "@/lib/ai/must-have-lines";
 import { parseSkills } from "@/lib/application-answers";
-import { isSensitiveWording } from "@/lib/application-runs/written-question-screen";
 import {
   readReviewGaps,
   requirementIdForJobRef,
@@ -13,7 +11,7 @@ import type { AcceptedEvidenceFact, AcceptedFactActionInput } from "@/lib/jobs/e
 import { OWNER_FACT_MAX_CHARACTERS } from "@/lib/jobs/owner-fact-cleanup";
 import { normalizeText } from "@/lib/normalize";
 import { foldText, holdsText, savedQuestion, skillsFor, type AskedRequirement } from "@/lib/saved-answers/matching";
-import { isOwnQuestion, onlyTellsExperience } from "@/lib/saved-answers/screen";
+import { asksExperience, isOwnQuestion, onlySaysNo, onlyTellsExperience } from "@/lib/saved-answers/screen";
 
 // D041: a line the user wrote in step 2 of the Apply page is also kept in their Answer Vault, so
 // later jobs don't ask again. The job's own copy, its hashes and the score don't depend on this.
@@ -75,9 +73,9 @@ type Row = {
 };
 
 export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, lines: readonly AnsweredLine[]) {
-  const worthKeeping = lines.filter(({ line, asked }) => onlyTellsExperience(line) &&
-    !(asked && (asksEligibility(asked.requirement) || isSensitiveWording(asked.requirement))));
-  if (!worthKeeping.length) return;
+  const worthKeeping = lines.filter(({ line, asked }) => onlyTellsExperience(line) && (!asked || asksExperience(asked.requirement, line)));
+  const noes = lines.filter(({ line }) => onlySaysNo(line));
+  if (!worthKeeping.length && !noes.length) return;
 
   const rows: Row[] = await tx.applicationAnswer.findMany({
     where: { userId },
@@ -86,7 +84,9 @@ export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, 
   });
   const isExperience = (row: Row) => row.category === "EXPERIENCE" && (!isOwnQuestion(row.question) || row.skills.length > 0);
   const mayChange = (row: Row) => isExperience(row) && !isOwnQuestion(row.question) && row.isActive && !row.sensitive;
-  const changes = { created: 0, updated: 0 };
+  const sameText = (row: Row, line: string | null) => line !== null && foldText(row.answer) === foldText(line);
+  const sameQuestion = (row: Row, asked: AskedRequirement | null) => asked !== null && foldText(row.question) === foldText(savedQuestion(asked.requirement));
+  const changes: { created: number; updated: number; paused?: number } = { created: 0, updated: 0 };
 
   async function update(row: Row, answer: string, skills: string[]) {
     if (row.answer === answer && row.skills.join("\n") === skills.join("\n")) return;
@@ -107,13 +107,26 @@ export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, 
   const rewrite = (row: Row, line: string, skills: string[]) =>
     update(row, line, parseSkills([...row.skills.filter((skill) => holdsText(line, skill) || !holdsText(row.answer, skill)), ...skills]));
 
+  // The user now says they don't have it: the answer that said they do is paused, not deleted, so it
+  // never comes back unless they turn it on again in Settings.
+  for (const { replaces, asked } of noes) {
+    for (const row of rows.filter((row) => mayChange(row) && (sameText(row, replaces) || sameQuestion(row, asked)))) {
+      row.isActive = false;
+      const { count } = await tx.applicationAnswer.updateMany({
+        where: { id: row.id!, userId, category: "EXPERIENCE", isActive: true, sensitive: false },
+        data: { isActive: false }
+      });
+      changes.paused = (changes.paused ?? 0) + count;
+    }
+  }
+
   for (const { line, replaces, asked } of worthKeeping) {
     const skills = asked ? skillsFor(line, asked) : [];
-    const from = replaces === null ? undefined : rows.find((row) => mayChange(row) && foldText(row.answer) === foldText(replaces));
+    const from = replaces === null ? undefined : rows.find((row) => mayChange(row) && sameText(row, replaces));
 
     // Already saved, or a shortened form of a longer saved answer: at most it gains a skill the line
     // names. Not when the user has just changed that very answer (from): what they took out goes.
-    const holds = rows.find((row) => isExperience(row) && foldText(row.answer) === foldText(line)) ??
+    const holds = rows.find((row) => isExperience(row) && sameText(row, line)) ??
       rows.find((row) => row !== from && isExperience(row) && holdsText(row.answer, line) && onlyTellsExperience(row.answer));
     if (holds) {
       if (mayChange(holds)) await update(holds, holds.answer, parseSkills([...holds.skills, ...skills.filter((skill) => holdsText(line, skill))]));
@@ -131,7 +144,7 @@ export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, 
     if (taken) {
       // Not for another question that only normalizes alike ("C#", "C++"), nor over an answer longer
       // than step 2's box: that one was written in Settings, and step 2 says it stays there.
-      if (mayChange(taken) && foldText(taken.question) === foldText(question) && taken.answer.length <= OWNER_FACT_MAX_CHARACTERS) {
+      if (mayChange(taken) && sameQuestion(taken, asked) && taken.answer.length <= OWNER_FACT_MAX_CHARACTERS) {
         await rewrite(taken, line, skills);
       }
       continue;
@@ -144,7 +157,7 @@ export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, 
     rows.push({ id: null, ...row, sensitive: false, isActive: true });
   }
 
-  if (!changes.created && !changes.updated) return;
+  if (!changes.created && !changes.updated && !changes.paused) return;
   await tx.auditLog.create({
     data: { userId, action: "application-answer.keep", resource: "ApplicationAnswer", metadata: changes }
   });
