@@ -8,6 +8,7 @@ import {
   buildPanelModel,
   CHECK_FIELD_NOTE,
   failureMessage,
+  isSamePress,
   NO_MATCHING_CHOICE_NOTE,
   type ExtensionTabState
 } from "@/lib/browser-extension/panel-model";
@@ -418,4 +419,13 @@ test("a reloaded form no longer reads as filled: it says to press Apply again, a
   assert.equal(model.message, "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.");
   assert.ok(model.rows.every((entry) => entry.state !== "FILLED"));
   assert.equal(model.askDidItGoThrough, true, "the employer may have reloaded it after the user's own Submit");
+});
+
+test("a Fill's state counts as the tab's only while no newer Apply press replaced it", () => {
+  const press = { runId: "run-a", ticket: "ticket-a", armedAt: 1_000 };
+  assert.equal(isSamePress({ ...press }, press), true);
+  assert.equal(isSamePress(null, press), false, "the tab was closed or cleared");
+  assert.equal(isSamePress({ ...press, runId: "run-b", ticket: "ticket-b", armedAt: 2_000 }, press), false, "Apply on another job");
+  assert.equal(isSamePress({ ...press, ticket: "ticket-a2", armedAt: 2_000 }, press), false, "Apply on the same job again");
+  assert.equal(isSamePress({ ...press, armedAt: 2_000 }, press), false);
 });

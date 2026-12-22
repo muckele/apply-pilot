@@ -13,6 +13,7 @@ import {
   EXTENSION_TOKEN_NAME,
   EXTENSION_TOKEN_TTL_MS,
   MAX_ACTIVE_EXTENSION_TOKENS,
+  KEEP_TOKEN_MIN_REMAINING_MS,
   UNPACKED_EXTENSION_ID,
   allowedExtensionOrigins,
   mintExtensionSessionToken
@@ -208,6 +209,45 @@ test("POST returns the token once, never cached", async () => {
   const body = await response.json() as { token: string; expiresAt: string };
   assert.match(body.token, /^jmc_/);
   assert.equal(body.expiresAt, new Date(NOW.getTime() + EXTENSION_TOKEN_TTL_MS).toISOString());
+});
+
+function postWithToken(token: string) {
+  const headers = new Headers({ origin: EXTENSION_ORIGIN, authorization: `Bearer ${token}` });
+  return new NextRequest("http://localhost/api/browser-extension/session", { method: "POST", headers });
+}
+
+test("a sign-in that presents the account's own live token keeps it: nothing is minted or revoked", async () => {
+  const client = fakePrisma();
+  // Two other browsers of the same account, then this one.
+  await mintExtensionSessionToken({ prismaClient: client as never, now: () => NOW }, "user-a");
+  await mintExtensionSessionToken({ prismaClient: client as never, now: () => NOW }, "user-a");
+  const held = await mintExtensionSessionToken({ prismaClient: client as never, now: () => NOW }, "user-a");
+  for (let save = 0; save < 5; save += 1) {
+    const response = await handlers(client).POST(postWithToken(held.token));
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { token: held.token, expiresAt: held.expiresAt.toISOString() });
+  }
+  assert.equal(client.rows.length, 3);
+  assert.deepEqual(client.rows.filter((row) => row.revokedAt !== null), [], "the account's other browsers stay signed in");
+});
+
+test("a presented token is replaced when it is another account's, revoked, nearly expired, or not an extension token", async () => {
+  const cases: Array<[string, (row: TokenRow) => void]> = [
+    ["another account", (row) => { row.userId = "user-b"; }],
+    ["revoked", (row) => { row.revokedAt = NOW; }],
+    ["nearly expired", (row) => { row.expiresAt = new Date(NOW.getTime() + KEEP_TOKEN_MIN_REMAINING_MS - 1); }],
+    ["a Settings token", (row) => { row.scopes = ["JOB_CAPTURE"]; }]
+  ];
+  for (const [name, change] of cases) {
+    const client = fakePrisma();
+    const held = await mintExtensionSessionToken({ prismaClient: client as never, now: () => NOW }, "user-a");
+    change(client.rows[0]);
+    const response = await handlers(client).POST(postWithToken(held.token));
+    assert.equal(response.status, 201, name);
+    const body = await response.json() as { token: string };
+    assert.notEqual(body.token, held.token, name);
+    assert.equal(client.rows.length, 2, name);
+  }
 });
 
 test("DELETE revokes only the presented token", async () => {

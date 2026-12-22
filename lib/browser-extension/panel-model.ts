@@ -25,6 +25,15 @@ export type ExtensionTabPhase = "ARMED" | "FILLING" | "FILLED" | "RELOADED" | "W
 // WRONG_PAGE on a page the extension has no access to: the employer moved the form to its own site.
 export const COMPANY_SITE = "COMPANY_SITE";
 
+// Whether the tab's stored state is still the same Apply press as a Fill's own copy. A newer press in
+// the same tab replaces the stored state, and an older Fill that finishes later must not write over it.
+export function isSamePress(
+  stored: Pick<ExtensionTabState, "runId" | "ticket" | "armedAt"> | null,
+  own: Pick<ExtensionTabState, "runId" | "ticket" | "armedAt">
+): boolean {
+  return stored !== null && stored.runId === own.runId && stored.ticket === own.ticket && stored.armedAt === own.armedAt;
+}
+
 export type ExtensionTabState = {
   runId: string;
   ticket: string;

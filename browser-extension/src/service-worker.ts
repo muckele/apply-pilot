@@ -18,7 +18,7 @@ import {
   type PanelRequest
 } from "@/lib/browser-extension/messages";
 import { buildPageNote } from "@/lib/browser-extension/page-note";
-import { COMPANY_SITE, failureMessage, type ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
+import { COMPANY_SITE, failureMessage, isSamePress, type ExtensionTabState as TabState } from "@/lib/browser-extension/panel-model";
 import {
   applyTabSurface,
   failedPressNoteDue,
@@ -82,6 +82,15 @@ async function saveState(tabId: number, state: TabState): Promise<void> {
   await applyTabSurface(surfaceChrome, tabId, state);
 }
 
+// Saves a press's state only while the tab still holds that press. Apply pressed again in the same
+// tab replaces it, and the older press's work, finishing later, is then dropped instead of written
+// over the new one (so "Yes, it went through" can't record the wrong application).
+async function saveIfCurrent(tabId: number, state: TabState): Promise<boolean> {
+  if (!isSamePress(await loadState(tabId), state)) return false;
+  await saveState(tabId, state);
+  return true;
+}
+
 function errorCode(error: unknown): string {
   return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
 }
@@ -124,7 +133,7 @@ async function arm(tabId: number, press: { runId: string; ticket: string }): Pro
     state.phase = "FAILED";
     state.error = errorCode(error);
   }
-  await saveState(tabId, state);
+  await saveIfCurrent(tabId, state);
 }
 
 const arming = new Map<number, Promise<void>>();
@@ -154,21 +163,20 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
   fillsInFlight.add(tabId);
   if (!isExactRunTarget(url, state.run.applyUrl)) {
     state.phase = "WRONG_PAGE";
-    await saveState(tabId, state);
-    await showNote(tabId, state);
+    if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
     return;
   }
   state.fillStarted = true;
   state.fillStartedAt = Date.now();
   state.phase = "FILLING";
-  await saveState(tabId, state);
+  if (!(await saveIfCurrent(tabId, state))) return;
   const run = state.run;
   let filledDocumentId: string | undefined;
   try {
     const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
     filledDocumentId = injected[0]?.documentId;
     state.documentId = filledDocumentId;
-    await saveState(tabId, state);
+    if (!(await saveIfCurrent(tabId, state))) return;
     const client = await api();
     const outcome = await keepingAwake(
       () => void chrome.runtime.getPlatformInfo(),
@@ -183,8 +191,7 @@ async function fill(tabId: number, state: TabState, url: string): Promise<void> 
   }
   // The page may have been reloaded under the Fill, after its own "complete" event was handled.
   if (await markReloaded(tabId, state)) return;
-  await saveState(tabId, state);
-  await showNote(tabId, state, filledDocumentId);
+  if (await saveIfCurrent(tabId, state)) await showNote(tabId, state, filledDocumentId);
 }
 
 // Whether the document a Fill went to is still the tab's page: its script there answers.
@@ -193,15 +200,15 @@ function stillThere(tabId: number, documentId: string): Promise<boolean> {
 }
 
 // The same form in a new document: the page was reloaded (or left and opened again), so what Fill
-// typed is gone. It is never filled again by itself; the user is told to press Apply again.
+// typed is gone. It is never filled again by itself; the user is told to press Apply again. A press
+// that a newer one replaced in the meantime is left alone (true: nothing more to save for it).
 async function markReloaded(tabId: number, state: TabState): Promise<boolean> {
   if (!state.run || !state.documentId || await stillThere(tabId, state.documentId)) return false;
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || !isExactRunTarget(tab.url, state.run.applyUrl)) return false;
   state.phase = "RELOADED";
   state.error = null;
-  await saveState(tabId, state);
-  await showNote(tabId, state);
+  if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
   return true;
 }
 

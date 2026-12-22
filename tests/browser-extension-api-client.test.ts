@@ -55,6 +55,19 @@ test("mints from the browser session first, then sends only the bearer token", a
   assert.equal(store.peek(), "jmc_one");
 });
 
+test("a sign-in presents the token this browser holds, so Apply Pilot can keep it", async () => {
+  const sent: Array<string | undefined> = [];
+  const fetch = async (_url: string, init: RequestInit) => {
+    sent.push((init.headers as Record<string, string> | undefined)?.authorization);
+    return json(200, { token: "jmc_held", expiresAt: "2026-12-01T20:00:00.000Z" });
+  };
+  const store = memoryStore("jmc_held");
+  await createExtensionApiClient({ appOrigin: "http://localhost:3000", fetch, tokenStore: store }).mintToken();
+  await createExtensionApiClient({ appOrigin: "http://localhost:3000", fetch, tokenStore: memoryStore() }).mintToken();
+  assert.deepEqual(sent, ["Bearer jmc_held", undefined]);
+  assert.equal(store.peek(), "jmc_held");
+});
+
 test("re-mints once after a 401, then gives up", async () => {
   const calls: string[] = [];
   let minted = 0;
@@ -94,11 +107,12 @@ test("after the website's account changes, Apply and Save both use the account s
   });
   const store = memoryStore("jmc_a");
   assert.deepEqual(await client(store).applies("clz8w7m9a0002qwer1234tyui", "t"), { run: { id: "r" } });
-  assert.deepEqual(calls.splice(0), ["applies Bearer jmc_a", "session", "applies Bearer jmc_b"]);
+  assert.deepEqual(calls.splice(0), ["applies Bearer jmc_a", "session Bearer jmc_a", "applies Bearer jmc_b"]);
   assert.equal(store.peek(), "jmc_b");
 
   await client(memoryStore("jmc_a")).captureJob({ title: "T" });
-  assert.deepEqual(calls.splice(0), ["session", "browser-capture Bearer jmc_b"]);
+  // The held token goes along; Apply Pilot answers with the account signed in now.
+  assert.deepEqual(calls.splice(0), ["session Bearer jmc_a", "browser-capture Bearer jmc_b"]);
 });
 
 test("an application that isn't in the signed-in account is refused after one fresh sign-in", async () => {

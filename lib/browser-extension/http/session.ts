@@ -4,12 +4,14 @@ import { PublicApiError } from "@/lib/api-errors";
 import { prisma } from "@/lib/prisma";
 import {
   APPLICATION_RUN_FILL_SCOPE,
+  readBearerBrowserToken,
   resolveBrowserToken,
   type ResolveBrowserTokenDependencies
 } from "@/lib/security/browser-capture-token";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import {
   allowedExtensionOrigins,
+  keptExtensionTokenExpiry,
   mintExtensionSessionToken,
   type ExtensionSessionTokenDependencies
 } from "@/lib/browser-extension/session-token";
@@ -60,6 +62,12 @@ export function createBrowserExtensionSessionHandlers(dependencies: BrowserExten
         }
         const userId = await dependencies.requireUserId();
         await dependencies.checkRateLimit(`browser-extension:session:${userId}`, 10, 60_000);
+        // The token this browser already holds, if it is still this account's: kept, not replaced.
+        const presented = readBearerBrowserToken(request);
+        const keptUntil = presented ? await keptExtensionTokenExpiry(dependencies, presented, userId) : null;
+        if (presented && keptUntil) {
+          return NextResponse.json({ token: presented, expiresAt: keptUntil.toISOString() }, { status: 200, headers: NO_STORE });
+        }
         const minted = await mintExtensionSessionToken(dependencies, userId);
         return NextResponse.json(
           { token: minted.token, expiresAt: minted.expiresAt.toISOString() },

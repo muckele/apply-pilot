@@ -53,11 +53,13 @@
       }
     }
     async function mintToken() {
+      const current = await input.tokenStore.get();
       const response = await call(`${origin}/api/browser-extension/session`, {
         method: "POST",
         credentials: "include",
         cache: "no-store",
-        redirect: "error"
+        redirect: "error",
+        ...current ? { headers: { authorization: `Bearer ${current}` } } : {}
       });
       if (response.status === 401) {
         const { message } = await errorFrom(response);
@@ -106,7 +108,7 @@
         if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => void 0);
       },
       // The token may be from before the website changed accounts. A saved job goes to whoever is
-      // signed in there now, so each save signs in afresh.
+      // signed in there now, so each save checks the sign-in afresh (the same account keeps its token).
       async captureJob(job) {
         await mintToken();
         return request("POST", "/api/browser-capture", job);
@@ -915,6 +917,9 @@
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
   var COMPANY_SITE = "COMPANY_SITE";
+  function isSamePress(stored, own) {
+    return stored !== null && stored.runId === own.runId && stored.ticket === own.ticket && stored.armedAt === own.armedAt;
+  }
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
@@ -1291,6 +1296,11 @@
     await chrome.storage.session.set({ [STATE_KEY(tabId)]: state });
     await applyTabSurface(surfaceChrome, tabId, state);
   }
+  async function saveIfCurrent(tabId, state) {
+    if (!isSamePress(await loadState(tabId), state)) return false;
+    await saveState(tabId, state);
+    return true;
+  }
   function errorCode(error) {
     return error instanceof ExtensionApiError ? error.code ?? `HTTP_${error.status}` : "EXTENSION_INTERNAL";
   }
@@ -1321,7 +1331,7 @@
       state.phase = "FAILED";
       state.error = errorCode(error);
     }
-    await saveState(tabId, state);
+    await saveIfCurrent(tabId, state);
   }
   var arming = /* @__PURE__ */ new Map();
   var fillsInFlight = /* @__PURE__ */ new Set();
@@ -1344,21 +1354,20 @@
     fillsInFlight.add(tabId);
     if (!isExactRunTarget(url, state.run.applyUrl)) {
       state.phase = "WRONG_PAGE";
-      await saveState(tabId, state);
-      await showNote(tabId, state);
+      if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
       return;
     }
     state.fillStarted = true;
     state.fillStartedAt = Date.now();
     state.phase = "FILLING";
-    await saveState(tabId, state);
+    if (!await saveIfCurrent(tabId, state)) return;
     const run = state.run;
     let filledDocumentId;
     try {
       const injected = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: FILES });
       filledDocumentId = injected[0]?.documentId;
       state.documentId = filledDocumentId;
-      await saveState(tabId, state);
+      if (!await saveIfCurrent(tabId, state)) return;
       const client = await api();
       const outcome = await keepingAwake(
         () => void chrome.runtime.getPlatformInfo(),
@@ -1372,8 +1381,7 @@
       state.error = errorCode(error);
     }
     if (await markReloaded(tabId, state)) return;
-    await saveState(tabId, state);
-    await showNote(tabId, state, filledDocumentId);
+    if (await saveIfCurrent(tabId, state)) await showNote(tabId, state, filledDocumentId);
   }
   function stillThere(tabId, documentId) {
     return chrome.tabs.sendMessage(tabId, { channel: FILL_CHANNEL, command: "DISPOSE" }, { documentId }).then(() => true, () => false);
@@ -1384,8 +1392,7 @@
     if (!tab?.url || !isExactRunTarget(tab.url, state.run.applyUrl)) return false;
     state.phase = "RELOADED";
     state.error = null;
-    await saveState(tabId, state);
-    await showNote(tabId, state);
+    if (await saveIfCurrent(tabId, state)) await showNote(tabId, state);
     return true;
   }
   async function openedOnCompanySite(tabId, armedAt) {

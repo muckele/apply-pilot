@@ -72,12 +72,17 @@ export function createExtensionApiClient(input: Readonly<{
     }
   }
 
+  // Signs in from the browser's Apply Pilot session. The token this browser already holds goes
+  // along: Apply Pilot keeps it when it is still the signed-in account's, so a sign-in doesn't
+  // retire the token another browser of the same account is using.
   async function mintToken(): Promise<string> {
+    const current = await input.tokenStore.get();
     const response = await call(`${origin}/api/browser-extension/session`, {
       method: "POST",
       credentials: "include",
       cache: "no-store",
-      redirect: "error"
+      redirect: "error",
+      ...(current ? { headers: { authorization: `Bearer ${current}` } } : {})
     });
     if (response.status === 401) {
       const { message } = await errorFrom(response);
@@ -132,7 +137,7 @@ export function createExtensionApiClient(input: Readonly<{
       if (token) await send(token, "DELETE", "/api/browser-extension/session").catch(() => undefined);
     },
     // The token may be from before the website changed accounts. A saved job goes to whoever is
-    // signed in there now, so each save signs in afresh.
+    // signed in there now, so each save checks the sign-in afresh (the same account keeps its token).
     async captureJob(job: Record<string, unknown>) {
       await mintToken();
       return request<{ job: { title: string; company: string }; path: string }>("POST", "/api/browser-capture", job);
