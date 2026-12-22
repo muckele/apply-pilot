@@ -105,12 +105,14 @@ function namesCompany(sentence: string, company: string) {
   return company.length >= 2 && new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(company)}(?![\\p{L}\\p{N}])`, "u").test(sentence);
 }
 
-// Whether a text names this employer: whole words in any case, but a one-word name only as written and
-// after "at", since it could be an ordinary word ("80 target accounts").
+// Whether a text names this employer, in whole words: after "at", or anywhere as written if the name has a
+// space, since a name can be ordinary words too ("80 target accounts", "the best buy display").
 export function namesEmployer(text: string, company: string) {
   if (!company) return false;
-  const name = `${escapeRegExp(company)}(?![\\p{L}\\p{N}])`;
-  return (/\s/u.test(company) ? new RegExp(`(?<![\\p{L}\\p{N}])${name}`, "iu") : new RegExp(`(?<![\\p{L}\\p{N}])[Aa]t ${name}`, "u")).test(text);
+  const spaced = /\s/u.test(company);
+  const says = (before: string, flags: string) =>
+    new RegExp(`(?<![\\p{L}\\p{N}])${before}${escapeRegExp(company)}(?![\\p{L}\\p{N}])`, flags).test(text);
+  return says("[Aa]t ", spaced ? "iu" : "u") || (spaced && says("", "u"));
 }
 
 const NO_EMPLOYER = { group: { kind: "other" as const, key: "other", rank: 0 }, naming: 2 as const };

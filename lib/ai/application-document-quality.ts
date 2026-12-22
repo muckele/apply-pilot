@@ -285,7 +285,7 @@ export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
       incomplete("claimsUsed", "Cover letter evidence is not varied across the available source context.");
     }
     if (confusesEmployers(payload, paragraphs, output.claimsUsed)) {
-      incomplete("claimsUsed", "Cover letter could read as crediting one employer's work to another.");
+      incomplete("claimsUsed", "Cover letter could read as crediting one employer's work to another. If a job on your résumé has no title, company or dates, add them first.");
     }
   }
 

@@ -17,7 +17,7 @@ import { coverLetterPrompt } from "@/prompts/coverLetterPrompt";
 // another employer's work without naming that employer first.
 
 const NOT_VARIED = "Cover letter evidence is not varied across the available source context.";
-const WRONG_EMPLOYER = "Cover letter could read as crediting one employer's work to another.";
+const WRONG_EMPLOYER = "Cover letter could read as crediting one employer's work to another. If a job on your résumé has no title, company or dates, add them first.";
 const NOT_ENOUGH = "Cover letter does not use enough distinct available applicant evidence.";
 
 type Job = { header: string; company: string; title: string; startDate: string; endDate: string; bullets: string[] };
@@ -223,7 +223,12 @@ test("a job with no lead line is named by its first sentence, and the next job i
   assert.throws(() => finalize(payload, [[FIRST, SECOND], [TICKETS, ROTA_SAID], [THIRD, FOURTH]]), refusedWith(WRONG_EMPLOYER));
 });
 
-test("an employer's name counts in any case, but an ordinary word is not a name", () => {
+test("going back to a job with no lead line is refused too", () => {
+  const payload = payloadOf({ jobs: [{ ...ONLY_JOB, startDate: "" }, RENTALS] });
+  assert.throws(() => finalize(payload, [[FIRST, SECOND], [COACHED, TICKETS], [THIRD, FOURTH]]), refusedWith(WRONG_EMPLOYER));
+});
+
+test("an employer's name counts as written, or in any case after \"at\", but ordinary words are not a name", () => {
   const after = (company: string, bullets: string[], sentence: string) => finalize(
     payloadOf({ jobs: [ANALYTICS, { ...RENTALS, company, startDate: "", bullets }] }),
     [[REDUCED, DASHBOARD], [{ says: sentence, cites: bullets[0]! }, inFirstPerson(bullets[1]!)]]);
@@ -231,7 +236,10 @@ test("an employer's name counts in any case, but an ordinary word is not a name"
   assert.ok(after("Northwind Rentals", [shouted.replace("I ", ""), RENTALS.bullets[0]!], shouted).coverLetter.includes(shouted));
   const atBeacon = "At Beacon, I managed the weekend rota.";
   assert.ok(after("Beacon", [atBeacon.replace("I ", ""), RENTALS.bullets[0]!], atBeacon).coverLetter.includes(atBeacon));
+  const frontDesk = "I managed the Northwind Rentals front desk.";
+  assert.ok(after("Northwind Rentals", [frontDesk.replace("I m", "M"), RENTALS.bullets[0]!], frontDesk).coverLetter.includes(frontDesk));
   assert.throws(() => after("Beacon", ["Managed 80 beacon installs.", RENTALS.bullets[0]!], "I managed 80 beacon installs."), refusedWith(WRONG_EMPLOYER));
+  assert.throws(() => after("Best Buy", ["Managed the best buy display.", RENTALS.bullets[0]!], "I managed the best buy display."), refusedWith(WRONG_EMPLOYER));
 });
 
 test("two roles at one employer share a paragraph only when it names the employer", () => {
