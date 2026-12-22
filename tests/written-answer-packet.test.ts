@@ -302,6 +302,38 @@ test("no draft ever lands on a sensitive, unanswered, saved-answer or unmarked q
   assert.equal(draftedPacketAnswer(field(WHY), hidden), null);
 });
 
+test("a draft over the question's own limit never reaches the packet", () => {
+  const limited = buildNormalizedApplicationFormInspection({
+    authoritativeApplyHost: "jobs.ashbyhq.com",
+    report: {
+      schemaVersion: FORM_INSPECTION_SCHEMA_VERSION,
+      forms: [{
+        title: "Application",
+        sections: [{
+          heading: null,
+          fields: [
+            { question: PROJECT, helpText: "30 characters or less", maxLength: null },
+            { question: WHY, helpText: null, maxLength: 30 },
+            { question: TROUBLESHOOTING, helpText: "Max 5 words", maxLength: null }
+          ].map(({ question, helpText, maxLength }) => ({
+            question, helpText, fieldType: "TEXTAREA", unsupportedReason: null, required: true, autocomplete: null,
+            constraints: { minLength: null, maxLength, min: null, max: null, step: null, acceptedFileTypes: [], multiple: false },
+            choices: []
+          }))
+        }]
+      }]
+    }
+  });
+  const fields = limited.snapshot.forms.flatMap((form) => form.sections.flatMap((section) => section.fields));
+  assert.equal(fields.length, 3);
+  for (const field of fields) {
+    const accepts = (text: string) =>
+      draftedPacketAnswer(field, writtenAnswerDraftsFor(limited.snapshot, SOURCE, [drafted(field.normalizedFieldKey, text)])) !== null;
+    assert.equal(accepts("I built an incident dashboard."), true, field.question ?? "");
+    assert.equal(accepts("I built an incident dashboard, twice."), false, field.question ?? "");
+  }
+});
+
 test("the public packet marks a drafted answer and names no other provenance", async () => {
   const { toPublicApplicationRunAnswerPacket } = await import("@/lib/application-runs/answer-packet-api");
   const answer = (writtenByApplyPilot: boolean) => ({
