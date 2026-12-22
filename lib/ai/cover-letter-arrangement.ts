@@ -105,6 +105,14 @@ function namesCompany(sentence: string, company: string) {
   return company.length >= 2 && new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(company)}(?![\\p{L}\\p{N}])`, "u").test(sentence);
 }
 
+// Whether a text names this employer: whole words in any case, but a one-word name only as written and
+// after "at", since it could be an ordinary word ("80 target accounts").
+export function namesEmployer(text: string, company: string) {
+  if (!company) return false;
+  const name = `${escapeRegExp(company)}(?![\\p{L}\\p{N}])`;
+  return (/\s/u.test(company) ? new RegExp(`(?<![\\p{L}\\p{N}])${name}`, "iu") : new RegExp(`(?<![\\p{L}\\p{N}])[Aa]t ${name}`, "u")).test(text);
+}
+
 const NO_EMPLOYER = { group: { kind: "other" as const, key: "other", rank: 0 }, naming: 2 as const };
 
 function groupOf(entry: ApplicationDocumentClaimEvidence, employers: readonly Employer[]) {

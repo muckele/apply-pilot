@@ -25,7 +25,7 @@ import {
   type ApplicationDocumentPayload,
   type TailoredResumeClaimsOutput
 } from "@/lib/ai/application-document-claims";
-import { arrangeCoverLetterByRecord, employersOf } from "@/lib/ai/cover-letter-arrangement";
+import { arrangeCoverLetterByRecord, employersOf, namesEmployer } from "@/lib/ai/cover-letter-arrangement";
 import { mustHaveLines, type MustHaveLine } from "@/lib/ai/must-have-lines";
 import { leadLineOccurrences, placeLeadLines, withoutRepeatedLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
@@ -228,14 +228,25 @@ function checkedCoverLetter(
   };
 }
 
-// Whether a paragraph holds facts of two employers, so that one's could read as the other's.
-function mixesEmployers(payload: ApplicationDocumentPayload, paragraphs: readonly string[], claims: readonly ApplicationDocumentClaimEvidence[]) {
+// Whether one employer's work could read as another's: a paragraph holds facts of two employers, or it
+// follows another employer's paragraph and neither its lead line nor its first cited sentence names
+// its own (a job with no title, employer or dates has no lead line, nor do two roles together).
+function confusesEmployers(payload: ApplicationDocumentPayload, paragraphs: readonly string[], claims: readonly ApplicationDocumentClaimEvidence[]) {
   const employers = employersOf(payload);
-  return paragraphs.some((paragraph) => new Set(claims.filter((entry) => containsComparable(paragraph, entry.claim))
-    .flatMap((entry) => entry.citations.flatMap(({ ref }) => {
-      const record = /^resume\.workHistory\[(\d+)\]$/u.exec(ref);
-      return record ? [employers[Number(record[1])]?.key] : [];
-    }))).size > 1);
+  let previous: string | undefined;
+  return paragraphs.some((paragraph) => {
+    const text = paragraph.replace(/\s+/gu, " ");
+    const work = claims.filter((entry) => containsComparable(text, entry.claim)).flatMap((entry) => entry.citations.flatMap(({ ref }) => {
+      const employer = employers[Number(/^resume\.workHistory\[(\d+)\]$/u.exec(ref)?.[1])];
+      const at = text.toLocaleLowerCase().indexOf(comparable(entry.claim));
+      return employer ? [{ employer, at, end: at + comparable(entry.claim).length }] : [];
+    })).sort((left, right) => left.at - right.at);
+    if (!work.length) return false;
+    const { employer, end } = work[0]!;
+    const changed = previous !== undefined && previous !== employer.key;
+    previous = employer.key;
+    return work.some((entry) => entry.employer.key !== employer.key) || (changed && !namesEmployer(text.slice(0, end), employer.company));
+  });
 }
 
 export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
@@ -267,12 +278,15 @@ export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
   ));
   // Résumé facts are variety enough, whichever section they come from, as the prompt says: a truthful
   // letter whose facts all came from work history was refused here. Saved lines alone, or profile
-  // facts alone, are not. Nor is a letter that mixes two employers in a paragraph, or one of lines
-  // from no section (resume.rawText), which carry no employer to tell that by.
-  const onResumeAlone = resumeAlone && !mixesEmployers(payload, paragraphs, output.claimsUsed) &&
-    [...usedFamilies].some((family) => family.startsWith("resume.") && family !== "resume.rawText");
-  if (availableFamilies.size >= 2 && usedFamilies.size < 2 && !onResumeAlone) {
-    incomplete("claimsUsed", "Cover letter evidence is not varied across the available source context.");
+  // facts alone, are not. Nor are lines from no section (resume.rawText), which carry no employer, so
+  // nothing shows whether one employer's work reads as another's.
+  if (availableFamilies.size >= 2 && usedFamilies.size < 2) {
+    if (!resumeAlone || ![...usedFamilies].some((family) => family.startsWith("resume.") && family !== "resume.rawText")) {
+      incomplete("claimsUsed", "Cover letter evidence is not varied across the available source context.");
+    }
+    if (confusesEmployers(payload, paragraphs, output.claimsUsed)) {
+      incomplete("claimsUsed", "Cover letter could read as crediting one employer's work to another.");
+    }
   }
 
   const evidenceParagraphs = substantiveParagraphs.filter((paragraph) =>

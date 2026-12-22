@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { validateCoverLetterClaims, type ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { assembleCoverLetterProviderOutput, buildApplicationDocumentFactCatalog } from "@/lib/ai/application-document-facts";
-import { coverLetterRemovals, finalizeCoverLetter } from "@/lib/ai/application-document-quality";
+import { coverLetterRemovals, finalizeCoverLetter, validateCoverLetterQuality } from "@/lib/ai/application-document-quality";
 import { getCoverLetterLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 import { buildApplicationDocumentPayload } from "@/lib/ai/resume-tailoring-payload";
 import { coverLetterPrompt } from "@/prompts/coverLetterPrompt";
@@ -13,9 +13,11 @@ import { coverLetterPrompt } from "@/prompts/coverLetterPrompt";
 // from work history. The prompt called the whole résumé one kind of source, while the check counted
 // each résumé section as its own and wanted two. Résumé facts now satisfy the check on their own,
 // whichever section they come from; saved lines alone, or profile facts alone, still do not. Letters
-// let in this way name each employer once, and never mix two employers in one paragraph.
+// let in this way name each employer once, never mix two employers in one paragraph, and never pass to
+// another employer's work without naming that employer first.
 
 const NOT_VARIED = "Cover letter evidence is not varied across the available source context.";
+const WRONG_EMPLOYER = "Cover letter could read as crediting one employer's work to another.";
 const NOT_ENOUGH = "Cover letter does not use enough distinct available applicant evidence.";
 
 type Job = { header: string; company: string; title: string; startDate: string; endDate: string; bullets: string[] };
@@ -138,6 +140,7 @@ function assertCites(result: ReturnType<typeof finalize>, sentences: readonly st
 const [REDUCED, DASHBOARD] = ANALYTICS.bullets.map(inFirstPerson) as [string, string];
 const [COACHED, TICKETS] = RENTALS.bullets.map(inFirstPerson) as [string, string];
 const [FIRST, SECOND, THIRD, FOURTH] = ONLY_JOB.bullets.map(inFirstPerson) as [string, string, string, string];
+const ROTA_SAID = { says: I_ROTA, cites: ROTA };
 const TWO_JOBS = [[REDUCED, DASHBOARD], [COACHED, TICKETS]];
 
 test("a letter whose facts all come from two jobs passes", () => {
@@ -190,15 +193,67 @@ test("a letter that also cites a project reads as it did before", () => {
 // two, so the engine's own order is checked next, where the 18% reads as Northwind's.
 test("a true fact that reads as another employer's is refused", () => {
   const payload = payloadOf({ jobs: [ONLY_JOB, RENTALS_NAMED] });
-  const rota = { says: I_ROTA, cites: ROTA };
-  assert.throws(() => finalize(payload, [[rota, FIRST, SECOND], [FOURTH, TICKETS]]), refusedWith(NOT_VARIED));
+  assert.throws(() => finalize(payload, [[ROTA_SAID, FIRST, SECOND], [FOURTH, TICKETS]]), refusedWith(WRONG_EMPLOYER));
 });
 
-test("two roles at one employer may share a paragraph", () => {
+// A job with one of these missing has no lead line, so nothing would tell its paragraph from the
+// one before it.
+for (const [missing, field] of [["title", "title"], ["company", "company"], ["start date", "startDate"], ["end date", "endDate"]] as const) {
+  test(`work of a job with no ${missing} is refused after another employer's`, () => {
+    const payload = payloadOf({ jobs: [ANALYTICS, { ...RENTALS, [field]: "" }] });
+    assert.throws(() => finalize(payload, TWO_JOBS), refusedWith(WRONG_EMPLOYER));
+  });
+}
+
+test("a first paragraph that names no employer reads as no one else's", () => {
+  const payload = payloadOf({ jobs: [{ ...ANALYTICS, startDate: "" }, RENTALS] });
+  const [rentals] = getCoverLetterLeadLines(payload);
+  assert.deepEqual(paragraphsOf(finalize(payload, TWO_JOBS).coverLetter).slice(3, 5),
+    [`${REDUCED} ${DASHBOARD}`, `${rentals!.line} ${COACHED} ${TICKETS}`]);
+});
+
+// Grouped by employer these letters are refused for their paragraphs, so the engine's order decides.
+test("a job with no lead line is named by its first sentence, and the next job is named again", () => {
+  const payload = payloadOf({ jobs: [ONLY_JOB, { ...RENTALS_NAMED, startDate: "" }] });
+  const lead = getCoverLetterLeadLines(payload)[0]!.line;
+  const result = finalize(payload, [[FIRST, SECOND], [ROTA_SAID, TICKETS], [THIRD, FOURTH]]);
+  assert.deepEqual(paragraphsOf(result.coverLetter).slice(3, 6),
+    [`${lead} ${FIRST} ${SECOND}`, `${I_ROTA} ${TICKETS}`, `${lead} ${THIRD} ${FOURTH}`]);
+  // Named only by a later sentence, the first one still reads as the other employer's.
+  assert.throws(() => finalize(payload, [[FIRST, SECOND], [TICKETS, ROTA_SAID], [THIRD, FOURTH]]), refusedWith(WRONG_EMPLOYER));
+});
+
+test("an employer's name counts in any case, but an ordinary word is not a name", () => {
+  const after = (company: string, bullets: string[], sentence: string) => finalize(
+    payloadOf({ jobs: [ANALYTICS, { ...RENTALS, company, startDate: "", bullets }] }),
+    [[REDUCED, DASHBOARD], [{ says: sentence, cites: bullets[0]! }, inFirstPerson(bullets[1]!)]]);
+  const shouted = "At NORTHWIND RENTALS, I managed the weekend rota.";
+  assert.ok(after("Northwind Rentals", [shouted.replace("I ", ""), RENTALS.bullets[0]!], shouted).coverLetter.includes(shouted));
+  const atBeacon = "At Beacon, I managed the weekend rota.";
+  assert.ok(after("Beacon", [atBeacon.replace("I ", ""), RENTALS.bullets[0]!], atBeacon).coverLetter.includes(atBeacon));
+  assert.throws(() => after("Beacon", ["Managed 80 beacon installs.", RENTALS.bullets[0]!], "I managed 80 beacon installs."), refusedWith(WRONG_EMPLOYER));
+});
+
+test("two roles at one employer share a paragraph only when it names the employer", () => {
   const promoted: Job = { ...RENTALS, header: "Support Agent | Northwind Rentals | 2015 – 2017", title: "Support Agent", startDate: "2015", endDate: "2017", bullets: ["Managed 80 partner accounts."] };
-  const result = finalize(payloadOf({ jobs: [ANALYTICS, RENTALS, promoted] }), [[REDUCED, DASHBOARD], [COACHED, TICKETS, FOURTH]]);
-  assertCites(result, [REDUCED, DASHBOARD, COACHED, TICKETS, FOURTH], "resume.workHistory[");
-  assert.ok(paragraphsOf(result.coverLetter).includes(`${COACHED} ${TICKETS} ${FOURTH}`), result.coverLetter);
+  const payload = payloadOf({ jobs: [ANALYTICS, RENTALS, promoted] });
+  const leads = getCoverLetterLeadLines(payload).map(({ line }) => line);
+  assert.throws(() => finalize(payload, [[REDUCED, DASHBOARD], [COACHED, TICKETS, FOURTH]]), refusedWith(WRONG_EMPLOYER));
+  // Written as a paragraph per role, each opens with its own lead line.
+  const perRole = finalize(payload, [[REDUCED, DASHBOARD], [COACHED, TICKETS], [FOURTH]]);
+  assert.deepEqual(paragraphsOf(perRole.coverLetter).slice(3, 6),
+    [`${leads[0]} ${REDUCED} ${DASHBOARD}`, `${leads[1]} ${COACHED} ${TICKETS}`, `${leads[2]} ${FOURTH}`]);
+  // A sentence that names the employer opens the paragraph they share.
+  const named = finalize(payloadOf({ jobs: [ANALYTICS, RENTALS_NAMED, promoted] }), [[REDUCED, DASHBOARD], [COACHED, TICKETS, FOURTH, ROTA_SAID]]);
+  assert.deepEqual(paragraphsOf(named.coverLetter).slice(3, 5), [`${leads[0]} ${REDUCED} ${DASHBOARD}`, `${I_ROTA} ${COACHED} ${TICKETS} ${FOURTH}`]);
+});
+
+// The document diagnostics and the review bundle call the check itself, with no finalizer.
+test("the check on its own applies the same rule", () => {
+  const payload = payloadOf({ jobs: [ONLY_JOB, RENTALS] });
+  const check = (body: readonly Sentence[][]) => validateCoverLetterQuality(payload, validateCoverLetterClaims(payload, draft(payload, body)));
+  assert.doesNotThrow(() => check([[FIRST, SECOND], [THIRD, FOURTH]]));
+  assert.throws(() => check([[FIRST, TICKETS], [SECOND, FOURTH]]), refusedWith(WRONG_EMPLOYER));
 });
 
 // Lines the résumé reader left outside every section carry no employer, so nothing shows whether
