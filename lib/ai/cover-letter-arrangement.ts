@@ -68,7 +68,8 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
 }
 
-function employersOf(payload: ApplicationDocumentPayload): Employer[] {
+// The employer of each work record, in résumé order; records that share a company name share a key.
+export function employersOf(payload: ApplicationDocumentPayload): Employer[] {
   const records: unknown = payload.resume?.workHistory;
   if (!Array.isArray(records)) return [];
   const rankByKey = new Map<string, number>();
@@ -102,6 +103,16 @@ function namedEmployer(sentence: string, employers: readonly Employer[]) {
 // Whether a sentence names the company applied to, as written in the job (case kept, whole words).
 function namesCompany(sentence: string, company: string) {
   return company.length >= 2 && new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(company)}(?![\\p{L}\\p{N}])`, "u").test(sentence);
+}
+
+// Whether a text names this employer, in whole words: after "at", or anywhere as written if the name has a
+// space, since a name can be ordinary words too ("80 target accounts", "the best buy display").
+export function namesEmployer(text: string, company: string) {
+  if (!company) return false;
+  const spaced = /\s/u.test(company);
+  const says = (before: string, flags: string) =>
+    new RegExp(`(?<![\\p{L}\\p{N}])${before}${escapeRegExp(company)}(?![\\p{L}\\p{N}])`, flags).test(text);
+  return says("[Aa]t ", spaced ? "iu" : "u") || (spaced && says("", "u"));
 }
 
 const NO_EMPLOYER = { group: { kind: "other" as const, key: "other", rank: 0 }, naming: 2 as const };

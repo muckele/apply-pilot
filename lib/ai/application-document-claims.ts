@@ -756,7 +756,7 @@ export function tailoredResumeLinesWithoutEvidence(
 }
 
 // The kind of source a citation belongs to ("resume.workHistory", "reviewedEvidence.facts", …): the
-// cover-letter variety check counts these.
+// cover-letter variety check counts these, and one résumé section can be enough for it.
 export function applicationDocumentReferenceFamily(ref: string) {
   return ref.replace(/\[\d+\](?:\.fact)?$/u, "");
 }

@@ -90,6 +90,20 @@ export function leadLineOccurrences(payload: ApplicationDocumentPayload, coverLe
   return getCoverLetterLeadLines(payload).flatMap((lead) => [...coverLetter.matchAll(linePattern(lead.line, "giu"))].map(() => lead.line));
 }
 
+// The letter placeLeadLines returned, without a lead line that also opens the evidence paragraph
+// before it: a letter about one job would name that job at the start of every paragraph.
+export function withoutRepeatedLeadLines(payload: ApplicationDocumentPayload, coverLetter: string, claims: readonly Evidence[]) {
+  const leads = getCoverLetterLeadLines(payload);
+  let previous: string | undefined;
+  return coverLetter.split(/\n\s*\n/u).map((paragraph) => {
+    if (!claims.some((entry) => comparable(paragraph).includes(comparable(entry.claim)))) return paragraph;
+    const line = leads.find((lead) => linePattern(lead.line, "iu").test(paragraph))?.line;
+    const repeated = line !== undefined && line === previous;
+    previous = line;
+    return repeated ? paragraph.replace(linePattern(line, "iu"), "").trim() : paragraph;
+  }).join("\n\n");
+}
+
 // The letter with each paragraph whose evidence all cites one work record opened by that record's
 // lead line, and every lead line anywhere else taken out. Returns the same text when nothing
 // changes; a paragraph whose line is already in place keeps its exact wording.

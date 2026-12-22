@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { PublicApiError } from "@/lib/api-errors";
-import { applicationAnswerCategories } from "@/lib/application-answers";
+import { applicationAnswerCategories, parseSkills, SAVED_SKILL_MAX_CHARACTERS, SAVED_SKILLS_MAX } from "@/lib/application-answers";
 import { normalizeText } from "@/lib/normalize";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -10,8 +10,10 @@ import { apiErrorResponse, requireUserId } from "@/lib/user-context";
 
 const patchAnswerSchema = z.object({
   category: z.enum(applicationAnswerCategories).optional(),
-  question: z.string().trim().min(3).max(300).optional(),
+  // Shorter than a new one may be: step 2 keeps an answer under the job's requirement, even "R".
+  question: z.string().trim().min(1).max(300).optional(),
   answer: z.string().trim().min(1).max(4000).optional(),
+  skills: z.array(z.string().trim().min(1).max(SAVED_SKILL_MAX_CHARACTERS)).max(SAVED_SKILLS_MAX).transform(parseSkills).optional(),
   sensitive: z.boolean().optional(),
   isActive: z.boolean().optional()
 });

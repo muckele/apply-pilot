@@ -127,6 +127,19 @@ test("saved answers copy to the clipboard; sensitive questions are 'answer this 
   });
 });
 
+test("experience answers are folded away, so the common questions stay easy to find", async () => {
+  const view = await kitView((data) => { data.applicationAnswer.push(
+    { id: "vault-crm", userId: OWNER, category: "EXPERIENCE", question: "Experience with Salesforce", answer: "Ran Salesforce reports.", sensitive: false, isActive: true }
+  ); });
+  await mounted(view, ok, async ({ container, copied }) => {
+    const details = element<HTMLDetailsElement>(container, "[data-experience-answers]");
+    assert.equal(details.open, false);
+    assert.equal(details.querySelector("summary")?.textContent, "Experience you've explained (1)");
+    await click(element(element(details, "[data-saved-answer='vault-crm']"), "[data-copy-button]"));
+    assert.deepEqual(copied, ["Ran Salesforce reports."]);
+  });
+});
+
 test("downloads reuse the export route and are offered only for export-ready documents", async () => {
   const view = await kitView();
   await mounted(view, () => new Response("docx-bytes", { headers: { "content-disposition": 'attachment; filename="resume.docx"' } }), async ({ container, requests }) => {

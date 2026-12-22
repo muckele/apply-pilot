@@ -8,6 +8,7 @@ import {
   permittedDispositionForClassification,
   type ApplicationQuestionClassification
 } from "@/lib/application-runs/question-classification";
+import { isOwnQuestion } from "@/lib/saved-answers/screen";
 
 // Apply Kit answers. The deterministic answer packet needs a browser form inspection, so without
 // a run the kit uses the same question classifier on a fixed set of common questions and on the
@@ -110,6 +111,8 @@ export type ApplyKitCommonQuestion =
 export type ApplyKitAnswers = {
   common: ApplyKitCommonQuestion[];
   otherSaved: ApplyKitSavedAnswer[];
+  // What the user explained about their experience, in step 2 of a job or in Settings (D041).
+  experience: ApplyKitSavedAnswer[];
   answerYourself: Array<{ id: string; question: string; reason: string }>;
 };
 
@@ -148,8 +151,16 @@ function vaultSensitivity(row: ApplyKitVaultRow): VaultSensitivity {
   return { sensitive: false, classification: null, semanticFieldKey: null };
 }
 
+// An experience answer that isn't one of the sign-up's own. Its question is usually a job's
+// requirement, not something a form asks.
+function explainsExperience(row: ApplyKitVaultRow) {
+  return row.category === "EXPERIENCE" && !isOwnQuestion(row.question);
+}
+
 function matchesCommonQuestion(row: ApplyKitVaultRow, question: ApplyKitCommonQuestionDefinition) {
   if (question.sensitive || question.semanticFieldKey === null) return false;
+  // "GitHub" or "5+ years of experience" as a requirement doesn't ask for a link or a number.
+  if (explainsExperience(row) && (question.classification !== "EXPERIENCE" || /\d/u.test(row.question))) return false;
   try {
     const result = classify(row.question, question.fieldType);
     return result.classification === question.classification && result.semanticFieldKey === question.semanticFieldKey;
@@ -187,11 +198,13 @@ export function buildApplyKitAnswers(rows: readonly ApplyKitVaultRow[]): ApplyKi
     return [{ id: row.id, question: row.question, reason: sensitiveReason(classification) }];
   });
 
+  const listed = (rows: readonly ApplyKitVaultRow[]) => rows
+    .filter((row) => !matched.has(row.id))
+    .map((row) => ({ id: row.id, question: row.question, answer: row.answer, categoryLabel: formatApplicationAnswerCategory(row.category) }));
   return {
     common,
-    otherSaved: safeRows
-      .filter((row) => !matched.has(row.id))
-      .map((row) => ({ id: row.id, question: row.question, answer: row.answer, categoryLabel: formatApplicationAnswerCategory(row.category) })),
+    otherSaved: listed(safeRows.filter((row) => !explainsExperience(row))),
+    experience: listed(safeRows.filter(explainsExperience)),
     answerYourself
   };
 }

@@ -24,9 +24,12 @@ import { resolveFitEstimate } from "@/lib/jobs/fit-estimate";
 import { buildEstimateView, buildJobDetailView } from "@/lib/jobs/job-page-view";
 import { buildRequirementChecklist } from "@/lib/jobs/requirement-checklist";
 import { prisma } from "@/lib/prisma";
+import { suggestSavedAnswers } from "@/lib/saved-answers/suggest";
 
 // How many earlier scores step 2 reads to avoid re-asking a requirement one found on the résumé.
 const EARLIER_SCORES_READ = 5;
+// The newest saved answers step 2 looks through (D041).
+const SAVED_ANSWERS_READ = 200;
 
 function readConfidenceScore(output: unknown): number | null {
   if (typeof output !== "object" || output === null) return null;
@@ -36,7 +39,7 @@ function readConfidenceScore(output: unknown): number | null {
 
 export async function loadJobDetail(userId: string, id: string) {
 
-  const [job, masterResume, profile, resumeVersions, coverLetters, application, contacts, matchAnalyses] = await Promise.all([
+  const [job, masterResume, profile, resumeVersions, coverLetters, application, contacts, matchAnalyses, savedAnswers] = await Promise.all([
     prisma.jobPosting.findFirst({
       where: { id, userId },
       include: {
@@ -99,6 +102,12 @@ export async function loadJobDetail(userId: string, id: string) {
       orderBy: { createdAt: "desc" },
       take: EARLIER_SCORES_READ + 1,
       select: { id: true, inputHash: true, model: true, promptVersion: true, evidenceSnapshotId: true, output: true, createdAt: true }
+    }),
+    prisma.applicationAnswer.findMany({
+      where: { userId, category: "EXPERIENCE", isActive: true, sensitive: false },
+      orderBy: { updatedAt: "desc" },
+      take: SAVED_ANSWERS_READ,
+      select: { id: true, question: true, answer: true, skills: true, updatedAt: true }
     })
   ]);
   const matchAnalysis = matchAnalyses[0] ?? null;
@@ -134,6 +143,29 @@ export async function loadJobDetail(userId: string, id: string) {
     currentSnapshotReviewedAnalysisId: job.currentEvidenceSnapshot?.reviewedAnalysisId ?? null
   });
   const checklist = buildRequirementChecklist(job.requirements, estimate?.analysis.output ?? null, { description: job.description });
+
+  const evidenceReview = masterResume
+    ? buildEvidenceCorrectionReview({
+        jobId: job.id,
+        resumeId: masterResume.id,
+        resumeUpdatedAt: masterResume.updatedAt.toISOString(),
+        resume: masterResume,
+        analysisId: reviewAnalysis?.id ?? null,
+        analysisInputHash: reviewAnalysis?.inputHash ?? null,
+        analysisModel: reviewAnalysis?.model ?? null,
+        analysisPromptVersion: reviewAnalysis?.promptVersion ?? null,
+        analysisOutput: reviewAnalysis?.output,
+        selectedResumeDocumentId: application?.resumeVersionId,
+        selectedCoverLetterDocumentId: application?.coverLetterVersionId,
+        acceptedFacts: context.effectiveEvidenceSnapshotId && job.currentEvidenceSnapshot
+          ? acceptedEvidenceFactsFromSnapshot(job.currentEvidenceSnapshot)
+          : [],
+        // The same job fields the save rebuilds this review from (lib/jobs/evidence-snapshots.ts).
+        job: { requirements: job.requirements, description: job.description },
+        earlierReviewOutput: earlierReviewOutputFor(job),
+        earlierMatchOutputs: matchAnalyses.slice(1).map((analysis) => analysis.output)
+      })
+    : null;
 
   return {
     draftUserKey: createHash("sha256").update(userId).digest("hex").slice(0, 16),
@@ -193,28 +225,10 @@ export async function loadJobDetail(userId: string, id: string) {
     applyReturn,
     contacts,
     salaryTarget: profile ? { min: profile.salaryTargetMin, max: profile.salaryTargetMax } : null,
-    evidenceReview: masterResume
-      ? buildEvidenceCorrectionReview({
-          jobId: job.id,
-          resumeId: masterResume.id,
-          resumeUpdatedAt: masterResume.updatedAt.toISOString(),
-          resume: masterResume,
-          analysisId: reviewAnalysis?.id ?? null,
-          analysisInputHash: reviewAnalysis?.inputHash ?? null,
-          analysisModel: reviewAnalysis?.model ?? null,
-          analysisPromptVersion: reviewAnalysis?.promptVersion ?? null,
-          analysisOutput: reviewAnalysis?.output,
-          selectedResumeDocumentId: application?.resumeVersionId,
-          selectedCoverLetterDocumentId: application?.coverLetterVersionId,
-          acceptedFacts: context.effectiveEvidenceSnapshotId && job.currentEvidenceSnapshot
-            ? acceptedEvidenceFactsFromSnapshot(job.currentEvidenceSnapshot)
-            : [],
-          // The same job fields the save rebuilds this review from (lib/jobs/evidence-snapshots.ts).
-          job: { requirements: job.requirements, description: job.description },
-          earlierReviewOutput: earlierReviewOutputFor(job),
-          earlierMatchOutputs: matchAnalyses.slice(1).map((analysis) => analysis.output)
-        })
-      : null
+    evidenceReview,
+    savedAnswers: evidenceReview
+      ? suggestSavedAnswers(evidenceReview, savedAnswers.map((answer) => ({ ...answer, updatedAt: answer.updatedAt.toISOString() })))
+      : []
   };
 }
 

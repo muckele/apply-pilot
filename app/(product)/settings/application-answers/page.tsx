@@ -21,7 +21,7 @@ export default async function ApplicationAnswersPage() {
     <>
       <PageHeader
         title="Application answer vault"
-        description="Keep accurate answers to recurring application questions. Answers are copied only after your explicit action and are never submitted automatically."
+        description="Your answers to questions jobs keep asking, and the experience you've explained in step 2 of a job. Apply Pilot reuses them on later jobs so you don't answer twice. You press the employer's Submit yourself."
         action={<StatusBadge status={`${answers.filter((answer) => answer.isActive).length} active`} />}
       />
       <p className="mb-4 rounded-lg border border-brand-100 bg-brand-50 px-4 py-3 text-sm text-slate-700">
@@ -45,6 +45,7 @@ export default async function ApplicationAnswersPage() {
             category: answer.category,
             question: answer.question,
             answer: answer.answer,
+            skills: answer.skills,
             sensitive: answer.sensitive,
             isActive: answer.isActive
           }))}

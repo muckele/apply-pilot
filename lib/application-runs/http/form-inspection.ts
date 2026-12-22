@@ -28,9 +28,9 @@ export const APPLY_TICKET_HEADER = "x-apply-ticket";
 type WrittenAnswersConsent = (input: { actor: ApplicationRunActor; runId: string; ticket: string | null }) => boolean;
 
 // D039 decision 3 and the QA-3 follow-up, item 3: pressing Apply is the user's confirmation that
-// the form's written questions, their résumé facts and the lines saved for this job go to Google
-// Gemini to draft answers, at no extra charge; the Apply page says so beside the button
-// (lib/apply-page/ai-data-copy.ts). The press is proved by the ticket Apply Pilot rendered on that
+// the form's written questions, their résumé facts, the lines saved for this job and their saved
+// experience answers that match a question go to Google Gemini to draft answers, at no extra
+// charge; the Apply page says so beside the button (lib/apply-page/ai-data-copy.ts). The press is proved by the ticket Apply Pilot rendered on that
 // page for this user and this run, so an extension token alone (stolen, or replayed by another
 // page) can't spend the user's AI budget. A signed-in browser session (the companion) never
 // carries it: its runs keep their own review and draft nothing here. The per-request ceiling, the

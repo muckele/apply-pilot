@@ -225,6 +225,22 @@ function DocumentSlot({
   );
 }
 
+function SavedAnswerList({ answers }: { answers: ApplyKitView["answers"]["otherSaved"] }) {
+  return (
+    <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200">
+      {answers.map((answer) => (
+        <li key={answer.id} className="space-y-1 px-4 py-3" data-saved-answer={answer.id}>
+          <p className="text-xs text-slate-500">{answer.categoryLabel} · {answer.question}</p>
+          <div className="flex items-start justify-between gap-3">
+            <p className="min-w-0 whitespace-pre-wrap break-words text-sm text-slate-700">{answer.answer}</p>
+            <CopyButton value={answer.answer} label={answer.question} />
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 type ReturnMoment = { openedAt: number; returnedAt: number };
 
 export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; answeredYes?: boolean }) {
@@ -549,18 +565,15 @@ export function ApplyKit({ view, answeredYes = false }: { view: ApplyKitView; an
           {view.answers.otherSaved.length ? (
             <div>
               <h3 className="text-sm font-semibold text-slate-950">Other saved answers</h3>
-              <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-slate-200">
-                {view.answers.otherSaved.map((answer) => (
-                  <li key={answer.id} className="space-y-1 px-4 py-3" data-saved-answer={answer.id}>
-                    <p className="text-xs text-slate-500">{answer.categoryLabel} · {answer.question}</p>
-                    <div className="flex items-start justify-between gap-3">
-                      <p className="min-w-0 whitespace-pre-wrap break-words text-sm text-slate-700">{answer.answer}</p>
-                      <CopyButton value={answer.answer} label={answer.question} />
-                    </div>
-                  </li>
-                ))}
-              </ul>
+              <SavedAnswerList answers={view.answers.otherSaved} />
             </div>
+          ) : null}
+
+          {view.answers.experience.length ? (
+            <details data-experience-answers>
+              <summary className="cursor-pointer text-sm font-semibold text-slate-950">Experience you&apos;ve explained ({view.answers.experience.length})</summary>
+              <SavedAnswerList answers={view.answers.experience} />
+            </details>
           ) : null}
 
           {view.answers.answerYourself.length ? (

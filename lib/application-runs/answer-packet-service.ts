@@ -232,7 +232,8 @@ export type ApplicationRunAnswerPacketTransaction = Prisma.TransactionClient;
 
 // Drafts a form's written questions for the user's own run (lib/application-runs/written-answers.ts).
 // The packet builder never imports AI code: the form-inspection route hands this in, and only the
-// form's questions go to it. The Answer Vault is read later, inside the transaction, and never here.
+// form's questions go to it. The drafter reads only the vault's experience answers (D041); the
+// answers this packet fills in are read later, inside the transaction, and never go to it.
 export type DraftWrittenAnswersForPublication = (
   userId: string,
   runId: string,

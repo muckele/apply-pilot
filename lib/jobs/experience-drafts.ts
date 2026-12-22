@@ -1,5 +1,6 @@
 // Experience-step drafts live in this browser only (localStorage), never in the account.
-// Every storage call is wrapped: storage can be missing, blocked or full.
+// Every storage call is wrapped: storage can be missing, blocked or full. A draft with both parts
+// empty is a box the user cleared: their saved answer (D041) isn't filled in there again.
 export type ExperienceDraft = { line: string; resumeLine: string };
 export type ExperienceDrafts = Record<string, ExperienceDraft>;
 

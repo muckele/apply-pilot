@@ -547,6 +547,7 @@ h2.job-title { font-size:24px; }
 .job-gap-detail { display:grid; gap:10px; margin-top:12px; }
 .job-field { display:grid; gap:6px; font-size:14px; font-weight:600; color:var(--product-copy); }
 .job-field :is(textarea,select) { width:100%; min-height:44px; padding:10px 12px; border:1px solid var(--product-border); border-radius:10px; background:var(--product-control-bg); color:var(--product-text); font-size:15px; font-weight:400; }
+.job-field textarea { min-height:70px; field-sizing:content; }
 .job-field select option { color:var(--product-text); background:var(--product-surface); }
 .job-check { display:flex; align-items:flex-start; gap:10px; font-size:14px; line-height:1.5; color:var(--product-copy); cursor:pointer; min-height:44px; padding-top:10px; }
 .job-create { padding-top:16px; border-top:1px solid var(--product-divider); }

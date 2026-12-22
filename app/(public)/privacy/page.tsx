@@ -33,6 +33,7 @@ export default function PrivacyPage() {
         <li>Your résumé: the file you upload, its text, and the facts we read from it.</li>
         <li>Your profile: contact details, links, the roles and places you want, salary target, skills and goals.</li>
         <li>Your answers to the questions employers ask. The next section is about these.</li>
+        <li>Your saved experience answers: what you tell us about a skill a job asks for, kept so later jobs don&apos;t ask again.</li>
         <li>Your job search: jobs you save, your match results, your applications, contacts, tasks, reminders and notes.</li>
         <li>Documents and drafts: résumés, cover letters and written answers made for a job.</li>
         <li>Interview practice: your notes, any transcript you paste, and any recording you choose to upload.</li>
@@ -48,7 +49,7 @@ export default function PrivacyPage() {
       <ul>
         <li>We never send these saved answers to AI, and we never use them to match you with jobs.</li>
         <li>They go to an employer only when a form you open with Apply asks for them, or when you copy them in yourself.</li>
-        <li>If you write the same facts in your résumé or in a line you add for a job, that text is sent to AI with the rest of it.</li>
+        <li>If you write the same facts in your résumé, in a line you add for a job or in a saved experience answer, that text can be sent to AI with the rest of it.</li>
       </ul>
 
       <h2>What the Chrome extension does</h2>
@@ -83,7 +84,7 @@ export default function PrivacyPage() {
       <ul>
         <li>When you add your résumé: its full text, including any contact details written in it.</li>
         <li>When you check a match, write a résumé or cover letter, or press Prepare: the job post, your résumé, your job preferences, and the lines you wrote for that job.</li>
-        <li>When you press Apply with the extension: the form&apos;s written questions, the job, facts and skills from your résumé, the skills in your profile, and the lines you wrote for that job.</li>
+        <li>When you press Apply with the extension: the form&apos;s written questions, your saved experience answers that match them, the job, facts and skills from your résumé, the skills in your profile, and the lines you wrote for that job.</li>
         <li>When you practice for an interview: the job post, facts from your résumé, your career goals, the answers you type, and the notes or transcript you enter. Recordings are not sent.</li>
         <li>When you ask for an email reply: the email and the job it is about.</li>
         <li>If you turn on scoring for new jobs: the same details as checking a match, for each job it scores.</li>

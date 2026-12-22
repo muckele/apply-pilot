@@ -22,7 +22,9 @@ import {
   type AiInvocationOptions,
   type GeneratedJsonMeta
 } from "@/lib/ai/guarded-gemini";
+import { fitsAnswerLimit } from "@/lib/application-runs/stated-limit";
 import {
+  MAX_WRITTEN_QUESTIONS_PER_REQUEST,
   WRITTEN_BY_APPLY_PILOT,
   isInstructionLike,
   isSensitiveWording,
@@ -33,6 +35,7 @@ import {
 
 // The question screen and the marker live in plain code the answer packet shares, with no AI in it.
 export {
+  MAX_WRITTEN_QUESTIONS_PER_REQUEST,
   WRITTEN_ANSWER_MAX_CHARS,
   WRITTEN_BY_APPLY_PILOT,
   isDraftableWrittenQuestion,
@@ -42,16 +45,17 @@ export {
 
 // QA-3 (D039; Quick Apply spec §5 and §6, "Written answers"). Gemini drafts the free-text questions
 // on an employer's form ("Why this company?", "Tell us about a time…") from the applicant's own
-// facts: the master résumé and the lines they saved for this job. Every draft is checked with the
-// cover letter's own truth checks before anyone sees it; a question the facts cannot answer stays
-// blank for the user. Apply Pilot never submits: every answer is marked for the user to check on
+// facts: the master résumé, the lines they saved for this job, and their saved experience answers
+// to a skill a question names (D041). Every draft is checked with the cover letter's own truth
+// checks before anyone sees it; a question the facts cannot answer stays blank for the user. Apply Pilot never submits: every answer is marked for the user to check on
 // the filled form before they press the employer's Submit.
 //
 // What never reaches Gemini, and is never drafted: work authorization, sponsorship, citizenship,
 // salary, demographic, disability, veteran, criminal-history and legal-attestation questions,
 // anything the classifier excludes, and questions answered from the user's own saved details.
-// Those come only from the user's own saved answers (spec §3 and §8, decision 1). The screen is
-// lib/application-runs/written-question-screen.ts.
+// Those come only from the user's own saved answers (spec §3 and §8, decision 1), and those saved
+// answers never reach Gemini either: only experience answers matched to a question do. The screen
+// is lib/application-runs/written-question-screen.ts.
 //
 // Untrusted input: the posting and the form's questions are employer text. They travel only in the
 // request payload, never in the system prompt; lines that read as instructions to an AI are
@@ -67,7 +71,6 @@ export {
 
 export const WRITTEN_ANSWERS_PROMPT_NAME = "writtenAnswersPrompt";
 export const WRITTEN_ANSWERS_PROMPT_VERSION = "1";
-export const MAX_WRITTEN_QUESTIONS_PER_REQUEST = 8;
 // validateCoverLetterWriting asks for two connected paragraphs once four action facts are used; a
 // form answer is one paragraph, so it holds at most three facts.
 export const MAX_FACTS_PER_WRITTEN_ANSWER = 3;
@@ -78,6 +81,9 @@ const DESCRIPTION_CHARS = 4_000;
 const CONTEXT_LINE_CHARS = 240;
 const MAX_CONTEXT_LINES = 24;
 const MAX_SENTENCES_READ = 12;
+// Gemini is told a limit in characters; an English word and its space run about six. The words
+// themselves are counted on the finished answer.
+const CHARS_PER_WORD = 6;
 
 export type WrittenAnswerRemoval = Readonly<{ reason: string }>;
 
@@ -178,7 +184,7 @@ function noAnswer(questionId: string, reason: WrittenAnswerNoAnswerReason, remov
   return Object.freeze({ questionId, status: "NO_ANSWER", answer: null, reason, claims: [], removed, marker: null });
 }
 
-type DraftableQuestion = { questionId: string; wireId: string; maxChars: number };
+type DraftableQuestion = { questionId: string; wireId: string; maxChars: number; maxWords: number | null };
 
 export type WrittenAnswersRequest = Readonly<{
   systemPrompt: string;
@@ -219,8 +225,13 @@ export function buildWrittenAnswersRequest(
       continue;
     }
     const wireId = `q${draftable.length + 1}`;
-    draftable.push({ questionId: question.questionId, wireId, maxChars: result.maxChars });
-    wireQuestions.push({ questionId: wireId, question: result.question, helpText: result.helpText, maxChars: result.maxChars });
+    draftable.push({ questionId: question.questionId, wireId, maxChars: result.maxChars, maxWords: result.maxWords });
+    wireQuestions.push({
+      questionId: wireId,
+      question: result.question,
+      helpText: result.helpText,
+      maxChars: Math.min(result.maxChars, (result.maxWords ?? Infinity) * CHARS_PER_WORD)
+    });
   }
 
   const payload: WrittenAnswersPayload = {
@@ -341,7 +352,8 @@ export function buildWrittenAnswersRequest(
     }
     if (!kept.some((entry) => entry.claim)) return noAnswer(question.questionId, "NO_SUPPORTING_EVIDENCE", removed);
     // A field's length limit is met by dropping whole trailing sentences, never by cutting one.
-    while (kept.length && kept.map((entry) => entry.text).join(" ").length > question.maxChars) {
+    const limit = { characters: question.maxChars, words: question.maxWords };
+    while (kept.length && !fitsAnswerLimit(kept.map((entry) => entry.text).join(" "), limit)) {
       kept.pop();
       removed.push({ reason: "over_length" });
     }

@@ -24,7 +24,7 @@ Apply Pilot is a private, AI-assisted job discovery and controlled application w
 - Private multi-user mode: each signed-in Google account owns isolated profile, job, CRM, document, Gmail, and interview data
 - Account data export and delete-my-data controls
 - Review-before-save browser extension for permitted job pages, using short-lived scoped capture tokens
-- Application Answer Vault with explicit copy-only handoff and no automatic form submission
+- Application Answer Vault: experience answers are reused on later jobs (D041), the rest is copied by hand, and no form is submitted automatically
 - Resume version editor with live page preview and formatting-aware ATS-friendly DOCX/PDF export
 - Two-stage discovery: deterministic filtering first, then capped AI analysis for the strongest candidates
 - Reusable interview question and STAR story library populated by prep and feedback workflows

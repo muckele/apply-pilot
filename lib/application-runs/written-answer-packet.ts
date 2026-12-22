@@ -9,11 +9,12 @@ import {
   type NormalizedApplicationFormField,
   type NormalizedApplicationFormSnapshot
 } from "@/lib/application-runs/form-inspection";
+import { fitsAnswerLimit, type AnswerLimit } from "@/lib/application-runs/stated-limit";
 import {
   WRITTEN_BY_APPLY_PILOT,
-  isDraftableWrittenQuestion,
   isInstructionLike,
   isSensitiveWording,
+  screenWrittenQuestion,
   writtenQuestionsFromSnapshot
 } from "@/lib/application-runs/written-question-screen";
 
@@ -32,7 +33,8 @@ import {
 // sensitive, saved-answer, closed, short-answer, unclear or instruction-like one), the classifier
 // left it for the user as an UNKNOWN long-answer or an EXPERIENCE or SKILL text question, the
 // drafter returned a marked DRAFTED answer whose text holds every claim it cites and no sensitive
-// or instruction-like wording, and the text is a safe proposal value. Anything else stays exactly
+// or instruction-like wording and fits the question's length limit, and the text is a safe
+// proposal value. Anything else stays exactly
 // as the packet has it today.
 
 export const WRITTEN_ANSWER_SOURCE_TYPE = "GENERATED_WITH_EVIDENCE" as const;
@@ -64,12 +66,16 @@ export function writtenAnswerDraftsFor(
   source: WrittenAnswerDraftSource,
   answers: readonly DraftedWrittenAnswer[]
 ): WrittenAnswerDrafts {
-  const draftable = new Set(
-    writtenQuestionsFromSnapshot(snapshot).filter(isDraftableWrittenQuestion).map((question) => question.questionId)
-  );
+  const limits = new Map<string, AnswerLimit>();
+  for (const question of writtenQuestionsFromSnapshot(snapshot)) {
+    const screened = screenWrittenQuestion(question);
+    if (screened.kind === "draftable") limits.set(question.questionId, { characters: screened.maxChars, words: screened.maxWords });
+  }
   const byFieldKey = new Map<string, Draft>();
   for (const answer of answers) {
+    const limit = limits.get(answer.questionId);
     if (
+      !limit ||
       answer.status !== "DRAFTED" ||
       answer.marker?.source !== WRITTEN_BY_APPLY_PILOT.source ||
       typeof answer.answer !== "string" ||
@@ -78,7 +84,7 @@ export function writtenAnswerDraftsFor(
       isSensitiveWording(answer.answer) ||
       isInstructionLike(answer.answer) ||
       answer.claims.some((entry) => !answer.answer!.includes(entry.claim)) ||
-      !draftable.has(answer.questionId) ||
+      !fitsAnswerLimit(answer.answer, limit) ||
       byFieldKey.has(answer.questionId)
     ) {
       continue;
