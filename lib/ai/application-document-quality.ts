@@ -25,7 +25,7 @@ import {
   type ApplicationDocumentPayload,
   type TailoredResumeClaimsOutput
 } from "@/lib/ai/application-document-claims";
-import { arrangeCoverLetterByRecord, employersOf, namesEmployer } from "@/lib/ai/cover-letter-arrangement";
+import { arrangeCoverLetterByRecord, employersOf, keepJobsApart, namesEmployer } from "@/lib/ai/cover-letter-arrangement";
 import { mustHaveLines, type MustHaveLine } from "@/lib/ai/must-have-lines";
 import { leadLineOccurrences, placeLeadLines, withoutRepeatedLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
@@ -149,7 +149,8 @@ export { coverLetterRemovals, type CoverLetterRemoval } from "@/lib/ai/applicati
 // letter that would otherwise pass. Neither do saved lines the repair adds (PR #152 review), nor
 // what it keeps since 2026-12-16 (keepMore): when the letter with them is refused, the letter
 // without them is checked. Only when every one of those is refused may a letter stand on one résumé
-// section alone (resumeAlone), so a letter that passes without that rule keeps every word.
+// section alone (resumeAlone), so a letter that passes without that rule keeps every word. Last, the
+// letter that passed gets a new paragraph where a sentence would read as work at another job (separateJobs).
 export function finalizeCoverLetter<T extends CoverLetterQualityOutput>(
   payload: ApplicationDocumentPayload,
   output: T
@@ -176,7 +177,7 @@ function checkCoverLetter<T extends CoverLetterQualityOutput>(payload: Applicati
     const coverLetter = resumeAlone ? withoutRepeatedLeadLines(payload, led, candidate.claimsUsed) : led;
     const placed = coverLetter === candidate.coverLetter ? candidate : { ...candidate, coverLetter };
     try {
-      const checked = validateCoverLetterQuality(payload, validateCoverLetterClaims(payload, placed), { resumeAlone });
+      const checked = separateJobs(payload, validateCoverLetterQuality(payload, validateCoverLetterClaims(payload, placed), { resumeAlone }));
       // A lead line Gemini wrote that no longer stands anywhere (grouping or placement took it out).
       const kept = leadLineOccurrences(payload, checked.coverLetter);
       const removed = leadLineOccurrences(payload, value.coverLetter).filter((line) => {
@@ -200,6 +201,16 @@ function checkCoverLetter<T extends CoverLetterQualityOutput>(payload: Applicati
     }
   }
   throw new Error("unreachable");
+}
+
+// The accepted letter with each job's work in paragraphs of its own (keepJobsApart). Its sentences are
+// the ones just checked, so only the truth check runs again: the writing check counts the facts in each
+// paragraph, and would put two jobs back together.
+function separateJobs<T extends CoverLetterQualityOutput>(payload: ApplicationDocumentPayload, checked: T): T {
+  const apart = keepJobsApart(payload, checked);
+  if (apart === checked) return checked;
+  const coverLetter = withoutRepeatedLeadLines(payload, placeLeadLines(payload, apart.coverLetter, apart.claimsUsed), apart.claimsUsed);
+  return validateCoverLetterClaims(payload, { ...apart, coverLetter });
 }
 
 // Live case 2026-11-15: a letter was refused twice as "not varied", and a refused letter is never

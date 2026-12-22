@@ -1,10 +1,14 @@
 import {
   coverLetterAddedLines,
+  getApplicationDocumentEvidenceReferences,
   getCoverLetterUncitedLines,
+  resolveReference,
   type ApplicationDocumentClaimEvidence,
   type ApplicationDocumentPayload
 } from "@/lib/ai/application-document-claims";
+import { applicationDocumentAtomicStrings } from "@/lib/ai/application-document-facts";
 import { withoutLeadLines } from "@/lib/ai/cover-letter-lead-lines";
+import { comparableEvidenceText } from "@/lib/ai/evidence-text";
 
 // Owner's live test 2026-11-06: a repaired cover letter was truthful but its paragraphs mixed
 // employers, so a résumé bullet read as if it belonged to whichever employer the sentence before it
@@ -153,6 +157,23 @@ function sameSentences(paragraph: string, sentences: readonly string[]) {
   return segments.length === sentences.length && segments.every((segment, index) => segment === sentences[index]);
 }
 
+// The letter's paragraphs, each as its sentences with the claim that covers each one.
+function readLetter(payload: ApplicationDocumentPayload, output: CoverLetterOutput) {
+  const exempt = new Set(getCoverLetterUncitedLines(payload).map(sentenceKey));
+  const claimByText = new Map<string, ApplicationDocumentClaimEvidence>();
+  for (const entry of output.claimsUsed) {
+    if (!claimByText.has(comparable(entry.claim))) claimByText.set(comparable(entry.claim), entry);
+  }
+  const paragraphs = output.coverLetter.split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean);
+  const items: Item[][] = [];
+  for (const [paragraph, text] of paragraphs.entries()) {
+    const sentences = text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).flatMap((line) =>
+      exempt.has(sentenceKey(line)) ? [line] : [...sentenceSegmenter.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean));
+    items.push(sentences.map((sentence) => ({ text: sentence, paragraph, claim: claimByText.get(comparable(sentence)) })));
+  }
+  return { exempt, paragraphs, items };
+}
+
 // The letter with its evidence grouped by source record, or the same output when there is nothing
 // to regroup or the letter holds a sentence this step does not recognize (the unchanged checks
 // that run next decide such a letter).
@@ -172,18 +193,7 @@ function arrange<T extends CoverLetterOutput>(
   output: T,
   added: ReadonlySet<ApplicationDocumentClaimEvidence>
 ): T {
-  const exempt = new Set(getCoverLetterUncitedLines(payload).map(sentenceKey));
-  const claimByText = new Map<string, ApplicationDocumentClaimEvidence>();
-  for (const entry of output.claimsUsed) {
-    if (!claimByText.has(comparable(entry.claim))) claimByText.set(comparable(entry.claim), entry);
-  }
-  const paragraphs = output.coverLetter.split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean);
-  const items: Item[][] = [];
-  for (const [paragraph, text] of paragraphs.entries()) {
-    const sentences = text.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean).flatMap((line) =>
-      exempt.has(sentenceKey(line)) ? [line] : [...sentenceSegmenter.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean));
-    items.push(sentences.map((sentence) => ({ text: sentence, paragraph, claim: claimByText.get(comparable(sentence)) })));
-  }
+  const { exempt, paragraphs, items } = readLetter(payload, output);
   const evidenceParagraphs = items.flatMap((paragraph, index) => paragraph.some((item) => item.claim) ? [index] : []);
   if (!evidenceParagraphs.length) return output;
   const first = evidenceParagraphs[0]!;
@@ -282,4 +292,141 @@ function arrange<T extends CoverLetterOutput>(
   const next = [...paragraphs.slice(0, first), ...body, ...paragraphs.slice(last + 1)];
   if (next.length === paragraphs.length && next.every((paragraph, index) => paragraph === paragraphs[index])) return output;
   return { ...output, coverLetter: next.join("\n\n") };
+}
+
+// A job a sentence names: a résumé employer, or another name after "at".
+type NamedJob = Readonly<{ key: string; name: string }>;
+
+const capitalizedName = /^\p{Lu}[\p{L}\p{N}&'-]*(?:\s+(?:(?:of|&)\s+)?\p{Lu}[\p{L}\p{N}&'-]*)*/u;
+// What may follow a name for it to be a job: "at Globex for two years", "at Globex and trained …", but not
+// "at SLA levels" or "at Fortune 500 companies".
+const nameEnds = new RegExp(`^(?:$|\\s*[^\\p{L}\\p{N}\\s]|\\s+(?:and\\s+)?(?:\\p{Lu}|(?:${[
+  "a", "across", "after", "also", "an", "as", "because", "before", "between", "but", "by", "daily", "during", "each", "every", "for", "from", "full-time",
+  "in", "last", "my", "on", "once", "or", "our", "over", "part-time", "since", "that", "the", "then", "this", "through", "to", "twice", "under", "until",
+  "was", "we", "weekly", "when", "where", "which", "while", "who", "with", "\\d+\\s+(?:hours|days|nights|weeks|months|years|times)", "\\p{Ll}+(?:ed|ing)"
+].join("|")})(?![\\p{L}\\p{N}])))`, "u");
+
+// One line may write ’ where another has ', and the truth check takes them for the same.
+const straight = (value: string) => value.replace(/[‘’]/gu, "'");
+const factKey = (value: string) => sentenceKey(comparableEvidenceText(value));
+
+// The résumé employers by the name people use: no "The" before it and no "Inc." after it.
+function employerNames(employers: readonly Employer[]): NamedJob[] {
+  return employers.map(({ key, company }) => ({ key, name: straight(company).replace(/^the\s+/iu, "").replace(/,?\s+(?:co|corp|inc|llc|llp|ltd|plc)\.?$/iu, "") }))
+    .filter(({ name }) => name.length >= 2);
+}
+
+// Whether a text names a job, in whole words, starting before `end`: as written, or with a capital, since a
+// name can be ordinary words too ("80 target accounts").
+function mentions(text: string, name: string, end: number) {
+  return [...text.matchAll(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, "giu"))]
+    .some(({ 0: found, index }) => index < end && (found === name || /^\p{Lu}/u.test(found)));
+}
+
+// The jobs a sentence says it happened at: a résumé employer after "at", by its name or the start of it
+// ("At Northwind" for Northwind Rentals), or another name there. The text runs on after `end`, where the
+// sentence stops, since the full stop in "At St. Example’s Clinic, …" ends no sentence.
+function placesOf(text: string, end: number, jobs: readonly NamedJob[]): NamedJob[] {
+  const opens = (value: string, start: string) => comparable(value).startsWith(comparable(start)) && !/^[\p{L}\p{N}]/u.test(value.slice(start.length));
+  return [...text.matchAll(/(?<![\p{L}\p{N}])at\s+(?:the\s+)?/giu)].filter(({ index }) => index < end).flatMap(({ 0: at, index }) => {
+    const rest = text.slice(index + at.length);
+    const name = capitalizedName.exec(rest)?.[0].replace(/\s+I(?:'\p{L}+)?$|'s(?!\p{L}).*$/u, "");
+    const full = jobs.filter((job) => opens(rest, job.name) && (name || /\s/u.test(job.name) || rest.startsWith(job.name)));
+    const longest = Math.max(...full.map((job) => job.name.length));
+    if (full.length) return full.filter((job) => job.name.length === longest);
+    if (!name) return [];
+    // "St." alone is not short for "St. Example's Clinic", nor "U" for "U.S. Example Bank".
+    const short = jobs.filter((job) => opens(job.name, name) && !/^\.(?:\s|\p{Lu}\.)/u.test(job.name.slice(name.length))).map(({ key }) => ({ key, name }));
+    return short.length ? short : nameEnds.test(rest.slice(name.length)) ? [{ key: `at:${name}`, name }] : [];
+  });
+}
+
+// Everything the letter may cite, each with its facts in order and, for a work record, its employer.
+type Source = Readonly<{ ref: string; facts: readonly string[]; employer: string | null }>;
+
+function sourcesOf(payload: ApplicationDocumentPayload, employers: readonly Employer[]): Source[] {
+  return getApplicationDocumentEvidenceReferences(payload).applicant.map((ref) => ({
+    ref,
+    facts: applicationDocumentAtomicStrings(resolveReference(payload, ref)).map(factKey),
+    employer: employers[Number(/^resume\.workHistory\[(\d+)\]$/u.exec(ref)?.[1])]?.key ?? null
+  }));
+}
+
+// No one reads a certificate, a degree or a language as work at the job before it.
+const aboutThePerson = new RegExp("^I(?: am|['’]m) (?:an? )?(?:bilingual|certified|fluent|licensed)\\b|" +
+  "^I speak (?:fluent )?\\p{Lu}\\p{L}*(?:(?:,|,? and) \\p{Lu}\\p{L}*)*\\.?$|" +
+  "^I (?:earned|have|hold) an? (?:[^,;]* )?(?:(?:certificate|certification|degree|diploma|licen[cs]e)\\b|(?:[Bb]achelor|[Mm]aster)(?:['’]s| of)\\b)", "u");
+
+// Where a paragraph must break so that no sentence in it reads as work at a job it is not about: the
+// indexes of the sentences that start a new one. Once a sentence names a job, the ones after it read as
+// work there. A sentence stays when it says where it happened, names that job again, is in its work record,
+// or is from the source of the sentence that named it. A fact in a work record happened at that job, whatever
+// place it mentions. It also stays when a source has it right after the
+// sentence before it: a saved line stays whole, and so does a name with a full stop in it.
+// Two sources can hold the same words, and the fact catalog credits them to the first alone, so a
+// sentence is looked up in all of them.
+function breaksBetweenJobs(items: readonly Item[], jobs: readonly NamedJob[], sources: readonly Source[]) {
+  const breaks: number[] = [];
+  let named: readonly NamedJob[] = [];
+  let naming: readonly Source[] = [];
+  let before: readonly Source[] = [];
+  let previous: string | undefined;
+  for (const [index, { text, claim }] of items.entries()) {
+    if (!claim) continue;
+    const rest = straight(items.slice(index).map((item) => item.text).join(" "));
+    const facts = claim.citations.filter(({ ref }) => !ref.startsWith("job.")).flatMap(({ excerpt }) => applicationDocumentAtomicStrings(excerpt)).map(factKey);
+    const holding = sources.filter((source) => facts.every((fact) => source.facts.includes(fact)));
+    // The whole résumé text holds every job, so it only shows which fact comes after which.
+    const own = holding.filter(({ ref }) => ref !== "resume.rawText");
+    const records = own.flatMap(({ employer }) => employer ?? []);
+    const continued = (own.length ? own : holding).filter((source) => before.includes(source) &&
+      source.facts.some((fact, at) => at > 0 && fact === facts[0] && source.facts[at - 1] === previous));
+    // "At St." may open several lines; what follows it shows which of them named the job.
+    if (continued.length) naming = naming.filter((source) => continued.includes(source) || !before.includes(source));
+    // Such a sentence stays, unless its source says more, which would be left behind or read as work there.
+    const personal = aboutThePerson.test(text) &&
+      own.every((source) => /^resume\.(?:certifications|education)\[/u.test(source.ref) || source.facts.length === facts.length);
+    const places = placesOf(rest, text.length, jobs);
+    const stays = !named.length || named.some(({ key }) => records.includes(key)) || own.some((source) => naming.includes(source)) ||
+      (records.length ? places.some(({ key }) => records.includes(key)) : places.length > 0 || named.some(({ name }) => mentions(rest, name, text.length))) ||
+      continued.length > 0 || personal;
+    before = holding;
+    previous = facts.at(-1);
+    if (!stays) {
+      let start = index;
+      while (start > 0 && leadIn.test(items[start - 1]!.text)) start -= 1;
+      breaks.push(start);
+      named = [];
+    }
+    const names = places.length ? places : jobs.filter(({ name }) => mentions(rest, name, text.length));
+    if (!names.length) continue;
+    const recorded = jobs.filter(({ key }) => records.includes(key));
+    const now = recorded.length ? recorded : names;
+    naming = now.some(({ key }) => named.some((job) => job.key === key)) ? [...naming, ...own] : own;
+    named = now;
+  }
+  return breaks;
+}
+
+// PR #158 review, 2026-12-21: two saved lines could share a paragraph and read as one job, although each
+// was true ("At Contoso, I trained 12 agents. I ran Salesforce for 40 reps."). The grouping above knows a
+// saved line's employer only when the line opens with a name from the résumé, and a letter it can't use
+// keeps Gemini's order. This starts a new paragraph before such a sentence. Nothing else about the letter
+// changes: no sentence is moved or reworded.
+export function keepJobsApart<T extends CoverLetterOutput>(payload: ApplicationDocumentPayload, output: T): T {
+  const employers = employersOf(payload);
+  const jobs = employerNames(employers);
+  const sources = sourcesOf(payload, employers);
+  const { paragraphs, items } = readLetter(payload, output);
+  const next = paragraphs.flatMap((paragraph, index) => {
+    const starts: number[] = [];
+    let end = 0;
+    for (const { text } of items[index]!) {
+      starts.push(paragraph.indexOf(text, end));
+      end = starts.at(-1)! + text.length;
+    }
+    const breaks = [0, ...breaksBetweenJobs(items[index]!, jobs, sources).map((at) => starts[at]!)];
+    return breaks.map((start, at) => paragraph.slice(start, breaks[at + 1]).trim());
+  });
+  return next.length === paragraphs.length ? output : { ...output, coverLetter: next.join("\n\n") };
 }
