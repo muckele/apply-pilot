@@ -90,6 +90,9 @@ test("a line that says no, or is about eligibility or something personal, is nev
     typed("I requested an accommodation at my last job.", "Communication"),
     typed("I passed a drug test.", "Safety"),
     typed("I hold a secret clearance.", "Government projects"),
+    typed("I built Salesforce flows as a disabled veteran.", "Salesforce"),
+    typed("Ran a support desk while pregnant.", "Support"),
+    typed("Managed a store despite a disability.", "Retail"),
     typed("Ran a support desk for four years.", "Active security clearance or citizenship")
   ];
   for (const line of refused) {

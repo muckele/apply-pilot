@@ -40,7 +40,7 @@ export default async function ApplyJobPage({ params, searchParams }: Props) {
     notFound();
   }
 
-  const { progress, progressInput, coverLetterRequired, prepare } = await loadApplyPageState(userId, detail, kit.applyLink?.href ?? null);
+  const { progress, progressInput, coverLetterRequired, prepare, writtenLimits } = await loadApplyPageState(userId, detail, kit.applyLink?.href ?? null);
 
   return (
     <>
@@ -62,6 +62,7 @@ export default async function ApplyJobPage({ params, searchParams }: Props) {
         appOrigin={await companionAppOrigin()}
         applyHref={prepare.run ? applyGoHref({ secret: process.env.AUTH_SECRET, userId, runId: prepare.run.id, now: new Date() }) : null}
         answeredYes={answeredYes}
+        writtenLimits={writtenLimits}
       />
     </>
   );

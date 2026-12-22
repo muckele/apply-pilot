@@ -497,6 +497,41 @@ test("answers fit the field's length limit by dropping whole trailing sentences"
   assert.equal(result.answers[0].answer, "I led incident response for 3 core services.");
 });
 
+test("a limit stated in the question or help text is met by whole sentences, in characters and in words", async (t) => {
+  paidEnvironment(t);
+  installLedger(t);
+  const { draftWrittenAnswers } = await import("@/lib/ai/written-answers");
+  const requests = installGemini(t, (request) => ({
+    answers: request.payload.questions.map((question) => ({
+      questionId: question.questionId,
+      status: "DRAFTED",
+      sentences: [
+        { text: "I led incident response for 3 core services.", factId: factId(request, LED) },
+        { text: "I reduced deploy time by 30% across 4 teams.", factId: factId(request, REDUCED) }
+      ]
+    }))
+  }));
+
+  const result = await draftWrittenAnswers({
+    evidence: evidence(),
+    questions: [
+      written("characters", TELL, { helpText: "60 characters or less" }),
+      written("words", "Tell us about a time you improved a process (max 8 words)."),
+      written("exact", "Tell us about a time you fixed a process.", { helpText: "Up to 17 words." }),
+      written("none", "Tell us about a time you led a process.", { helpText: "Up to 7 words." })
+    ]
+  }, "user-1", confirmed);
+
+  // Gemini is told about how many characters the words come to; the words are counted here.
+  assert.deepEqual(requests[0].payload.questions.map((entry) => entry.maxChars), [60, 48, 102, 42]);
+  const [characters, words, exact, none] = result.answers;
+  assert.equal(characters.answer, "I led incident response for 3 core services.");
+  assert.equal(words.answer, "I led incident response for 3 core services.");
+  assert.equal(exact.answer, "I led incident response for 3 core services. I reduced deploy time by 30% across 4 teams.");
+  assert.equal(none.answer, null);
+  assert.equal(none.reason, "TOO_LONG_FOR_FIELD");
+});
+
 test("an answer Gemini leaves out, repeats or invents a question for is handled without guessing", async (t) => {
   paidEnvironment(t);
   installLedger(t);

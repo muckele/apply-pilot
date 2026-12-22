@@ -64,6 +64,12 @@ function harness(run: Record<string, unknown> | null, resume: Record<string, unk
         calls.push({ method: "applicationRunFormInspection.findFirst", args });
         return { normalizedSnapshot: snapshot() };
       }
+    },
+    applicationAnswer: {
+      findMany: async (args: unknown) => {
+        calls.push({ method: "applicationAnswer.findMany", args });
+        return [];
+      }
     }
   };
   const evidencePayload = { job: { title: "Platform Engineer", company: "Example Co" }, resume: { summary: "Synthetic." } };

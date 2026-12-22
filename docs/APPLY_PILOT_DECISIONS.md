@@ -323,10 +323,12 @@ Until now a line typed in step 2 of the Apply page belonged to one job, so the n
    - On a job with no current saved review, the box is filled in and labelled "From your saved answers". Unchanged, it needs no new tick, because the user already confirmed it. Changed, it does.
    - On a job already reviewed, or already applied to, nothing is filled in. A reviewed job offers it with a button.
    - A longer answer is fitted by whole sentences, never cut inside one, or shown in full for the user to shorten.
-3. **The user stays in charge.** Settings shows each answer and its skills, and lets the user edit, pause or delete it. That doesn't change applications already prepared.
-4. **Career facts now have two sources:** the master résumé, and what the user wrote and confirmed themselves. Neither is ever inferred, and the master résumé is never changed.
-5. **Unchanged:**
-   - snapshot schemas and hashes, prompts, truth checks and AI consent. A saved answer reaches AI only as a line the user saved on that job;
+3. **It answers employers' forms.** When Apply Pilot drafts a form's written questions, a question that names a tagged skill gets the matching saved answers as facts, at most ten, even when the job never listed the skill. Drafts keep the same citations, truth checks and "Written by Apply Pilot — check it" marker.
+4. **Limits are read and shown.** A limit written in a question ("200 characters or less", "150 words max") counts like the field's own. Whole sentences are dropped to fit, never cut. After a fill, step 5 lists each question with a limit and what the answer uses, or that it was left for the user.
+5. **The user stays in charge.** Settings shows each answer and its skills, and lets the user edit, pause or delete it. That doesn't change applications already prepared.
+6. **Career facts now have two sources:** the master résumé, and what the user wrote and confirmed themselves. Neither is ever inferred, and the master résumé is never changed.
+7. **Unchanged:**
+   - snapshot schemas and hashes, prompts, truth checks and AI consent. A saved answer reaches AI only as a line the user saved on that job, or as a fact for a form question it matches, and the consent text beside Apply says so;
    - sensitive answers are never sent to AI, and Fill never types an experience answer as saved.
 
 ## 3. Still requires an explicit decision

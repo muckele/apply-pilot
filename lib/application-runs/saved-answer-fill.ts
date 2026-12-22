@@ -6,9 +6,10 @@
 //
 // The owner's rule (2026-12-02), for extension runs only:
 // - SAVED_ANSWER: the user's own saved answers, i.e. their confirmed application details (D034)
-//   and the sign-up's saved answers (QA-1, decision 1), from the Answer Vault. Only the user
-//   writes these and they never go to AI. (The vault's experience answers can, through step 2
-//   of a job, D041; their family isn't listed below, so Fill never types them as saved.)
+//   and the sign-up's saved answers (QA-1, decision 1), from the Answer Vault, which only the
+//   user writes. None of these families ever goes to AI. The vault's experience answers can
+//   (D041: a line in step 2 of a job, or a fact for a written question that names their skill);
+//   their family isn't listed below, so Fill never types them as saved.
 // - WRITTEN_ANSWER: an AI-written answer that passed QA-3's truth checks, filled with its
 //   "Written by Apply Pilot — check it" marker;
 // - DOCUMENT: the run's own selected, approved résumé or cover letter, on a file field (QA-2c).

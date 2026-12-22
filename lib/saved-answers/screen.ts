@@ -10,11 +10,12 @@ import { SIGN_UP_VAULT_QUESTIONS } from "@/lib/sign-up/vault";
 
 // Pay, visas and health are some people's work: "Ran payroll for hourly wages", "Processed visa
 // applications for 30 clients". Said of the person's own ("I negotiated a salary", "I served in the
-// military", "I received disability benefits") they stay out.
+// military", "Ran a store as a disabled veteran") they stay out.
 const OWN_MATTER = /\b(?:my|myself|me)\b|^\W*(?:I(?:['’]ve|\s+have)?\s+)?(?:serv|pass|fail|receiv|request|negotiat|obtain|earn|disclos|expect|accept|identif|hold|held|took|got|gave|sign|consent|agree|left|join)/iu;
+const OWN_STATUS = /\b(?:as|being|while|despite|because)\b.*\b(?:disab\w*|veterans?|military|pregnan\w*|citizens?|gender|sex|hispanic|latin[aox]|religio\w*|age|convict\w*)\b/iu;
 const OWN_CLEARANCE = /\b(?:security|secret|sci|sc)\s+clearance\b/iu;
 const isPersonal = (sentence: string) => OWN_CLEARANCE.test(sentence) ||
-  (isSensitiveWording(sentence) && (!tellsOfWork(sentence) || OWN_MATTER.test(sentence)));
+  (isSensitiveWording(sentence) && (!tellsOfWork(sentence) || OWN_MATTER.test(sentence) || OWN_STATUS.test(sentence)));
 
 // Every sentence tells of experience: none says the user lacks something, whether they can take the
 // job (work authorization, travel, where they live), or anything personal. A sentence is enough to
