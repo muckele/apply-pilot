@@ -2,9 +2,9 @@ import { PublicApiError } from "@/lib/api-errors";
 import type { ApplicationDocumentClaimEvidence, ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { applicationDocumentPriorityOpportunities } from "@/lib/ai/application-document-priorities";
 import { applicationDocumentFactStartsWithAction, isApplicationDocumentSectionHeading } from "@/lib/ai/application-document-facts";
+import { sentenceSegmenter } from "@/lib/ai/sentences";
 
 function comparable(value: string) { return value.trim().replace(/^[-*•▪◦–—]\s+/u, "").replace(/\s+/gu, " ").toLocaleLowerCase(); }
-const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 function revision(fieldPath: string, message: string): never {
   throw new PublicApiError(message, 422, { code: "APPLICATION_DOCUMENT_QUALITY_REQUIRED", fieldPath, retryable: false });
 }
@@ -62,7 +62,7 @@ export function validateResumePriorityOrder(payload: ApplicationDocumentPayload,
 }
 
 export function validateCoverLetterWriting(paragraphs: string[], evidence: ApplicationDocumentClaimEvidence[]) {
-  const segments = paragraphs.map(paragraph => [...sentences.segment(paragraph)].map(({ segment }) => comparable(segment)));
+  const segments = paragraphs.map(paragraph => [...sentenceSegmenter.segment(paragraph)].map(({ segment }) => comparable(segment)));
   const contextCount = segments.flat().filter(sentence => /^(?:your posting highlights|the role calls for)\b/u.test(sentence)).length;
   if (contextCount > 1) revision("coverLetter", "Replace repeated requirement lead-ins with applicant evidence in connected paragraphs.");
   const selectedFacts = new Set<string>();

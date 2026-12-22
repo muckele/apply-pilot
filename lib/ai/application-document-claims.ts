@@ -18,6 +18,7 @@ import {
 } from "@/lib/ai/cover-letter-first-person";
 import { COVER_LETTER_MUST_HAVE_LINES, mustHaveLines, saysNothingNew, showsExperience, typedSentences } from "@/lib/ai/must-have-lines";
 import { getCoverLetterLeadLines, isCurrentWorkRecord, withoutPlacedLeadLines } from "@/lib/ai/cover-letter-lead-lines";
+import { sentenceSegmenter } from "@/lib/ai/sentences";
 
 export type ApplicationDocumentCitation = {
   ref: string;
@@ -220,7 +221,6 @@ const actionWordSet = new Set<string>(actionWords);
 const creationActionWords = new Set(["built", "created", "developed", "engineered"]);
 const improvementActionWords = new Set(["improved", "enhanced"]);
 const reductionActionWords = new Set(["reduced", "decreased"]);
-const sentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 const actionClauseBoundary = new RegExp(
   `\\s*;\\s*|\\s*,\\s*(?:but|while|then)\\s+|\\s*,\\s*and\\s+(?=(?:${actionWords.join("|")})\\b)|\\s+(?:and|but|while|then)\\s+(?=(?:${actionWords.join("|")})\\b)`,
   "i"
@@ -1006,42 +1006,57 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   // facts, so one sentence holding both can never cite exactly one fact. Such a sentence becomes
   // one sentence per clause, in the same words (a capital to start, a period to end), each bound
   // to its own fact; null when any clause has no fact of its own.
-  const splitIntoFacts = (sentence: string) => {
+  // Null too when the last clause reads as one sentence with the next: "…, then at Example Inc." before "I …".
+  const splitIntoFacts = (sentence: string, next: string) => {
     const parts = applicationDocumentAtomicStrings(sentence).map((part) => {
       const capitalized = /^\p{Ll}(?!\p{Lu})/u.test(part) ? `${part[0]!.toLocaleUpperCase()}${part.slice(1)}` : part;
       return /[.!?]$/u.test(capitalized) ? capitalized : `${capitalized}.`;
     });
-    if (parts.length < 2) return null;
+    if (parts.length < 2 || sentenceSegmenter.segment(`${parts.at(-1)} ${next}`)[0]!.segment.trim() !== parts.at(-1)) return null;
     const entries = parts.map(bind);
     return entries.every(Boolean) ? entries as ApplicationDocumentClaimEvidence[] : null;
   };
 
-  const repairSentence = (segment: string) => {
+  const repairSentence = (segment: string, next: string): string[] => {
       const sentence = segment.trim();
       const trailing = segment.slice(segment.trimEnd().length);
       const renamedTo = renamed.get(comparable(sentence));
-      if (renamedTo) return `${renamedTo}${trailing}`;
-      if (!sentence || exempt.has(sentenceKey(sentence)) || supported.has(comparable(sentence))) return segment;
+      if (renamedTo) return [`${renamedTo}${trailing}`];
+      if (!sentence || exempt.has(sentenceKey(sentence)) || supported.has(comparable(sentence))) return [segment];
       // Live case 2026-12-16: a claim cites one fact, so a sentence holding two, word for word as the
       // applicant typed it, failed and was removed. It stays when a source has it whole; it is never
       // cut, since half of it can say something else.
-      if (!keepMore && failed.has(comparable(sentence))) return "";
+      if (!keepMore && failed.has(comparable(sentence))) return [];
       const cited = failedSentences.has(sentenceKey(sentence));
       const bound = bind(sentence);
       if (bound) {
         claims.push(bound);
         supported.add(comparable(bound.claim));
-        return `${bound.claim}${trailing}`;
+        return [`${bound.claim}${trailing}`];
       }
-      const split = cited && keepMore ? null : splitIntoFacts(sentence);
+      const split = cited && keepMore ? null : splitIntoFacts(sentence, next);
       if (split) {
         claims.push(...split);
         split.forEach((entry) => supported.add(comparable(entry.claim)));
-        return `${split.map((entry) => entry.claim).join(" ")}${trailing}`;
+        return split.map((entry, index) => `${entry.claim}${index < split.length - 1 ? " " : trailing}`);
       }
       if (!cited) removed.push({ text: sentence, reason: "no_source_cited" });
-      return "";
+      return [];
   };
+  // The line these sentences make. Two that each have a source can read as one that has none, once what stood
+  // between them is gone: "In the U.S." (of "In the U.S. Senate, …") before "I wrote 9 guides." The first only
+  // opens a sentence, so it goes, or the letter would say something else, or be refused. A lead line between
+  // the two may be moved away later.
+  const leadLines = new Set(getCoverLetterLeadLines(payload).map((lead) => sentenceKey(lead.line)));
+  const count = (text: string) => sentenceSegmenter.segment(text).length;
+  const lineOf = (sentences: readonly string[]) => sentences.reduceRight<string[]>((after, text) => {
+    const sentence = text.trim();
+    const next = after.find((later) => !leadLines.has(sentenceKey(later)));
+    if (!sentence) return after;
+    if (!next || count(`${sentence} ${next}`) === count(sentence) + count(next)) return [text, ...after];
+    removed.push({ text: sentence, reason: "no_source_cited" });
+    return after;
+  }, []).join("").replace(/\s{2,}/gu, " ").trim();
   const lines: string[] = [];
   const stayed: string[] = [];
   const dropped = new Set<string>();
@@ -1051,14 +1066,14 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       lines.push(line);
       continue;
     }
-    const kept = [...sentenceSegmenter.segment(trimmed)].map(({ segment }) => {
-      const result = repairSentence(segment);
+    const kept = lineOf([...sentenceSegmenter.segment(trimmed)].flatMap(({ segment }, index, all) => {
+      const result = repairSentence(segment, all[index + 1]?.segment ?? "");
       if (segment.trim()) {
-        if (result.trim()) stayed.push(sentenceKey(segment));
+        if (result.length) stayed.push(sentenceKey(segment));
         else dropped.add(sentenceKey(segment));
       }
       return result;
-    }).join("").replace(/\s{2,}/gu, " ").trim();
+    }));
     if (kept) lines.push(kept);
   }
   // A claim that failed is listed once, unless its sentence stayed, as written or with an I, or it
@@ -1082,7 +1097,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
   const once = lines.flatMap((line) => {
     const trimmed = line.trim();
     if (!trimmed || (exempt.has(sentenceKey(trimmed)) && !leadIn.test(trimmed))) return [line];
-    const kept = [...sentenceSegmenter.segment(trimmed)].map(({ segment }) => {
+    const kept = lineOf([...sentenceSegmenter.segment(trimmed)].map(({ segment }) => {
       const sentence = segment.trim();
       if (!sentence) return segment;
       if (leadIn.test(sentence) && exempt.has(sentenceKey(sentence))) {
@@ -1100,7 +1115,7 @@ export function repairCoverLetterEvidence<T extends CoverLetterClaimsOutput>(
       }
       own.forEach((fact) => usedFacts.add(fact));
       return segment;
-    }).join("").replace(/\s{2,}/gu, " ").trim();
+    }));
     return kept ? [kept] : [];
   });
   const paragraphs = once.join("\n").split(/\n\s*\n/u).map((paragraph) => paragraph.trim()).filter(Boolean);

@@ -9,6 +9,7 @@ import {
 import { applicationDocumentAtomicStrings } from "@/lib/ai/application-document-facts";
 import { withoutLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 import { comparableEvidenceText } from "@/lib/ai/evidence-text";
+import { hideNameStops, PAST_VERBS, sentenceSegmenter } from "@/lib/ai/sentences";
 
 // Owner's live test 2026-11-06: a repaired cover letter was truthful but its paragraphs mixed
 // employers, so a résumé bullet read as if it belonged to whichever employer the sentence before it
@@ -57,7 +58,6 @@ type Unit = {
   savedLine: string | null;
 };
 
-const sentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 const leadIn = /^(?:your posting highlights|the role calls for|my experience most relevant to this role includes the following)\b/iu;
 
 function comparable(value: string) {
@@ -325,12 +325,15 @@ function mentions(text: string, name: string, end: number) {
 
 // The jobs a sentence says it happened at: a résumé employer after "at", by its name or the start of it
 // ("At Northwind" for Northwind Rentals), or another name there. The text runs on after `end`, where the
-// sentence stops, since the full stop in "At St. Example’s Clinic, …" ends no sentence.
+// sentence stops, since a name is still cut at its full stop when it could be a street ("at Main St. …").
 function placesOf(text: string, end: number, jobs: readonly NamedJob[]): NamedJob[] {
   const opens = (value: string, start: string) => comparable(value).startsWith(comparable(start)) && !/^[\p{L}\p{N}]/u.test(value.slice(start.length));
+  // A name goes on after the full stop in "St. Example" or "J. Example", but not after the sentence's own.
+  const whole = hideNameStops(text.slice(0, end - 1)) + text.slice(end - 1);
   return [...text.matchAll(/(?<![\p{L}\p{N}])at\s+(?:the\s+)?/giu)].filter(({ index }) => index < end).flatMap(({ 0: at, index }) => {
     const rest = text.slice(index + at.length);
-    const name = capitalizedName.exec(rest)?.[0].replace(/\s+I(?:'\p{L}+)?$|'s(?!\p{L}).*$/u, "");
+    const length = capitalizedName.exec(whole.slice(index + at.length))?.[0].replace(/\s+I(?:'\p{L}+)?$|'s(?!\p{L}).*$/u, "").length;
+    const name = length && rest.slice(0, length).replace(/\.$/u, "");
     const full = jobs.filter((job) => opens(rest, job.name) && (name || /\s/u.test(job.name) || rest.startsWith(job.name)));
     const longest = Math.max(...full.map((job) => job.name.length));
     if (full.length) return full.filter((job) => job.name.length === longest);
@@ -356,6 +359,10 @@ function sourcesOf(payload: ApplicationDocumentPayload, employers: readonly Empl
 const aboutThePerson = new RegExp("^I(?: am|['’]m) (?:an? )?(?:bilingual|certified|fluent|licensed)\\b|" +
   "^I speak (?:fluent )?\\p{Lu}\\p{L}*(?:(?:,|,? and) \\p{Lu}\\p{L}*)*\\.?$|" +
   "^I (?:earned|have|hold) an? (?:[^,;]* )?(?:(?:certificate|certification|degree|diploma|licen[cs]e)\\b|(?:[Bb]achelor|[Mm]aster)(?:['’]s| of)\\b)", "u");
+// But "I am a certified nursing assistant and cared for 25 patients a day." goes on with work. "And licensed in
+// 2 states", "and completed 40 hours of training" are still about the person.
+const goesOnWithWork = new RegExp("(?:,|\\s(?:and|who))\\s+(?:\\p{Ll}+ly\\s+)?(?!(?:advanced|awarded|bonded|certified|completed|dedicated|earned|endorsed|experienced|graduated|insured|issued|learned|licensed|motivated|need|passed|qualified|received|recertified|registered|related|renewed|skilled|studied|updated|used)\\s)" +
+  `(?:${PAST_VERBS})\\s+(?!(?:as|by|in|since|to|with)\\s)(?!.*\\bGPA\\b).*\\d`, "u");
 
 // Where a paragraph must break so that no sentence in it reads as work at a job it is not about: the
 // indexes of the sentences that start a new one. Once a sentence names a job, the ones after it read as
@@ -384,7 +391,7 @@ function breaksBetweenJobs(items: readonly Item[], jobs: readonly NamedJob[], so
     // "At St." may open several lines; what follows it shows which of them named the job.
     if (continued.length) naming = naming.filter((source) => continued.includes(source) || !before.includes(source));
     // Such a sentence stays, unless its source says more, which would be left behind or read as work there.
-    const personal = aboutThePerson.test(text) &&
+    const personal = aboutThePerson.test(text) && !goesOnWithWork.test(text) &&
       own.every((source) => /^resume\.(?:certifications|education)\[/u.test(source.ref) || source.facts.length === facts.length);
     const places = placesOf(rest, text.length, jobs);
     const stays = !named.length || named.some(({ key }) => records.includes(key)) || own.some((source) => naming.includes(source)) ||

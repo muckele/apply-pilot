@@ -3,6 +3,7 @@ import { validateCoverLetterWriting, validateResumePriorityOrder } from "@/lib/a
 import {
   applicationDocumentAtomicStrings,
   buildApplicationDocumentFactCatalog,
+  citeWholeNames,
   isApplicationDocumentSectionHeading
 } from "@/lib/ai/application-document-facts";
 import {
@@ -87,8 +88,9 @@ function isStructuralCoverParagraph(payload: ApplicationDocumentPayload, paragra
 // without them, then each one that still passes goes back in. The rest are listed as left out.
 export function finalizeTailoredResume<T extends TailoredResumeClaimsOutput>(
   payload: ApplicationDocumentPayload,
-  output: T
+  draft: T
 ): T {
+  const output = citeWholeNames(payload, draft);
   const lines = mustHaveLines(payload);
   const withLines = (kept: readonly MustHaveLine[]) =>
     checkTailoredResume({ ...payload, protectedEvidence: { ...payload.protectedEvidence, mustHaveLines: kept } }, output);

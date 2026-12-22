@@ -287,7 +287,7 @@ test("a personal project does not read as work at the job named before it", () =
 
 test("a certificate, a degree or a language stays: no one reads it as work at the job before it", () => {
   const [held, degree] = ["I hold a CompTIA A+ certification.", "I earned a degree in history."];
-  for (const said of [held, degree, "I am fluent in Spanish.", "I’m bilingual.", "I am certified in Zendesk.", "I am licensed to drive forklifts.", "I have a forklift license.",
+  for (const said of [held, degree, "I am fluent in Spanish.", "I’m bilingual.", "I am certified in Zendesk.", "I am certified in first aid by St. Example Ambulance.", "I am licensed to drive forklifts.", "I have a forklift license.",
     "I speak fluent Spanish.", "I speak Spanish, French and English.", "I'm a certified nursing assistant.", "I hold a certificate in first aid.", "I have a diploma in design.",
     "I hold a forklift licence.", "I earned a Bachelor of Science in Biology.", "I have a master’s in history."]) {
     const saved = said === held || said === degree ? [GLOBEX, SALESFORCE] : [GLOBEX, SALESFORCE, said];
@@ -301,16 +301,39 @@ test("a certificate, a degree or a language stays: no one reads it as work at th
 
 // Review of the rule above, 2026-12-22: it split a saved line that goes on after such a sentence.
 test("a line that says more than that is kept whole and apart", () => {
-  for (const line of [["I am fluent in Spanish.", "I answered 40 Spanish calls a day."], ["I am certified in first aid by St. Example Ambulance."]]) {
-    const { body } = finish(payloadOf([GLOBEX, line.join(" ")]), [[I(REVIEW), I(DASHBOARD)], [GLOBEX, ...line]]);
-    assert.deepEqual(body.slice(1), [GLOBEX, line.join(" ")]);
-  }
+  const line = ["I am fluent in Spanish.", "I answered 40 Spanish calls a day."];
+  assert.deepEqual(finish(payloadOf([GLOBEX, line.join(" ")]), [[I(REVIEW), I(DASHBOARD)], [GLOBEX, ...line]]).body.slice(1), [GLOBEX, line.join(" ")]);
   const calls = "I speak Spanish with 40 customers a day.";
   assert.deepEqual(finish(payloadOf([GLOBEX, calls]), [[I(REVIEW), I(DASHBOARD)], [GLOBEX, calls]]).body.slice(1), [GLOBEX, calls]);
   const pallets = "I am licensed to drive forklifts and moved 90 pallets a day at Globex.";
   assert.deepEqual(finish(payloadOf([pallets, SALESFORCE]), [[I(REVIEW), I(DASHBOARD)], [pallets, SALESFORCE]]).body.slice(1), [pallets, SALESFORCE]);
   const team = "I led a 12-person robotics team.";
   assert.deepEqual(finish(payloadOf([GLOBEX], "Contoso", { education: [team] }), [[I(REVIEW), I(DASHBOARD)], [GLOBEX, team]]).body.slice(1), [GLOBEX, team]);
+});
+
+// 2026-12-22: "I am a certified nursing assistant and cared for 25 patients a day." stayed too, and read as
+// 25 patients a day at the job before it.
+test("a certificate followed by work with a number does not read as work at the job before it", () => {
+  for (const line of ["I am a certified nursing assistant and cared for 25 patients a day.", "I'm fluent in Spanish and answered 40 calls a day.", "I am fluent in Spanish and personally handled calls for 9 clinics.",
+    "I am a certified nursing assistant who cared for 25 patients a day.", "I hold a forklift license and moved 90 pallets a day.", "I earned a certificate in first aid and taught 12 nurses."]) {
+    const { letter, body } = finish(payloadOf([GLOBEX, line]), [[I(REVIEW), I(DASHBOARD)], [GLOBEX, line]]);
+    assert.deepEqual(body.slice(1), [GLOBEX, line]);
+    assert.deepEqual(coverLetterRemovals(letter), []);
+  }
+});
+
+test("a number that belongs to the certificate, the degree or the language moves nothing", () => {
+  for (const said of ["I am fluent in 3 languages.", "I am certified in Microsoft 365.", "I am certified in Zendesk and Microsoft 365.", "I am certified in ISO 9001 and ISO 14001.", "I am licensed and insured in 2 states.",
+    "I am certified in first aid and licensed in 2 states.", "I am a licensed electrician with 8 years of experience.", "I am a licensed electrician and certified welder with 8 years of experience.",
+    "I am certified in first aid and completed 40 hours of training.", "I am certified in first aid and trained in 3 kinds of CPR.", "I hold a Class 2 forklift license.", "I have a degree in design, earned in 2019.", "I have a degree in nursing, awarded 2019.", "I am certified in first aid, renewed 2024.", "I have a degree in nursing, received 2019.", "I am certified in first aid, recertified 2024.",
+    "I hold a certification in Excel and advanced SQL from 2021.", "I am fluent in Spanish and need 2 weeks' notice.",
+    "I hold a master's degree in design and graduated 2nd in my class.", "I am certified in first aid, updated 2023.",
+    "I am a certified, dedicated nurse with 10 years of experience.", "I am a licensed and motivated electrician with 12 years in the trade.", "I have a degree in biology and related sciences from 2015.", "I earned a bachelor's degree in nursing and maintained a 3.8 GPA.",
+    "I am fluent in Spanish and learned 2 other languages.", "I hold a Class A license, endorsed for 3 trailers.",
+    "I am certified in SQL and used it for 3 years.", "I am licensed, bonded and insured since 2015.", "I have a degree in history and studied abroad for 2 years."]) {
+    const { body } = finish(payloadOf([GLOBEX, said]), [[I(REVIEW), I(DASHBOARD)], [GLOBEX, said]]);
+    assert.deepEqual(body.slice(1), [`${GLOBEX} ${said}`]);
+  }
 });
 
 // Three facts from one job and one from the other can't make the two connected paragraphs the writing
