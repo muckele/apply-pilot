@@ -34,7 +34,7 @@ export type ApplyProgressInput = {
   coverRequired: boolean;
   /** This server runs application automation. Without it, steps 4 to 10 are "Apply on my own". */
   automationAvailable: boolean;
-  run: { state: string; companionState: string | null } | null;
+  run: { state: string; companionState: string | null; stateVersion?: number } | null;
   /** The prepared run's résumé or cover letter changed after Prepare, so it has to be prepared again. */
   runOutOfDate: boolean;
   /** The employer's form page answered 404 or 410, so Apply can't open it (only the Apply page checks). */
