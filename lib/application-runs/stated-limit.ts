@@ -27,7 +27,7 @@ const SPACES_NOTE = /^,? ?\(?(?:incl|excl|with|without)[a-z.]{0,8} spaces\)?/iu;
 const SPEED = /^ ?(?:per|\/|an?) ?(?:second|min|minute|hour|day)\b/iu;
 const MINIMUM_AFTER = /^[ ,([-]{0,3}(?:min(?:imum)?|or (?:more|longer|greater|above)|and (?:up|above)|at least)\b/iu;
 const MINIMUM_BEFORE =
-  /(?:\bat least|\bmin(?:imum)?\.?(?: (?:length|characters?|words?))?(?: (?:of|is))?|\b(?:no|not) (?:under|(?:less|fewer|shorter) than))[ :=(-]{0,3}$/iu;
+  /(?:\bat least|\bmin(?:imum)?\.?(?: (?:length|characters?|words?|count|required|requirement)){0,2}(?: (?:of|is))?|\b(?:no|not) (?:under|(?:less|fewer|shorter) than))[ :=(-]{0,3}$/iu;
 const MAXIMUM_AFTER =
   /^[ ,([-]{0,3}(?:or (?:less|fewer|under|below|shorter)|and under|(?:is (?:the |our )?)?(?:max(?:imum)?|limit)|at most|tops|only|allowed|permitted|remaining|left)\b/iu;
 const MAXIMUM_BEFORE = new RegExp(`(?:${[
@@ -40,7 +40,7 @@ const MAXIMUM_BEFORE = new RegExp(`(?:${[
   "\\b0 ?(?:\\/|of|out of)"
 ].join("|")})(?: an?)?[ :=(-]{0,3}$`, "iu");
 // Plain also for a few: "Keep it within 80 characters", and "Describe yourself in 5 words." at the end.
-const KEEP_BEFORE = /\bkeep(?: [a-z'’]+){1,4} (?:within|under|below)(?: an?)? ?$/iu;
+const KEEP_BEFORE = /(?:^|[.:;([?!–—-] ?|\bplease )keep(?: [a-z'’]+){1,4} (?:within|under|below)(?: an?)? ?$/iu;
 const IN_FEW_BEFORE = /\bin(?: (?:under|(?:less|fewer) than))? ?$/iu;
 // The looser wordings, where they open their own phrase: "Up to 50 characters", "Tagline (within 60 characters)".
 const LOOSE_BEFORE = /(?:\blimited(?: [a-z'’]+){0,4}|\bup to|\bwithin)(?: an?)?[ :=(-]{0,3}$/iu;

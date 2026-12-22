@@ -64,7 +64,8 @@ test("a character limit written in the text is read, whatever its wording", () =
 test("a few characters or words are read as the limit only when the text says so plainly", () => {
   for (const text of [
     "Describe a time you wrote ad copy limited to 30 characters.", "Tell us about a game you designed with up to 12 characters.",
-    "How do you write a text message within 90 characters?", "Sum up your style in 3 words, then explain."
+    "How do you write a text message within 90 characters?", "Sum up your style in 3 words, then explain.",
+    "How do you keep a headline under 60 characters?", "Minimum required: 100 words", "Minimum word count: 100 words"
   ]) assert.deepEqual(statedLimit(text), { characters: null, words: null }, text);
   for (const [text, limit] of [
     ["Describe yourself in 5 words.", { characters: null, words: 5 }], ["Headline: 60 characters", { characters: 60, words: null }],

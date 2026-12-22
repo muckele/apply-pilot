@@ -50,9 +50,9 @@ const LACKS = new RegExp([
   "\\b(?:0|zero|no)\\s+(?:years?|yrs?|months?|experience)\\b"
 ].join("|"), "iu");
 // Someone else's work, unless the user is in the sentence too: "My coworker handled Salesforce."
-const SOMEONE = "(?:(?:my|our)\\s+(?:\\p{L}+\\s+)?(?:manager|boss|supervisor|partner|assistant)|(?:my|our|an?|the|one\\s+of\\s+(?:my|our))\\s+(?:\\p{L}+\\s+)?(?:co-?workers?|colleagues?|teammates?|friends?|predecessor)|(?:my|our|the|another)\\s+(?:\\p{L}+\\s+)?admin(?:istrator)?|(?:the|another)\\s+(?:\\p{L}+\\s+)?(?:company|vendor|agency)|another\\s+(?:\\p{L}+\\s+)?team)\\b";
+const SOMEONE = "(?:(?:my|our)\\s+(?:\\p{L}+\\s+)?(?:manager|boss|supervisor|partner|assistant)|(?:my|our|an?|the|one\\s+of\\s+(?:my|our))\\s+(?:\\p{L}+\\s+)?(?:co-?workers?|colleagues?|teammates?|friends?|predecessor)|(?:our|the|another)\\s+(?:\\p{L}+\\s+)?admin(?:istrator)?(?!\\s+team)|(?:the|another)\\s+(?:\\p{L}+\\s+)?(?:company|vendor|agency)|another\\s+(?:\\p{L}+\\s+)?team)\\b";
 const OTHERS_WORK = new RegExp(`^\\W*(?:${SOMEONE}(?!.*\\b(?:I|me|we|us)\\b)|(?:I\\s+)?(?:watched|saw|shadowed)\\s+${SOMEONE})`, "iu");
-const PLAN = /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:(?:currently|now|still|also)\s+)?(?:planning|studying|hoping|preparing|aiming|intending|looking|going|trying|about)\s+(?:to|for)\b|^\W*I(?:['’]ll|\s+(?:will|plan|hope|want|intend|aim))\b|^\W*(?:will|starting)\b|^\W*(?:I(?:['’]m|\s+am)\s+)?(?:currently\s+)?enrolled\s+in\b/iu;
+const PLAN = /^\W*(?:I(?:['’]m|\s+am)\s+)?(?:(?:currently|now|still|also)\s+)?(?:planning|studying|hoping|preparing|aiming|intending|looking|going|trying|about)\s+(?:to|for)\b|^\W*I(?:['’]ll|\s+(?:will|plan|hope|want|intend|aim))\b|^\W*(?:will|starting\s+(?:an?|my|the))\b|^\W*(?:I(?:['’]m|\s+am)\s+)?(?:currently\s+)?enrolled\s+in\b/iu;
 const isExperience = (sentence: string) => !ownerFactSaysLacking(sentence) && showsExperience(sentence) &&
   !LACKS.test(sentence) && !OTHERS_WORK.test(sentence) && !PLAN.test(sentence) && !isPersonal(sentence);
 

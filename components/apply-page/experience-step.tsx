@@ -205,6 +205,7 @@ export function ExperienceStep({
   // The tick covers the saved answers shown when it was given: another text in a box needs its own.
   const savedTexts = savedAnswers.map((answer) => answer.text).join("\n");
   const [tickedFor, setTickedFor] = useState<string | null>(null);
+  if (tickedFor !== null && tickedFor !== savedTexts) setTickedFor(null);
   const attested = tickedFor === savedTexts;
   const [phase, setPhase] = useState<Phase | null>(null);
   // The label pressed, kept while it runs: a save clears the drafts before the re-score, and the

@@ -887,6 +887,7 @@ test("a saved answer that doesn't name what is asked is filled in, but the user 
     await harness.click(harness.button("Confirm"));
     await harness.waitForText(/score was updated/u);
     assert.equal((calls[0]!.body as { decisions: Array<{ ownerAttested?: boolean }> }).decisions[0]!.ownerAttested, true);
+    assert.equal(tick(harness).checked, false, "the next line needs its own tick");
   });
 });
 
@@ -918,6 +919,11 @@ test("a tick given for one filled-in answer doesn't cover another that takes its
     await show(SAVED_LINE);
     assert.equal(tick(harness).checked, true, "the same answers again keep the tick");
     await show("Audited 12 Quenby sites.");
+    assert.equal(tick(harness).checked, false);
+    assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
+    // Nor does it come back with the first answer: a line typed since was never ticked.
+    await harness.type(textarea(harness, SQL), "Wrote SQL reports.");
+    await show(SAVED_LINE);
     assert.equal(tick(harness).checked, false);
     assert.equal(blockedReason(harness), 'Tick "Everything I wrote above is true." first.');
     assert.equal(calls.length, 0);

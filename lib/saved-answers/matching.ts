@@ -24,10 +24,10 @@ function oneLine(value: string) {
 }
 
 function positionOf(text: string, skill: string) {
-  // "C" is not "C++" or "C#", and "Java" is not "JavaScript". One or two letters are often part of a
-  // longer name: "Go-to-market", "C-level", "R&D".
+  // "C" is not "C++" or "C#", and "Java" is not "JavaScript". One letter, or Go, is often part of a
+  // longer name: "C-level", "R&D", "Go-to-market". "AI-powered" does name AI.
   const escaped = skill.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
-  const joined = skill.length <= 2 ? "&-" : "";
+  const joined = /^(?:.|go)$/iu.test(skill) ? "&-" : "";
   return text.search(new RegExp(`(?<![\\p{L}\\p{N}${joined}])${escaped}(?![\\p{L}\\p{N}+#${joined}])`, "u"));
 }
 

@@ -34,7 +34,7 @@ test("a skill is named only as a whole word", () => {
   assert.equal(namesSkill("We use Salesforce.", "Salesforce"), true);
 });
 
-test("a one- or two-letter skill is not a part of a longer name", () => {
+test("a one-letter skill, or Go, is not a part of a longer name", () => {
   for (const [text, skill] of [
     ["Go-to-market strategy experience", "Go"], ["Presenting to C-level executives", "C"], ["C-suite reporting", "C"], ["R&D budget ownership", "R"], ["P&C licensing", "C"],
     ["Objective-C apps", "C"]
@@ -42,9 +42,10 @@ test("a one- or two-letter skill is not a part of a longer name", () => {
     assert.equal(namesSkill(text, skill), false, text);
     assert.deepEqual(matchSavedAnswers([gap(text)], [answer("a", { skills: [skill], answer: `Wrote ${skill} services for 3 years.` })]), [null], text);
   }
-  for (const [text, skill] of [["Go, Rust or C", "Go"], ["Go, Rust or C", "C"], ["Experience with R/Python", "R"], ["Salesforce-based reporting", "Salesforce"]] as const) {
+  for (const [text, skill] of [["Go, Rust or C", "Go"], ["Go, Rust or C", "C"], ["Experience with R/Python", "R"], ["Experience with AI-powered tools", "AI"], ["A QA-led release process", "QA"], ["Salesforce-based reporting", "Salesforce"]] as const) {
     assert.equal(namesSkill(text, skill), true, text);
   }
+  assert.deepEqual(skillsFor("Built AI-powered chatbots for 3 clients.", gap("AI and Python", ["AI", "Python"])), ["AI"]);
 });
 
 test("a tag with a capital needs its capitals; a lower-case tag does not care", () => {
