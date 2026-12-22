@@ -122,7 +122,7 @@ test("a line explained on one job is kept once, comes back on the next, and foll
       // The next job that asks for the skill gets it; another user's job doesn't.
       const second = await createJob(client, owner, "Two years in a CRM", ["Salesforce", "reports"]);
       const theirs = await createJob(client, other, "Salesforce reporting", ["Salesforce"]);
-      assert.deepEqual((await loadJobDetail(owner.userId, second.id))?.savedAnswers, [{ key: "Two years in a CRM", text: LINE, fit: "whole" }]);
+      assert.deepEqual((await loadJobDetail(owner.userId, second.id))?.savedAnswers, [{ key: "Two years in a CRM", text: LINE, fit: "whole", same: false, sure: true }]);
       assert.deepEqual((await loadJobDetail(other.userId, theirs.id))?.savedAnswers, []);
 
       // Used unchanged there: one answer, one more skill.

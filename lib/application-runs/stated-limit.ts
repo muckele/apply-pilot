@@ -18,6 +18,9 @@ const LABELLED = new RegExp(
   "giu"
 );
 const AROUND = 60;
+// So few that the number is often about something else in the question ("ad copy limited to 30
+// characters", "a game with up to 12 characters"): then the wording has to be plain.
+const FEW = { characters: 100, words: 10 };
 
 const SPACES_NOTE = /^,? ?\(?(?:incl|excl|with|without)[a-z.]{0,8} spaces\)?/iu;
 // "60 words per minute" is a speed.
@@ -36,11 +39,16 @@ const MAXIMUM_BEFORE = new RegExp(`(?:${[
   // A live counter: "0/200 characters".
   "\\b0 ?(?:\\/|of|out of)"
 ].join("|")})(?: an?)?[ :=(-]{0,3}$`, "iu");
+// The looser wordings, where they open their own phrase: "Up to 50 characters", "Tagline (within 60 characters)".
+const LOOSE_BEFORE = /(?:\blimited(?: [a-z'’]+){0,4}|\bup to|\bwithin)(?: an?)?[ :=(-]{0,3}$/iu;
+const LOOSE_ALONE = /(?:^|[.:;([?!–—]) ?(?:limited to|up to|within)(?: an?)?[ :=(-]{0,3}$/iu;
 const UNDER_BEFORE = /(?:\b(?:under|below|(?:less|fewer|shorter) than)|<)(?: an?)?[ (]{0,2}$/iu;
 const IN_BEFORE = /\bin ?$/iu;
 // The mention stands on its own: "(200 characters)", or "What did you build? 200 characters."
 const ALONE_BEFORE = /(?:^|[([?!–—-]|(?<!\bapprox|\bca)\.) ?$/iu;
 const ALONE_AFTER = /^ ?(?:$|[)\].;])/u;
+
+const isWords = (unit: string) => /^w/iu.test(unit);
 
 function count(value: string) {
   return Number(value.replaceAll(",", ""));
@@ -56,6 +64,11 @@ function limitAt(text: string, match: RegExpMatchArray): number | null {
   if (SPEED.test(after)) return null;
   if (max) return value;
   if (MINIMUM_AFTER.test(after)) return null;
+  const alone = ALONE_BEFORE.test(before) && ALONE_AFTER.test(after);
+  if (value < FEW[isWords(unit!) ? "words" : "characters"]) {
+    return !MINIMUM_BEFORE.test(before) && (alone || MAXIMUM_AFTER.test(after) || LOOSE_ALONE.test(before) ||
+      (MAXIMUM_BEFORE.test(before) && !LOOSE_BEFORE.test(before))) ? value : null;
+  }
   if (low) {
     if (count(low) < value && (separator!.toLowerCase() !== "and" || /\bbetween ?$/iu.test(before))) return value;
     before = textBefore(end - mention.length + mention.indexOf(high!, low.length));
@@ -64,7 +77,7 @@ function limitAt(text: string, match: RegExpMatchArray): number | null {
   if (UNDER_BEFORE.test(before)) return value - 1;
   const stated = MAXIMUM_BEFORE.test(before) || MAXIMUM_AFTER.test(after) ||
     (IN_BEFORE.test(before) && /s$/iu.test(unit!)) ||
-    (ALONE_BEFORE.test(before) && ALONE_AFTER.test(after));
+    alone;
   return stated ? value : null;
 }
 
@@ -74,7 +87,7 @@ export function statedLimit(value: string | null | undefined): AnswerLimit {
   const limits = { characters: null as number | null, words: null as number | null };
   const add = (unit: string, limit: number | null) => {
     if (limit === null || limit < 1) return;
-    const key = /^w/iu.test(unit) ? "words" : "characters";
+    const key = isWords(unit) ? "words" : "characters";
     limits[key] = Math.min(limits[key] ?? limit, limit);
   };
   for (const match of text.matchAll(MENTION)) add(match[5]!, limitAt(text, match));

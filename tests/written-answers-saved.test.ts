@@ -130,6 +130,11 @@ test("a question naming a saved skill gets the saved answer, although the job ne
   assert.equal(queries[0].take, 200);
 });
 
+test("an answer tagged with the skill but not naming it isn't used: nobody confirms it for this form", async () => {
+  const { sent } = await draft({ rows: [saved("I volunteered at a food bank for 3 years."), saved("Would need training on Salesforce."), saved(SALESFORCE)] });
+  assert.deepEqual(sentLines(sent), [JOB_LINE, SALESFORCE]);
+});
+
 test("the help text can name the skill too, and a job without a saved review still gets the answer", async () => {
   const { sent } = await draft({
     rows: [saved(SALESFORCE)],

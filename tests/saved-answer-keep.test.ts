@@ -118,7 +118,7 @@ test("a requirement that only sounds personal keeps an answer that tells of work
     "Salesforce administration within a B2B company", "Hybrid cloud architecture", "Local SEO", "Commission-based sales",
     "Own the sales pipeline for the US market", "Kubernetes in production, 99.9% uptime", "Drug safety reporting", "Able to lift 50 pounds"
   ];
-  for (const requirement of requirements) assert.equal((await keep([], typed("Ran this for 12 shops for two years.", requirement))).rows.length, 1, requirement);
+  for (const requirement of requirements) assert.equal((await keep([], typed("Ran weekly audits for 12 shops for two years.", requirement))).rows.length, 1, requirement);
 });
 
 test("changing an answer to a no pauses it, so the old claim never comes back", async () => {
@@ -165,12 +165,12 @@ test("a shortened form of a longer saved answer leaves the longer one alone", as
 
 test("part of a word, or words inside a saved \"no\", is not the same answer", async () => {
   const rows = [
-    row("a", "Databases", "Wrote NoSQL"),
+    row("a", "Databases", "Reran SQL reports weekly."),
     row("b", "Calls", "I haven't managed Salesforce accounts.")
   ];
-  await keep(rows, typed("SQL", "SQL queries", ["SQL"]), typed("managed Salesforce accounts", "CRM accounts", ["Salesforce"]));
+  await keep(rows, typed("ran SQL reports weekly.", "SQL queries", ["SQL"]), typed("managed Salesforce accounts", "CRM accounts", ["Salesforce"]));
   assert.deepEqual(rows.slice(0, 2).map((item) => item.skills), [[], []]);
-  assert.deepEqual(rows.slice(2).map((item) => item.answer), ["SQL", "managed Salesforce accounts"]);
+  assert.deepEqual(rows.slice(2).map((item) => item.answer), ["ran SQL reports weekly.", "managed Salesforce accounts"]);
 });
 
 test("a changed line updates the saved answer it came from", async () => {
@@ -211,12 +211,19 @@ test("paused, masked and other rows are never changed or copied", async () => {
   for (const over of [{ isActive: false }, { sensitive: true }] as Partial<Row>[]) {
     const saved = [row("a", "Salesforce", text, over)];
     const before = structuredClone(saved);
-    await keep(saved, typed(text, "Salesforce reporting", ["Salesforce"]), typed("Other words about it.", "Salesforce", ["Salesforce"]));
+    await keep(saved, typed(text, "Salesforce reporting", ["Salesforce"]), ...(over.sensitive ? [typed("Trained 12 reps on Salesforce.", "Salesforce", ["Salesforce"])] : []));
     assert.deepEqual(saved, before);
   }
   const general = [row("a", "Salesforce", "My CRM.", { category: "GENERAL" })];
   await keep(general, typed(text, "Salesforce", ["Salesforce"]));
   assert.deepEqual(brief(general), [{ question: "Salesforce", answer: "My CRM.", skills: [] }]);
+});
+
+test("a new answer to a requirement whose saved answer is paused takes its place and is used again", async () => {
+  const { rows, audits } = await keep([row("a", "Salesforce", "Ran Salesforce for 40 reps.", { isActive: false, skills: ["Salesforce"] })],
+    typed("Trained 12 reps on Salesforce.", "Salesforce", ["Salesforce"]));
+  assert.deepEqual(rows.map(({ answer, isActive }) => [answer, isActive]), [["Trained 12 reps on Salesforce.", true]]);
+  assert.deepEqual(audits.map((entry) => entry.metadata), [{ created: 0, updated: 1 }]);
 });
 
 test("the sign-up's own answers are never changed, and their questions are never taken", async () => {

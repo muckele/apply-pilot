@@ -4,7 +4,8 @@
 // lib/ai/resume-tailoring-payload.ts) and Prepare (APPLICATION_PLAN, lib/ai/application-plan.ts)
 // each send the job, the master résumé (its text and parsed facts), the profile's job preferences
 // (target roles, locations, remote preference, salary target, skills to stress or not overstate)
-// and the lines saved for this job. None of them sends contact details or saved answers.
+// and the lines saved for this job. None of them sends contact details, or a saved answer the user
+// hasn't added to this job in step 2.
 export const SENT_TO_GEMINI =
   "this job, your résumé, your job preferences from your profile (such as target roles, locations and salary) and the lines you added for this job";
 

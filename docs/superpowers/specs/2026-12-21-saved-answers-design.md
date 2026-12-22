@@ -34,15 +34,20 @@ by question wording, or not at all. None documents tagging by skill.
 - When step 2 is saved, each **new or changed line the user typed** is also kept as a vault row:
   category `EXPERIENCE`, question = the requirement (at most 300 characters), answer = the line.
   It happens in the same transaction as the job's review, so both are kept or neither is.
-- **Tags.** The gap's `missingKeywords` plus known product names in the requirement. Only the ones the
-  line itself names. If it names none and there is exactly one, that one. Otherwise no tag, and the
-  answer comes back only for the same requirement. (A line about Salesforce must not come back as
+- **Tags.** The gap's `missingKeywords` plus known product names in the requirement, as whole words.
+  Only the ones the line itself names. If it names none and the gap has exactly one keyword, that one.
+  Otherwise no tag, and the answer comes back only for the same requirement. (A line about Salesforce must not come back as
   HubSpot experience because one posting listed both.)
 - **Never kept:** a line that says the user lacks the skill; anything about eligibility, pay, health,
-  place or other personal matters (the existing screens decide); a line picked from the résumé.
+  place or other personal matters (the existing screens decide, plus a few more words); a line picked
+  from the résumé; and a line that means nothing without its question ("Yes", "5 years"), a plan, or
+  someone else's work, by the rule the documents already use for what may be shown (`worthShowing`).
 - **No duplicates, nothing lost.** The same answer again only adds tags. The same requirement with
   different words updates that answer, unless the new line is just a shortened form of it. A changed
-  line updates the saved answer it came from. A paused, masked or non-experience row is never touched.
+  line updates the saved answer it came from on the same job. On another job it does so only for the same
+  requirement; for another one, step 2 says what the saved answer still says, with a link. A masked or
+  non-experience row is never touched. A paused one is replaced, and used again, only by a new answer
+  to the same requirement.
 - Removing a line from one job doesn't delete the saved answer. Settings does.
 
 ### Reusing in step 2
@@ -50,9 +55,12 @@ by question wording, or not at all. None documents tagging by skill.
   **tags** is a whole word in the gap's keywords or text. A tag with a capital letter must match with
   its capitals in the text ("Excel" is not "excel at"). "Java" is not "JavaScript"; "C" is not "C++".
 - Only active, unmasked `EXPERIENCE` rows. One answer per requirement and one requirement per answer.
-  Best first: same requirement, then most tags matched, then most recent.
+  Best first: same requirement, then an answer that names the skill, then most tags matched, then most
+  recent.
 - On a job with no saved review, the box is **filled in**, marked "From your saved answers". No new
-  truth tick is needed while it is unchanged. The user can edit or clear it, and a cleared box stays
+  truth tick is needed while it is unchanged, whole, and either given for the same requirement or naming
+  the skill itself; otherwise the tick is asked for. Coming back to the tab reads the saved answers
+  again, so one changed or deleted in Settings isn't used. The user can edit or clear it, and a cleared box stays
   clear. On a job already reviewed, it is offered with a button, so a finished step isn't reopened.
 - From there it is an ordinary owner-attested line. The snapshot, its hashes, the score, the
   documents and every truth check are unchanged.
@@ -61,13 +69,15 @@ by question wording, or not at all. None documents tagging by skill.
 - The step-2 box still says 200 characters. A longer saved answer is fitted by **whole sentences,
   never cut inside one**, and the user is told. If no whole sentence fits, it is offered, not filled.
 - Employer fields: a limit stated in the question or its help text ("200 characters or less", "100
-  words max") now counts, as `maxLength` already does; the smallest wins. After a fill, step 5 of the
+  words max") now counts, as `maxLength` already does; the smallest wins. Under 100 characters or 10
+  words the wording must be plain ("max 5 words"), because "ad copy limited to 30 characters" is
+  about something else. After a fill, step 5 of the
   Apply page lists each written question that has a limit, the limit, and whether the answer fits or
   the question was left for the user.
 
 ### Reusing in form answers
 - A written question that names a saved skill gets that saved answer as a fact, even when the job
-  posting never listed the skill. It goes through the same drafter, citation and truth checks.
+  posting never listed the skill. The answer has to name the skill too, not only carry its tag. It goes through the same drafter, citation and truth checks.
 - Only matching answers are sent, only on the Apply press that already asks for AI drafting, and the
   text beside that button says so. Answers about work authorization, pay, health, race, gender,
   disability or veteran status are still never sent.

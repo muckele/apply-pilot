@@ -43,8 +43,8 @@ import {
 //
 // Saved answers (D041): on a job with no saved review, a box starts with the user's saved answer
 // that fits. It is a line like any other, except that it needs no truth tick while it is unchanged
-// (they already confirmed it). On a reviewed job it is offered with a button instead, so a finished
-// step isn't reopened.
+// and the whole of it is about what this job asks (`sure`): they already confirmed that. On a
+// reviewed job it is offered with a button instead, so a finished step isn't reopened.
 
 export type ExperienceStepProps = {
   jobId: string;
@@ -67,7 +67,7 @@ export type ExperienceStepProps = {
 
 const NO_SAVED_ANSWERS: readonly SavedAnswerSuggestion[] = [];
 const EMPTY_DRAFT: ExperienceDraft = { line: "", resumeLine: "" };
-const SHORTENED = ` This box takes ${OWNER_FACT_MAX_CHARACTERS} characters, so only the whole sentences that fit are here. The full answer stays in your saved answers.`;
+const SHORTENED = ` This box takes up to ${OWNER_FACT_MAX_CHARACTERS} characters, so only the whole sentences that fit are here. The full answer stays in your saved answers.`;
 const PLACEHOLDER = "If you have this, say what you did.";
 const SAYS_LACKING = "This line says you don't have it, so it won't help your score. To skip this requirement, leave the box blank.";
 const TRUTH = "Everything I wrote above is true.";
@@ -229,10 +229,15 @@ export function ExperienceStep({
     const chosen = lines.includes(draft.resumeLine) ? draft.resumeLine : "";
     const saved = sent.has(item.key) ? undefined : savedAnswerFor(item.key);
     const fromSaved = mode === "write" && saved !== undefined && saved.fit !== "none" && draft.line.trim() === saved.text;
+    const confirmed = fromSaved && saved.sure;
+    // What they wrote here instead doesn't change that saved answer, so say it still stands. One given
+    // for this very requirement does change, unless only part of it fits; a no always pauses it.
+    const savedStays = mode === "write" && saved !== undefined && saved.fit !== "none" && Boolean(draft.line.trim()) && !fromSaved &&
+      !(saved.same && (saved.fit === "whole" || ownerFactSaysLacking(draft.line)));
     const gapDraft: GapDraft = mode === "resume"
       ? (chosen ? { choice: "onResume", line: "", attested: false, resumeLine: chosen } : EMPTY_GAP_DRAFT)
-      : (draft.line.trim() ? { choice: "add", line: draft.line, attested: attested || fromSaved, resumeLine: "" } : EMPTY_GAP_DRAFT);
-    return { item, draft, mode, chosen, saved, fromSaved, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
+      : (draft.line.trim() ? { choice: "add", line: draft.line, attested: attested || confirmed, resumeLine: "" } : EMPTY_GAP_DRAFT);
+    return { item, draft, mode, chosen, saved, fromSaved, confirmed, savedStays, gapDraft, problems: mode === "write" ? lineProblems(draft.line) : [] };
   });
   const factEntries = review.acceptedFacts.map((fact) => {
     const draft = savedLine(fact.factId);
@@ -243,7 +248,7 @@ export function ExperienceStep({
 
   const pending = entries.some((entry) => entry.gapDraft.choice !== "skip") ||
     factEntries.some((entry) => entry.draft.action !== "RETAIN");
-  const needsTick = entries.some((entry) => entry.gapDraft.choice === "add" && !entry.fromSaved) || factEntries.some((entry) => entry.replacing);
+  const needsTick = entries.some((entry) => entry.gapDraft.choice === "add" && !entry.confirmed) || factEntries.some((entry) => entry.replacing);
   // Lines saved before 2026-12-08 that still carry an older gap number: one more save stores them
   // by the requirement they answer, so the re-score is told what each one answers.
   const linesToLink = review.savedLinesToLink > 0;
@@ -274,6 +279,18 @@ export function ExperienceStep({
   useEffect(() => {
     onPendingChanges?.(pending);
   }, [onPendingChanges, pending]);
+
+  // Back from another tab, perhaps Settings: a saved answer may have been changed or deleted there, and
+  // an old one must not be filled in or sent. What was typed here stays.
+  const hasSavedAnswers = savedAnswers.length > 0;
+  useEffect(() => {
+    if (!hasSavedAnswers) return;
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && !busy.current) router.refresh();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [hasSavedAnswers, router]);
 
   // Forget dropped drafts in this browser too (the notice above says so).
   useEffect(() => {
@@ -460,14 +477,14 @@ export function ExperienceStep({
         {entries.length ? (
           <p className="job-step-copy" data-experience-intro>
             Apply Pilot couldn&apos;t find these on your résumé, or didn&apos;t check them. Write up to{" "}
-            {OWNER_FACT_MAX_CHARACTERS} characters for each, or leave a box blank to skip it. Lines about your experience are also
-            kept in your <Link className="job-inline-link" href="/settings/application-answers">saved answers</Link>, so later
-            jobs don&apos;t ask again. They never change your master résumé.
+            {OWNER_FACT_MAX_CHARACTERS} characters for each, or leave a box blank to skip it. Lines that name the skill and
+            say what you did are also kept in your <Link className="job-inline-link" href="/settings/application-answers">saved answers</Link>, so
+            later jobs don&apos;t ask again. They never change your master résumé.
           </p>
         ) : (
           <p className="job-note">Apply Pilot didn&apos;t flag any listed requirement as missing from your résumé. It can&apos;t check every requirement (years of experience, for example), so read your match before you apply.</p>
         )}
-        {entries.map(({ item, draft, mode, chosen, saved, fromSaved, problems }, index) => (
+        {entries.map(({ item, draft, mode, chosen, saved, fromSaved, savedStays, problems }, index) => (
           <fieldset key={item.key} className="job-gap" data-requirement={item.gap.id}>
             <legend className="job-gap-requirement">{item.gap.requirement}</legend>
             {item.gap.tenureSummary ? <p className="job-hint" data-tenure>{item.gap.tenureSummary}</p> : null}
@@ -492,6 +509,11 @@ export function ExperienceStep({
                     </p>
                   ) : saved && !draft.line.trim() ? (
                     <p className="job-hint" data-saved-offer>From your saved answers: {saved.text}{saved.fit === "shortened" ? SHORTENED : ""}</p>
+                  ) : saved && savedStays ? (
+                    <p className="job-hint" data-saved-still>
+                      Your saved answer still says: {saved.text} If that&apos;s wrong, change it in
+                      your <Link className="job-inline-link" href="/settings/application-answers">saved answers</Link>.
+                    </p>
                   ) : null}
                 </div>
                 {saved && saved.fit !== "none" && !draft.line.trim() ? (

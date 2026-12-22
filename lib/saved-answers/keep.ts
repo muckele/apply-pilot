@@ -83,21 +83,23 @@ export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, 
     orderBy: [{ updatedAt: "desc" }, { id: "asc" }]
   });
   const isExperience = (row: Row) => row.category === "EXPERIENCE" && (!isOwnQuestion(row.question) || row.skills.length > 0);
-  const mayChange = (row: Row) => isExperience(row) && !isOwnQuestion(row.question) && row.isActive && !row.sensitive;
+  const isTheirs = (row: Row) => isExperience(row) && !isOwnQuestion(row.question) && !row.sensitive;
+  const mayChange = (row: Row) => isTheirs(row) && row.isActive;
   const sameText = (row: Row, line: string | null) => line !== null && foldText(row.answer) === foldText(line);
   const sameQuestion = (row: Row, asked: AskedRequirement | null) => asked !== null && foldText(row.question) === foldText(savedQuestion(asked.requirement));
   const changes: { created: number; updated: number; paused?: number } = { created: 0, updated: 0 };
 
   async function update(row: Row, answer: string, skills: string[]) {
     if (row.answer === answer && row.skills.join("\n") === skills.join("\n")) return;
-    Object.assign(row, { answer, skills });
+    const wasActive = row.isActive;
+    Object.assign(row, { answer, skills, isActive: true });
     // Kept a moment ago in this same save: it isn't in the list we read, so find it by its question.
     const { count } = await tx.applicationAnswer.updateMany({
       where: {
         ...(row.id ? { id: row.id } : { normalizedQuestion: row.normalizedQuestion }),
-        userId, category: "EXPERIENCE", isActive: true, sensitive: false
+        userId, category: "EXPERIENCE", isActive: wasActive, sensitive: false
       },
-      data: { answer, skills }
+      data: { answer, skills, isActive: true }
     });
     changes.updated += count;
   }
@@ -143,15 +145,17 @@ export async function keepAnswers(tx: Prisma.TransactionClient, userId: string, 
     const taken = rows.find((row) => row.normalizedQuestion === normalizedQuestion);
     if (taken) {
       // Not for another question that only normalizes alike ("C#", "C++"), nor over an answer longer
-      // than step 2's box: that one was written in Settings, and step 2 says it stays there.
-      if (mayChange(taken) && sameQuestion(taken, asked) && taken.answer.length <= OWNER_FACT_MAX_CHARACTERS) {
+      // than step 2's box: that one was written in Settings, and step 2 says it stays there. A paused
+      // answer is replaced and used again: this is the user's newer answer to the same question.
+      if (isTheirs(taken) && sameQuestion(taken, asked) && taken.answer.length <= OWNER_FACT_MAX_CHARACTERS) {
         await rewrite(taken, line, skills);
       }
       continue;
     }
     if (!normalizedQuestion || isOwnQuestion(question)) continue;
     const row = { category: "EXPERIENCE", question, normalizedQuestion, answer: line, skills };
-    // skipDuplicates: another tab saving the same question at the same moment must not fail this save.
+    // skipDuplicates: a question that got its row since we read them doesn't fail this save. (Two saves
+    // at the same moment can still end in a retry message from the transaction; nothing is lost.)
     const { count } = await tx.applicationAnswer.createMany({ data: [{ userId, ...row }], skipDuplicates: true });
     changes.created += count;
     rows.push({ id: null, ...row, sensitive: false, isActive: true });

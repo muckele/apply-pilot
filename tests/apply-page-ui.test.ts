@@ -458,7 +458,7 @@ test("unsaved lines in step 2 hold back the documents in step 3", async () => {
 });
 
 test("a saved answer filled in on a new job counts as an unsaved line from the first render", async () => {
-  const savedAnswers = [{ key: requirements[0], text: "Earned the Quenby certification in 2024.", fit: "whole" }];
+  const savedAnswers = [{ key: requirements[0], text: "Earned the Quenby certification in 2024.", fit: "whole", same: true, sure: true }];
   const router = { back() {}, forward() {}, prefetch() {}, push() {}, replace() {}, refresh() {} };
   const html = renderToString(React.createElement(AppRouterContext.Provider, { value: router } as never,
     React.createElement(ApplyPage, await pageProps({ detail: { savedAnswers, resumeVersions: [VERSION] } }))));
@@ -1052,7 +1052,7 @@ test("step 5 lists the form's length limits once the run is filled, and asks for
     await harness.render(React.createElement(ApplyPage, await pageProps({
       prepare: runAt("READY_FOR_USER_SUBMISSION"), progressInput, writtenLimits: writtenLimits(6)
     })));
-    assert.match(step5(), /“Describe your Salesforce experience” takes 200 characters\. Your answer uses 164\./u);
+    assert.match(step5(), /“Describe your Salesforce experience” takes up to 200 characters\. Your answer uses 164\./u);
     await comeBack();
     assert.equal(harness.refreshes, 1, "nothing changed");
     // Apply pressed again, and the form filled again.

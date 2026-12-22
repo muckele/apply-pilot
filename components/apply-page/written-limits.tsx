@@ -8,7 +8,7 @@ function amount(limit: { characters: number | null; words: number | null }) {
 }
 
 function lineText({ question, limit, answer }: WrittenLimitLine) {
-  const takes = `“${question}” takes ${amount(limit)}.`;
+  const takes = `“${question}” takes up to ${amount(limit)}.`;
   if (answer === null) return `${takes} It was left for you.`;
   if (answer === "KEPT") return `${takes} It already had an answer, so nothing was changed.`;
   const { characters, words } = answer;

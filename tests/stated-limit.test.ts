@@ -61,6 +61,17 @@ test("a character limit written in the text is read, whatever its wording", () =
   assert.equal(characters("1,000-2,000 characters"), 2_000);
 });
 
+test("a few characters or words are read as the limit only when the text says so plainly", () => {
+  for (const text of [
+    "Describe a time you wrote ad copy limited to 30 characters.", "Tell us about a game you designed with up to 12 characters.",
+    "How do you write a text message within 90 characters?", "Sum up your style in 3 words, then explain."
+  ]) assert.deepEqual(statedLimit(text), { characters: null, words: null }, text);
+  assert.equal(words("Max 5 words"), 5);
+  assert.equal(words("In 5 words or less"), 5);
+  assert.equal(characters("No more than 50 characters."), 50);
+  assert.equal(characters("Up to 100 characters"), 100);
+});
+
 test("under and less than leave the number itself out", () => {
   for (const text of ["Keep it under 200 characters.", "Less than 200 characters", "Fewer than 200 characters please"]) {
     assert.equal(characters(text), 199, text);

@@ -32,14 +32,25 @@ test("step 2 asks the gaps first, then what wasn't checked, each text once", () 
 
 test("a saved answer that fits comes back with only what the page shows", () => {
   const found = suggestSavedAnswers(review([gap("gap:0", "SQL"), ...CRM]), [saved("a", "Ran Salesforce reports weekly.")]);
-  assert.deepEqual(found, [{ key: "Salesforce administration", text: "Ran Salesforce reports weekly.", fit: "whole" }]);
+  assert.deepEqual(found, [{ key: "Salesforce administration", text: "Ran Salesforce reports weekly.", fit: "whole", same: false, sure: true }]);
 });
 
 test("a long answer is shortened by whole sentences, or offered in full when none fits", () => {
   const [short] = suggestSavedAnswers(review(CRM), [saved("a", LONG)]);
   assert.equal(short!.fit, "shortened");
   assert.ok(short!.text.length <= 200 && short!.text.endsWith("every single week."));
-  assert.deepEqual(suggestSavedAnswers(review(CRM), [saved("a", NEVER_ENDS)]), [{ key: "Salesforce administration", text: NEVER_ENDS, fit: "none" }]);
+  assert.deepEqual(suggestSavedAnswers(review(CRM), [saved("a", NEVER_ENDS)]), [{ key: "Salesforce administration", text: NEVER_ENDS, fit: "none", same: false, sure: false }]);
+});
+
+test("a shortened answer needs a new yes: what was left out can change what it says", () => {
+  const exercise = `Ran the Salesforce admin desk for 40 reps ${"and their managers ".repeat(6)}at Contoso. That was a six-week classroom exercise with a practice account.`;
+  const [short] = suggestSavedAnswers(review(CRM), [saved("a", exercise, { question: "Salesforce administration" })]);
+  assert.deepEqual([short!.fit, short!.same, short!.sure], ["shortened", true, false]);
+});
+
+test("an answer that doesn't name the skill comes back for the user to confirm", () => {
+  const [found] = suggestSavedAnswers(review(CRM), [saved("a", "Managed 3,000 accounts for a sales team.")]);
+  assert.deepEqual([found!.fit, found!.sure], ["whole", false]);
 });
 
 test("a shortened answer that would need fixing is offered in full instead", () => {

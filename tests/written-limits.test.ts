@@ -106,12 +106,12 @@ test("the list says the limit, and that the answer fits, is too long, was the us
     line({ key: "4", answer: "KEPT" }),
     line({ key: "5", answer: null })
   ), [
-    "“Describe your Salesforce experience” takes 200 characters. Your answer uses 164.",
-    "“Describe your Salesforce experience” takes 150 words. Your answer uses 120.",
-    "“Describe your Salesforce experience” takes 150 words and 1,000 characters. Your answer uses 120 words and 700 characters.",
-    "“Describe your Salesforce experience” takes 200 characters. Your answer uses 240, so shorten it before you submit.",
-    "“Describe your Salesforce experience” takes 200 characters. It already had an answer, so nothing was changed.",
-    "“Describe your Salesforce experience” takes 200 characters. It was left for you."
+    "“Describe your Salesforce experience” takes up to 200 characters. Your answer uses 164.",
+    "“Describe your Salesforce experience” takes up to 150 words. Your answer uses 120.",
+    "“Describe your Salesforce experience” takes up to 150 words and 1,000 characters. Your answer uses 120 words and 700 characters.",
+    "“Describe your Salesforce experience” takes up to 200 characters. Your answer uses 240, so shorten it before you submit.",
+    "“Describe your Salesforce experience” takes up to 200 characters. It already had an answer, so nothing was changed.",
+    "“Describe your Salesforce experience” takes up to 200 characters. It was left for you."
   ]);
   const html = renderToStaticMarkup(createElement(WrittenLimitsList, { lines: [line()] }));
   assert.match(html, /Apply Pilot keeps whole sentences and never cuts one\./u);

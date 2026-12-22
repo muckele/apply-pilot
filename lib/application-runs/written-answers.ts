@@ -16,7 +16,7 @@ import {
 } from "@/lib/application-runs/written-question-screen";
 import type { readApplicationDocumentEvidence } from "@/lib/jobs/application-document-evidence";
 import { ownerFactProblems } from "@/lib/jobs/owner-fact-cleanup";
-import { namesSkill } from "@/lib/saved-answers/matching";
+import { namesSkill, showsSkill } from "@/lib/saved-answers/matching";
 import { asksExperience, onlyTellsExperience } from "@/lib/saved-answers/screen";
 
 export { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-question-screen";
@@ -63,7 +63,8 @@ function savedAnswerFact({ question, answer }: { question: string; answer: strin
 // Saved answers (D041): a question that names a skill the user saved an experience under gets that
 // answer as an owner-attested fact, after the job's own lines, even when the job never listed the
 // skill. Only the user's own active, unmasked EXPERIENCE answers are read, and only for questions
-// that will be sent. From there each is an ordinary fact: same citations, same truth checks.
+// that will be sent. The answer must name the skill itself: here nobody confirms it for this form
+// first, as they do in step 2. From there each is an ordinary fact: same citations, same truth checks.
 async function withSavedAnswers(
   prismaClient: PrismaClient,
   userId: string,
@@ -85,8 +86,12 @@ async function withSavedAnswers(
   const seen = new Set(facts.map(({ fact }) => key(String(fact))));
   // Each question's newest answer first, then each one's next, so one skill can't take every place.
   const added = asked
-    .flatMap((text) => saved.filter(({ skills }) => skills.some((skill) => namesSkill(text, skill)))
-      .flatMap((row) => savedAnswerFact(row) ?? [])
+    .flatMap((text) => saved
+      .flatMap((row) => {
+        const wanted = row.skills.filter((skill) => namesSkill(text, skill));
+        const fact = wanted.length ? savedAnswerFact(row) : null;
+        return fact && wanted.some((skill) => showsSkill(fact, skill)) ? [fact] : [];
+      })
       .map((fact, turn) => ({ fact, turn })))
     .sort((left, right) => left.turn - right.turn)
     .filter(({ fact }) => !seen.has(key(fact)) && seen.add(key(fact)))

@@ -174,7 +174,7 @@ test("the loader brings back this user's own saved answers for what step 2 asks"
   };
   try {
     const detail = await loadJobDetail(userId, "job-1");
-    assert.deepEqual(detail?.savedAnswers, [{ key: "Kubernetes operations", text: "Ran Kubernetes for two years.", fit: "whole" }]);
+    assert.deepEqual(detail?.savedAnswers, [{ key: "Kubernetes operations", text: "Ran Kubernetes for two years.", fit: "whole", same: false, sure: true }]);
     assert.deepEqual(queries.map(({ where, orderBy, take }) => ({ where, orderBy, take })), [{
       where: { userId, category: "EXPERIENCE", isActive: true, sensitive: false }, orderBy: { updatedAt: "desc" }, take: 200
     }]);

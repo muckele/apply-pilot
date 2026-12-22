@@ -65,6 +65,9 @@ test("a skill the line says they don't have is never a tag", () => {
   assert.deepEqual(skillsFor("Ran Salesforce daily. HubSpot: none.", asked), ["Salesforce"]);
   assert.deepEqual(skillsFor("Moved 40 accounts to Salesforce without downtime.", asked), ["Salesforce"]);
   assert.deepEqual(skillsFor("Not only ran Salesforce but trained 12 reps on HubSpot.", asked), ["Salesforce", "HubSpot"]);
+  // "no" and "zero" inside another word say nothing about the skill.
+  assert.deepEqual(skillsFor("Cut no-shows by 40% using Salesforce.", asked), ["Salesforce"]);
+  assert.deepEqual(skillsFor("Built zero-downtime Salesforce integrations.", asked), ["Salesforce"]);
   // The only skill asked for isn't a tag either when the line says no to it.
   assert.deepEqual(skillsFor("Ran a call center with no HubSpot.", gap("HubSpot", ["HubSpot"])), []);
   assert.deepEqual(skillsFor("Ran a call center with no CRM.", gap("HubSpot", ["HubSpot"])), []);
@@ -73,6 +76,24 @@ test("a skill the line says they don't have is never a tag", () => {
 test("known product names in the requirement are tags when the gap lists no keywords", () => {
   assert.deepEqual(skillsFor("Built Zendesk macros for a support team.", gap("Zendesk administration")), ["Zendesk"]);
   assert.deepEqual(skillsFor("Led the weekly review.", gap("Comfort with ambiguity")), []);
+});
+
+test("an ordinary word in a requirement or a line is not a product's name", () => {
+  for (const requirement of ["Genuine interest in our mission", "Restaurant management experience", "Ability to express ideas", "Ability to react quickly"]) {
+    assert.deepEqual(skillsFor("Volunteered at a food bank for 3 years.", gap(requirement)), [], requirement);
+  }
+  assert.deepEqual(skillsFor("I react calmly with 60 tables a night.", gap("React calmly under pressure")), []);
+  assert.deepEqual(skillsFor("I excel at customer service.", gap("Excel and customer service", ["Excel", "customer service"])), ["customer service"]);
+  assert.deepEqual(skillsFor("Built REST APIs in Express.", gap("REST APIs with Express")).filter((skill) => skill !== "APIs"), ["Express", "REST"]);
+  // A name found in the requirement only, with nothing in the score or the line to say it is meant.
+  assert.deepEqual(skillsFor("Ran the front desk for 3 years.", gap("Zendesk administration")), []);
+});
+
+test("a skill the line did without is not one of its skills", () => {
+  const asked = gap("Salesforce or HubSpot", ["Salesforce", "HubSpot"]);
+  for (const line of ["Used HubSpot instead of Salesforce.", "Used HubSpot rather than Salesforce.", "Used HubSpot, not Salesforce."]) {
+    assert.deepEqual(skillsFor(line, asked), ["HubSpot"], line);
+  }
 });
 
 test("numbers, years and sentence-long keywords are not skills", () => {
@@ -115,6 +136,18 @@ test("same requirement beats tags, more tags beat fewer, then the newest wins", 
   assert.equal(matchSavedAnswers([requirement], [one, both])[0]?.id, "both");
   const older = answer("older", { skills: ["Salesforce"] });
   assert.equal(matchSavedAnswers([requirement], [older, one])[0]?.id, "one");
+});
+
+test("an answer needs no new yes only for the same requirement, or when it names the skill itself", () => {
+  const wanted = gap("Salesforce Apex development", ["Salesforce"]);
+  const sure = (saved: SavedExperienceAnswer) => matchSavedAnswers([wanted], [saved]).map((found) => found && [found.same, found.sure])[0];
+  assert.deepEqual(sure(answer("a", { question: "salesforce  Apex development", answer: "Managed 3,000 accounts." })), [true, true]);
+  assert.deepEqual(sure(answer("b", { skills: ["Salesforce"], answer: "Ran Salesforce for 40 reps." })), [false, true]);
+  assert.deepEqual(sure(answer("c", { skills: ["Salesforce"], answer: "Managed 3,000 accounts for 40 reps." })), [false, false]);
+  // The one that names it goes first, even when the other is newer.
+  const newer = answer("newer", { skills: ["Salesforce"], answer: "Managed 3,000 accounts.", updatedAt: "2026-12-20T00:00:00.000Z" });
+  const names = answer("names", { skills: ["Salesforce"], answer: "Ran Salesforce for 40 reps." });
+  assert.equal(matchSavedAnswers([wanted], [newer, names])[0]?.id, "names");
 });
 
 test("one answer fills at most one requirement, and the better fit gets it", () => {

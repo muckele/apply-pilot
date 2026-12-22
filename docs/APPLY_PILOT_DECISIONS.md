@@ -316,14 +316,14 @@ Until now a line typed in step 2 of the Apply page belonged to one job, so the n
 
 1. **Step 2 keeps what the user explains.**
    - A new or changed line is also saved in the Answer Vault as an experience answer, tagged with the skills the line itself names, together with the job's review or not at all.
-   - Never kept: a line that says the user lacks something, anything about their own eligibility, pay, health, place or other personal matters, and a line picked from the résumé. Work with such things ("Ran payroll for hourly wages") is experience, and is kept.
-   - When the user changes a line to a no, or answers the same requirement with one, the saved answer that said they do is paused, never deleted.
-   - The same answer is kept once. Paused, masked and other kinds of answers, and the sign-up's own, are never changed.
+   - Never kept: a line that says the user lacks something, anything about their own eligibility, pay, health, place or other personal matters, and a line picked from the résumé. Work with such things ("Ran payroll for hourly wages") is experience, and is kept. A line that means nothing without its question ("Yes", "5 years"), a plan, or someone else's work isn't kept either: on a later job nobody sees the question it answered.
+   - When the user changes a line to a no, or answers the same requirement with one, the saved answer that said they do is paused, never deleted. Something else written over a saved answer that came back for its skill, not for the same requirement, leaves that answer as it is. Step 2 then shows what it still says, with a link to change it.
+   - The same answer is kept once. Masked and other kinds of answers, and the sign-up's own, are never changed. A paused one is changed only when the user answers the same requirement again in new words: that answer takes its place and is used again.
 2. **It comes back on later jobs** that ask for the same requirement or for a tagged skill.
-   - On a job with no current saved review, the box is filled in and labelled "From your saved answers". Unchanged, it needs no new tick, because the user already confirmed it. Changed, it does.
+   - On a job with no current saved review, the box is filled in and labelled "From your saved answers". It needs no new tick when it is unchanged, whole, and either was given for the same requirement or names the skill itself: the user already confirmed exactly that. Otherwise it does.
    - On a job already reviewed, or already applied to, nothing is filled in. A reviewed job offers it with a button.
    - A longer answer is fitted by whole sentences, never cut inside one, or shown in full for the user to shorten.
-3. **It answers employers' forms.** When Apply Pilot drafts a form's written questions, a question that names a tagged skill gets the matching saved answers as facts, at most ten, even when the job never listed the skill. Drafts keep the same citations, truth checks and "Written by Apply Pilot — check it" marker.
+3. **It answers employers' forms.** When Apply Pilot drafts a form's written questions, a question that names a tagged skill gets the saved answers that name that skill as facts, at most ten, even when the job never listed the skill. Drafts keep the same citations, truth checks and "Written by Apply Pilot — check it" marker.
 4. **Limits are read and shown.** A limit written in a question ("200 characters or less", "150 words max") counts like the field's own. Whole sentences are dropped to fit, never cut. After a fill, step 5 lists each question with a limit and what the answer uses, or that it was left for the user.
 5. **The user stays in charge.** Settings shows each answer and its skills, and lets the user edit, pause or delete it. That doesn't change applications already prepared.
 6. **Career facts now have two sources:** the master résumé, and what the user wrote and confirmed themselves. Neither is ever inferred, and the master résumé is never changed.
