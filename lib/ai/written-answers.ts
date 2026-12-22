@@ -45,16 +45,17 @@ export {
 
 // QA-3 (D039; Quick Apply spec §5 and §6, "Written answers"). Gemini drafts the free-text questions
 // on an employer's form ("Why this company?", "Tell us about a time…") from the applicant's own
-// facts: the master résumé and the lines they saved for this job. Every draft is checked with the
-// cover letter's own truth checks before anyone sees it; a question the facts cannot answer stays
-// blank for the user. Apply Pilot never submits: every answer is marked for the user to check on
+// facts: the master résumé, the lines they saved for this job, and their saved experience answers
+// to a skill a question names (D041). Every draft is checked with the cover letter's own truth
+// checks before anyone sees it; a question the facts cannot answer stays blank for the user. Apply Pilot never submits: every answer is marked for the user to check on
 // the filled form before they press the employer's Submit.
 //
 // What never reaches Gemini, and is never drafted: work authorization, sponsorship, citizenship,
 // salary, demographic, disability, veteran, criminal-history and legal-attestation questions,
 // anything the classifier excludes, and questions answered from the user's own saved details.
-// Those come only from the user's own saved answers (spec §3 and §8, decision 1). The screen is
-// lib/application-runs/written-question-screen.ts.
+// Those come only from the user's own saved answers (spec §3 and §8, decision 1), and those saved
+// answers never reach Gemini either: only experience answers matched to a question do. The screen
+// is lib/application-runs/written-question-screen.ts.
 //
 // Untrusted input: the posting and the form's questions are employer text. They travel only in the
 // request payload, never in the system prompt; lines that read as instructions to an AI are

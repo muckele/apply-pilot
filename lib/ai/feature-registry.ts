@@ -158,7 +158,7 @@ export const AI_FEATURE_REGISTRY: Readonly<Record<AiFeature, AiFeatureRegistrati
     requestNoun: "written-answer",
     outputNoun: "written answers",
     confirmationMessage:
-      "Confirm sending this job, your résumé facts, the lines you saved for this job and the form's written questions, and this AI request's maximum cost, before continuing."
+      "Confirm sending this job, your résumé facts, the lines you saved for this job, the form's written questions and your saved experience answers that match them, and this AI request's maximum cost, before continuing."
   }),
   JOB_PARSE: registration("JOB_PARSE", {
     status: "unused",

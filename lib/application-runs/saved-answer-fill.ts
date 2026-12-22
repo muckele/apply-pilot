@@ -7,7 +7,8 @@
 // The owner's rule (2026-12-02), for extension runs only:
 // - SAVED_ANSWER: the user's own saved answers, i.e. their confirmed application details (D034)
 //   and the sign-up's saved answers (QA-1, decision 1), from the Answer Vault, which only the
-//   user writes and which never goes to AI;
+//   user writes. None of these families ever goes to AI; of the vault's answers, only an
+//   experience answer matched to a written question does (D041, written-answers.ts);
 // - WRITTEN_ANSWER: an AI-written answer that passed QA-3's truth checks, filled with its
 //   "Written by Apply Pilot — check it" marker;
 // - DOCUMENT: the run's own selected, approved résumé or cover letter, on a file field (QA-2c).

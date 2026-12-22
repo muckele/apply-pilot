@@ -17,7 +17,8 @@ import { statedLimit, type AnswerLimit } from "@/lib/application-runs/stated-lim
 // Never drafted: work authorization, sponsorship, citizenship, salary, demographic, disability,
 // veteran, criminal-history and legal-attestation questions, anything the classifier excludes, and
 // questions answered from the user's own saved details. Those come only from the user's own saved
-// answers (spec §3 and §8, decision 1), or the user.
+// answers (spec §3 and §8, decision 1), or the user, and those saved answers never go to AI. Only a
+// saved experience answer does, when a drafted question names its skill (D041, written-answers.ts).
 
 export const WRITTEN_ANSWER_MAX_CHARS = 1_200;
 export const MAX_WRITTEN_QUESTIONS_PER_REQUEST = 8;

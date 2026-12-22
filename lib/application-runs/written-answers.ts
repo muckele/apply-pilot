@@ -1,11 +1,22 @@
 import type { PrismaClient } from "@prisma/client";
 
 import { PublicApiError } from "@/lib/api-errors";
+import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import type { AiInvocationOptions } from "@/lib/ai/guarded-gemini";
+import { showsExperience, typedSentences } from "@/lib/ai/must-have-lines";
+import { ownerFactForDocuments } from "@/lib/ai/resume-tailoring-payload";
 import type { draftWrittenAnswers } from "@/lib/ai/written-answers";
 import type { NormalizedApplicationFormSnapshot } from "@/lib/application-runs/form-inspection";
-import { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-question-screen";
+import {
+  MAX_WRITTEN_QUESTIONS_PER_REQUEST,
+  isSensitiveWording,
+  screenWrittenQuestion,
+  writtenQuestionsFromSnapshot,
+  type WrittenQuestion
+} from "@/lib/application-runs/written-question-screen";
 import type { readApplicationDocumentEvidence } from "@/lib/jobs/application-document-evidence";
+import { ownerFactProblems } from "@/lib/jobs/owner-fact-cleanup";
+import { namesSkill } from "@/lib/saved-answers/matching";
 
 export { writtenQuestionsFromSnapshot } from "@/lib/application-runs/written-question-screen";
 
@@ -27,8 +38,66 @@ type Dependencies = Readonly<{
   draftWrittenAnswers: typeof draftWrittenAnswers;
 }>;
 
+const SAVED_ANSWERS_READ = 200;
+const SAVED_ANSWERS_ADDED = 10;
+// A vault answer can be 4,000 characters. An answer on the form uses at most three facts, so its
+// first sentences are enough, and the résumé's own facts keep their place in the request.
+const SAVED_ANSWER_SENTENCES = 5;
+
+// The first sentences of a saved answer, to use as facts, one per line, without an opening
+// "Yes"; null when any sentence says the user lacks the experience, or is about something else
+// (eligibility, place, pay, health), or the text needs cleaning up first.
+function savedAnswerFact(answer: string) {
+  const sentences = typedSentences(ownerFactForDocuments(answer));
+  if (
+    ownerFactProblems(answer).length ||
+    [...typedSentences(answer), ...sentences].some((sentence) => !showsExperience(sentence) || isSensitiveWording(sentence))
+  ) {
+    return null;
+  }
+  return sentences.slice(0, SAVED_ANSWER_SENTENCES).join("\n") || null;
+}
+
+// Saved answers (D041): a question that names a skill the user saved an experience under gets that
+// answer as an owner-attested fact, after the job's own lines, even when the job never listed the
+// skill. Only the user's own active, unmasked EXPERIENCE answers are read, and only for questions
+// that will be sent. From there each is an ordinary fact: same citations, same truth checks.
+async function withSavedAnswers(
+  prismaClient: PrismaClient,
+  userId: string,
+  evidence: ApplicationDocumentPayload,
+  questions: readonly WrittenQuestion[]
+): Promise<ApplicationDocumentPayload> {
+  const asked = questions.map(screenWrittenQuestion)
+    .flatMap((question) => question.kind === "draftable" ? [`${question.question}\n${question.helpText ?? ""}`] : [])
+    .slice(0, MAX_WRITTEN_QUESTIONS_PER_REQUEST);
+  if (!asked.length) return evidence;
+  const saved = await prismaClient.applicationAnswer.findMany({
+    where: { userId, category: "EXPERIENCE", isActive: true, sensitive: false, skills: { isEmpty: false } },
+    orderBy: { updatedAt: "desc" },
+    take: SAVED_ANSWERS_READ,
+    select: { answer: true, skills: true }
+  });
+  const facts = Array.isArray(evidence.reviewedEvidence?.facts) ? evidence.reviewedEvidence.facts as Array<{ fact?: unknown }> : [];
+  const key = (fact: string) => fact.replace(/\s+/gu, " ").trim().toLocaleLowerCase();
+  const seen = new Set(facts.map(({ fact }) => key(String(fact))));
+  // Each question's newest answer first, then each one's next, so one skill can't take every place.
+  const added = asked
+    .flatMap((text) => saved.filter(({ skills }) => skills.some((skill) => namesSkill(text, skill)))
+      .flatMap(({ answer }) => savedAnswerFact(answer) ?? [])
+      .map((fact, turn) => ({ fact, turn })))
+    .sort((left, right) => left.turn - right.turn)
+    .filter(({ fact }) => !seen.has(key(fact)) && seen.add(key(fact)))
+    .slice(0, SAVED_ANSWERS_ADDED)
+    .map(({ fact }, index) => ({ gapId: `saved-answer-${index}`, fact, provenance: "OWNER_ATTESTED", sourceRef: null }));
+  return added.length
+    ? { ...evidence, reviewedEvidence: { ...evidence.reviewedEvidence, facts: [...facts, ...added] } }
+    : evidence;
+}
+
 const PREPARED_STATES = new Set(["READY", "FILLING", "REVIEW_REQUIRED", "READY_FOR_USER_SUBMISSION"]);
 const ENDED_STATES = new Set(["COMPLETED_BY_USER", "CANCELLED", "FAILED", "BLOCKED"]);
+
 export function createRunWrittenAnswersDrafter(dependencies: Dependencies) {
   // `input.snapshot`: a form read that is being published now, drafted instead of the stored one.
   return async function draftWrittenAnswersForRun(
@@ -83,9 +152,10 @@ export function createRunWrittenAnswersDrafter(dependencies: Dependencies) {
         code: "WRITTEN_ANSWERS_RESUME_REQUIRED"
       });
     }
+    const questions = writtenQuestionsFromSnapshot(inspection.normalizedSnapshot);
     const drafted = await dependencies.draftWrittenAnswers({
-      evidence: sources.payload,
-      questions: writtenQuestionsFromSnapshot(inspection.normalizedSnapshot)
+      evidence: await withSavedAnswers(dependencies.prismaClient, userId, sources.payload, questions),
+      questions
     }, userId, options);
     return {
       ...drafted,
