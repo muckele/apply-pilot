@@ -25,9 +25,9 @@ import {
   type ApplicationDocumentPayload,
   type TailoredResumeClaimsOutput
 } from "@/lib/ai/application-document-claims";
-import { arrangeCoverLetterByRecord } from "@/lib/ai/cover-letter-arrangement";
+import { arrangeCoverLetterByRecord, employersOf, namesEmployer } from "@/lib/ai/cover-letter-arrangement";
 import { mustHaveLines, type MustHaveLine } from "@/lib/ai/must-have-lines";
-import { leadLineOccurrences, placeLeadLines } from "@/lib/ai/cover-letter-lead-lines";
+import { leadLineOccurrences, placeLeadLines, withoutRepeatedLeadLines } from "@/lib/ai/cover-letter-lead-lines";
 
 type ResumeQualityOutput = {
   resumeText: string;
@@ -148,31 +148,35 @@ export { coverLetterRemovals, type CoverLetterRemoval } from "@/lib/ai/applicati
 // fails a check, the letter in Gemini's order is checked instead, so grouping never costs a
 // letter that would otherwise pass. Neither do saved lines the repair adds (PR #152 review), nor
 // what it keeps since 2026-12-16 (keepMore): when the letter with them is refused, the letter
-// without them is checked.
+// without them is checked. Only when every one of those is refused may a letter stand on one résumé
+// section alone (resumeAlone), so a letter that passes without that rule keeps every word.
 export function finalizeCoverLetter<T extends CoverLetterQualityOutput>(
   payload: ApplicationDocumentPayload,
   output: T
 ): T {
   let refusal: unknown;
-  for (const options of [{}, { addSavedLines: false }, { keepMore: false }, { addSavedLines: false, keepMore: false }]) {
-    try {
-      return checkCoverLetter(payload, output, repairCoverLetterEvidence(payload, output, options));
-    } catch (error) {
-      if (!(error instanceof PublicApiError)) throw error;
-      refusal = error;
+  for (const resumeAlone of [false, true]) {
+    for (const options of [{}, { addSavedLines: false }, { keepMore: false }, { addSavedLines: false, keepMore: false }]) {
+      try {
+        return checkCoverLetter(payload, output, repairCoverLetterEvidence(payload, output, options), resumeAlone);
+      } catch (error) {
+        if (!(error instanceof PublicApiError)) throw error;
+        refusal = error;
+      }
     }
   }
   throw refusal;
 }
 
-function checkCoverLetter<T extends CoverLetterQualityOutput>(payload: ApplicationDocumentPayload, output: T, value: T): T {
+function checkCoverLetter<T extends CoverLetterQualityOutput>(payload: ApplicationDocumentPayload, output: T, value: T, resumeAlone: boolean): T {
   const arranged = arrangeCoverLetterByRecord(payload, value);
   const candidates = arranged === value ? [value] : [arranged, value];
   for (const [index, candidate] of candidates.entries()) {
-    const coverLetter = placeLeadLines(payload, candidate.coverLetter, candidate.claimsUsed);
+    const led = placeLeadLines(payload, candidate.coverLetter, candidate.claimsUsed);
+    const coverLetter = resumeAlone ? withoutRepeatedLeadLines(payload, led, candidate.claimsUsed) : led;
     const placed = coverLetter === candidate.coverLetter ? candidate : { ...candidate, coverLetter };
     try {
-      const checked = validateCoverLetterQuality(payload, validateCoverLetterClaims(payload, placed));
+      const checked = validateCoverLetterQuality(payload, validateCoverLetterClaims(payload, placed), { resumeAlone });
       // A lead line Gemini wrote that no longer stands anywhere (grouping or placement took it out).
       const kept = leadLineOccurrences(payload, checked.coverLetter);
       const removed = leadLineOccurrences(payload, value.coverLetter).filter((line) => {
@@ -224,9 +228,31 @@ function checkedCoverLetter(
   };
 }
 
+// Whether one employer's work could read as another's: a paragraph holds facts of two employers, or it
+// follows another employer's paragraph and neither its lead line nor its first cited sentence names
+// its own (a job with no title, employer or dates has no lead line, nor do two roles together).
+function confusesEmployers(payload: ApplicationDocumentPayload, paragraphs: readonly string[], claims: readonly ApplicationDocumentClaimEvidence[]) {
+  const employers = employersOf(payload);
+  let previous: string | undefined;
+  return paragraphs.some((paragraph) => {
+    const text = paragraph.replace(/\s+/gu, " ");
+    const work = claims.filter((entry) => containsComparable(text, entry.claim)).flatMap((entry) => entry.citations.flatMap(({ ref }) => {
+      const employer = employers[Number(/^resume\.workHistory\[(\d+)\]$/u.exec(ref)?.[1])];
+      const at = text.toLocaleLowerCase().indexOf(comparable(entry.claim));
+      return employer ? [{ employer, at, end: at + comparable(entry.claim).length }] : [];
+    })).sort((left, right) => left.at - right.at);
+    if (!work.length) return false;
+    const { employer, end } = work[0]!;
+    const changed = previous !== undefined && previous !== employer.key;
+    previous = employer.key;
+    return work.some((entry) => entry.employer.key !== employer.key) || (changed && !namesEmployer(text.slice(0, end), employer.company));
+  });
+}
+
 export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
   payload: ApplicationDocumentPayload,
-  output: T
+  output: T,
+  { resumeAlone = true }: { resumeAlone?: boolean } = {}
 ) {
   const facts = buildApplicationDocumentFactCatalog(payload);
   const paragraphs = output.coverLetter.split(/\n\s*\n/u).map((value) => value.trim()).filter(Boolean);
@@ -250,8 +276,17 @@ export function validateCoverLetterQuality<T extends CoverLetterQualityOutput>(
   const usedFamilies = new Set(substantiveClaims.flatMap((entry) =>
     entry.citations.map((citation) => referenceFamily(citation.ref))
   ));
+  // Résumé facts are variety enough, whichever section they come from, as the prompt says: a truthful
+  // letter whose facts all came from work history was refused here. Saved lines alone, or profile
+  // facts alone, are not. Nor are lines from no section (resume.rawText), which carry no employer, so
+  // nothing shows whether one employer's work reads as another's.
   if (availableFamilies.size >= 2 && usedFamilies.size < 2) {
-    incomplete("claimsUsed", "Cover letter evidence is not varied across the available source context.");
+    if (!resumeAlone || ![...usedFamilies].some((family) => family.startsWith("resume.") && family !== "resume.rawText")) {
+      incomplete("claimsUsed", "Cover letter evidence is not varied across the available source context.");
+    }
+    if (confusesEmployers(payload, paragraphs, output.claimsUsed)) {
+      incomplete("claimsUsed", "Cover letter could read as crediting one employer's work to another. If a job on your résumé has no title, company or dates, add them first.");
+    }
   }
 
   const evidenceParagraphs = substantiveParagraphs.filter((paragraph) =>

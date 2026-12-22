@@ -124,7 +124,7 @@ test("the two-document manifest freezes prompt v14, the 70-fact catalog, both wi
     ["tailored_resume", "gemini-3.8-flash", "14", "LOW", 36_000, 12_000, 72_000,
       "5f5e916395959ed5afd76ee846418190a77a7a2b21ef4151e18528221cb2d427"],
     ["cover_letter", "gemini-3.8-flash", "14", "LOW", 36_000, 6_000, 49_500,
-      "860c70cf3df688b29b75b23d4a7cfe3e06f6912e426ffe19932e4d7d350181a8"]
+      "f494cd4cd3e7d04a8197a31bb4123c9b243ddbbb54913ddc9f1f9c9155d80472"]
   ]);
   assert.deepEqual(value.calls.map((call) => call.pricingSnapshot), [
     {
