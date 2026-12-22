@@ -225,7 +225,8 @@ test("a job with no lead line is named by its first sentence, and the next job i
 
 test("going back to a job with no lead line is refused too", () => {
   const payload = payloadOf({ jobs: [{ ...ONLY_JOB, startDate: "" }, RENTALS] });
-  assert.throws(() => finalize(payload, [[FIRST, SECOND], [COACHED, TICKETS], [THIRD, FOURTH]]), refusedWith(WRONG_EMPLOYER));
+  // TICKETS alone: both jobs have COACHED's words, so with it the middle paragraph would mix the two.
+  assert.throws(() => finalize(payload, [[FIRST, SECOND], [TICKETS], [THIRD, FOURTH]]), refusedWith(WRONG_EMPLOYER));
 });
 
 test("an employer's name counts as written, or in any case after \"at\", but ordinary words are not a name", () => {
@@ -239,6 +240,9 @@ test("an employer's name counts as written, or in any case after \"at\", but ord
   const frontDesk = "I managed the Northwind Rentals front desk.";
   assert.ok(after("Northwind Rentals", [frontDesk.replace("I m", "M"), RENTALS.bullets[0]!], frontDesk).coverLetter.includes(frontDesk));
   assert.throws(() => after("Beacon", ["Managed 80 beacon installs.", RENTALS.bullets[0]!], "I managed 80 beacon installs."), refusedWith(WRONG_EMPLOYER));
+  // A one-word name can be a product, or an ordinary word after "at": only as written, and after "at".
+  assert.throws(() => after("Beacon", ["Managed Beacon renewals.", RENTALS.bullets[0]!], "I managed Beacon renewals."), refusedWith(WRONG_EMPLOYER));
+  assert.throws(() => after("Target", ["Kept support costs at target for two years.", RENTALS.bullets[0]!], "I kept support costs at target for two years."), refusedWith(WRONG_EMPLOYER));
   assert.throws(() => after("Best Buy", ["Managed the best buy display.", RENTALS.bullets[0]!], "I managed the best buy display."), refusedWith(WRONG_EMPLOYER));
 });
 
