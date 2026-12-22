@@ -1515,6 +1515,7 @@
       case "COMPLETE": {
         const state = await loadState(request.tabId);
         if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
+        if (state.phase === "COMPLETED" && state.armedAt === request.armedAt) return { state };
         if (state.armedAt !== request.armedAt || !pressOver(state)) {
           throw new ExtensionApiError(409, "PRESS_CHANGED", "This tab moved on to another application.");
         }

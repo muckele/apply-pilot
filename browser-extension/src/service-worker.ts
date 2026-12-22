@@ -351,6 +351,8 @@ async function handlePanel(request: PanelRequest): Promise<unknown> {
     case "COMPLETE": {
       const state = await loadState(request.tabId);
       if (!state?.run) throw new ExtensionApiError(404, "NO_RUN", "No application in this tab.");
+      // A second Yes for the same press (another panel, or a quick second click): already recorded.
+      if (state.phase === "COMPLETED" && state.armedAt === request.armedAt) return { state };
       // Yes answers only for the press the panel showed, and only once that press has finished:
       // a newer Apply in this tab since then means the user hasn't seen its job yet.
       if (state.armedAt !== request.armedAt || !pressOver(state)) {
