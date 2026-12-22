@@ -1,0 +1,97 @@
+import { typedSentences } from "@/lib/ai/must-have-lines";
+import { parseSkills, SAVED_SKILL_MAX_CHARACTERS } from "@/lib/application-answers";
+import { detectTechStack } from "@/lib/job-sources/utils";
+
+// Saved answers (D041): what the user wrote about an experience once, kept in their Answer Vault
+// (category EXPERIENCE) with the skills it shows, so a later job doesn't ask again. This module only
+// decides which answer fits which requirement. Plain code: no AI, no database.
+
+export const SAVED_QUESTION_MAX_CHARACTERS = 300;
+
+export type SavedExperienceAnswer = Readonly<{
+  id: string;
+  question: string;
+  answer: string;
+  skills: readonly string[];
+  updatedAt: string;
+}>;
+
+export type AskedRequirement = Readonly<{ requirement: string; missingKeywords: readonly string[] }>;
+
+function oneLine(value: string) {
+  return value.replace(/\s+/gu, " ").trim();
+}
+
+function namedAt(text: string, skill: string) {
+  // "C" is not "C++" or "C#", and "Java" is not "JavaScript".
+  const escaped = skill.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escaped}(?![\\p{L}\\p{N}+#])`, "u").test(text);
+}
+
+// Whether the text names the skill as a whole word. A skill with a capital letter needs its
+// capitals: "Excel" is not "excel at", "Go" is not "go".
+export function namesSkill(text: string, skill: string) {
+  const wanted = oneLine(skill);
+  if (!wanted) return false;
+  return /\p{Lu}/u.test(wanted) ? namedAt(text, wanted) : namedAt(text.toLocaleLowerCase(), wanted.toLocaleLowerCase());
+}
+
+// The vault's question for a line: the requirement it answers, cut at a word when it is very long.
+export function savedQuestion(requirement: string) {
+  const text = oneLine(requirement);
+  if (text.length <= SAVED_QUESTION_MAX_CHARACTERS) return text;
+  return text.slice(0, SAVED_QUESTION_MAX_CHARACTERS + 1).replace(/\s+\S*$/u, "").slice(0, SAVED_QUESTION_MAX_CHARACTERS);
+}
+
+// The skills a new line is saved under: those the requirement asks for and the line names. A line
+// that names none of them ("Managed 3,000 accounts in it") takes the requirement's only skill, and
+// no skill when it asks for several: one posting listing Salesforce and HubSpot doesn't make a
+// Salesforce line HubSpot experience.
+export function skillsFor(line: string, asked: AskedRequirement) {
+  const wanted = parseSkills([...asked.missingKeywords, ...detectTechStack(asked.requirement)].filter((skill) =>
+    /\p{L}/u.test(skill) && !/\d\s*\+|\byears?\b|\byrs?\b/iu.test(skill) && oneLine(skill).length <= SAVED_SKILL_MAX_CHARACTERS));
+  const typed = line.toLocaleLowerCase();
+  const named = wanted.filter((skill) => namedAt(typed, skill.toLocaleLowerCase()));
+  return named.length ? named : wanted.length === 1 ? wanted : [];
+}
+
+function sameQuestion(saved: SavedExperienceAnswer, asked: AskedRequirement) {
+  return oneLine(saved.question).toLocaleLowerCase() === savedQuestion(asked.requirement).toLocaleLowerCase();
+}
+
+// The best saved answer for each requirement, or null: the one given for the same requirement, then
+// the one with the most matching skills, then the newest. Each answer is used once.
+export function matchSavedAnswers(
+  asked: readonly AskedRequirement[],
+  saved: readonly SavedExperienceAnswer[]
+): Array<SavedExperienceAnswer | null> {
+  const fits = asked.flatMap((requirement, index) => {
+    const text = [requirement.requirement, ...requirement.missingKeywords].join("\n");
+    return saved.flatMap((entry) => {
+      const same = sameQuestion(entry, requirement);
+      const skills = entry.skills.filter((skill) => namesSkill(text, skill)).length;
+      return same || skills ? [{ index, entry, same, skills }] : [];
+    });
+  }).sort((left, right) =>
+    Number(right.same) - Number(left.same) ||
+    right.skills - left.skills ||
+    right.entry.updatedAt.localeCompare(left.entry.updatedAt) ||
+    left.index - right.index);
+  const found: Array<SavedExperienceAnswer | null> = asked.map(() => null);
+  const used = new Set<string>();
+  for (const { index, entry } of fits) {
+    if (found[index] || used.has(entry.id)) continue;
+    found[index] = entry;
+    used.add(entry.id);
+  }
+  return found;
+}
+
+// A saved answer in a box with a limit: its first whole sentences, never cut inside one. Null when
+// not even the first sentence fits.
+export function fitWholeSentences(answer: string, maxCharacters: number): { text: string; shortened: boolean } | null {
+  const sentences = typedSentences(answer).map(oneLine);
+  const kept = [...sentences];
+  while (kept.length && kept.join(" ").length > maxCharacters) kept.pop();
+  return kept.length ? { text: kept.join(" "), shortened: kept.length < sentences.length } : null;
+}
