@@ -1,6 +1,7 @@
 import type { ApplicationDocumentPayload } from "@/lib/ai/application-document-claims";
 import { buildApplicationDocumentFactCatalog } from "@/lib/ai/application-document-facts";
 import { isActiveCoverVerb, opensWithPastAction } from "@/lib/ai/cover-letter-first-person";
+import { sentenceSegmenter } from "@/lib/ai/sentences";
 import { ownerFactSaysLacking } from "@/lib/jobs/owner-fact-cleanup";
 
 // Live case 2026-12-16: the score credited 13 must-haves only to the owner's saved lines, and the
@@ -28,7 +29,6 @@ export function mustHaveLinesPrompt(payload: ApplicationDocumentPayload) {
   return `Must-have lines (job requirements only these owner-attested facts show): ${JSON.stringify(listed)}`;
 }
 
-const sentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 export function typedSentences(text: string) {
   return text.split(/\r?\n/u).flatMap((line) => [...sentenceSegmenter.segment(line)]).map(({ segment }) => segment.trim()).filter(Boolean);
 }

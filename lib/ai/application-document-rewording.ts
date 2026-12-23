@@ -20,6 +20,8 @@
 // The checks are deliberately lexical. They cannot judge meaning, so a line built only from a
 // fact's own words can still shift emphasis; the owner reviews every document before use.
 
+import { sentenceSegmenter } from "@/lib/ai/sentences";
+
 export type FaithfulRewordingFailure =
   | "not_rewordable"
   | "cross_record"
@@ -120,7 +122,6 @@ function tokens(text: string): Token[] {
   return out;
 }
 
-const sentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 const actionWords = [
   "accelerated", "achieved", "architected", "automated", "built", "collaborated", "consolidated",
   "coordinated", "created", "decreased", "delivered", "designed", "developed", "engineered", "enhanced",

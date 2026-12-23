@@ -1,6 +1,7 @@
 import { PublicApiError } from "@/lib/api-errors";
 import { comparableEvidenceText } from "@/lib/ai/evidence-text";
 import { resumeSectionHeadings } from "@/lib/ai/resume-source-catalog";
+import { sentenceSegmenter } from "@/lib/ai/sentences";
 import type {
   ApplicationDocumentClaimEvidence,
   ApplicationDocumentPayload
@@ -64,7 +65,6 @@ export type AssembledCoverLetterOutput = {
   claimsUsed: ApplicationDocumentClaimEvidence[];
 };
 
-const sentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 const actionWords = [
   "accelerated", "achieved", "architected", "automated", "built", "collaborated", "consolidated",
   "coordinated", "created", "decreased", "delivered", "designed", "developed", "engineered", "enhanced",
@@ -236,6 +236,39 @@ export function buildApplicationDocumentFactCatalog(
     ...candidate,
     provenance: Object.freeze({ ...candidate.provenance })
   })));
+}
+
+// Saved drafts don't expire. One written before 2026-12-22 cites a name such as "St. Example's Clinic" in
+// two facts, "At St." and "Example's Clinic, trained 14 aides.", which are one fact now (lib/ai/sentences.ts).
+// It is read as citing that fact, or its true lines would drop out of the résumé.
+export function citeWholeNames<T extends {
+  claimEvidence: Array<{ claim: string; citations: Array<{ ref: string; excerpt: string }> }>;
+  bulletRewrites: Array<{ original: string; rewrite: string; reason: string }>;
+}>(payload: ApplicationDocumentPayload, output: T): T {
+  const facts = buildApplicationDocumentFactCatalog(payload);
+  const known = new Set(facts.map(({ excerpt }) => comparable(excerpt)));
+  if (output.claimEvidence.every(({ citations }) => citations.every(({ excerpt }) => known.has(comparable(excerpt))))) return output;
+  const splitter = new Intl.Segmenter("en", { granularity: "sentence" });
+  const halved = facts.map(({ ref, excerpt }) => ({ ref, excerpt, pieces: [...splitter.segment(excerpt)].map(({ segment }) => comparable(segment)) }))
+    .filter(({ pieces }) => pieces.length > 1);
+  const originals = new Map<string, string>();
+  const claimEvidence = output.claimEvidence.map((entry) => {
+    const cited = new Set(entry.citations.map(({ excerpt }) => comparable(excerpt)));
+    const whole = halved.filter(({ pieces }) => pieces.every((piece) => cited.has(piece)));
+    const citations = entry.citations.flatMap((citation) => {
+      const piece = comparable(citation.excerpt);
+      if (known.has(piece)) return [citation];
+      const all = whole.filter(({ pieces }) => pieces.includes(piece));
+      // A reworded line may cite only the piece that says what was done.
+      const from = all.length ? all : halved.filter(({ ref, pieces }) => ref === citation.ref && pieces.includes(piece));
+      if (!all.length && from.length !== 1) return [citation];
+      originals.set(`${comparable(entry.claim)}\n${piece}`, from[0]!.excerpt);
+      return from.map(({ ref, excerpt }) => ({ ref, excerpt }));
+    });
+    return { ...entry, citations: citations.filter((one, index) => citations.findIndex(({ ref, excerpt }) => ref === one.ref && excerpt === one.excerpt) === index) };
+  });
+  const bulletRewrites = output.bulletRewrites.map((item) => ({ ...item, original: originals.get(`${comparable(item.rewrite)}\n${comparable(item.original)}`) ?? item.original }));
+  return { ...output, claimEvidence, bulletRewrites };
 }
 
 export function buildApplicationDocumentFactIdJsonSchema(payload: ApplicationDocumentPayload) {

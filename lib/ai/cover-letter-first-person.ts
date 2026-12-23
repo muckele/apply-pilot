@@ -1,4 +1,5 @@
 import { applicationDocumentFactStartsWithAction } from "@/lib/ai/application-document-facts";
+import { hideNameStops } from "@/lib/ai/sentences";
 
 // Owner's live test 2026-11-06: owner-attested facts written as résumé fragments ("At <Org>, owned
 // onboarding …", "Owned renewals …") stayed subjectless in the cover letter. This module decides
@@ -146,6 +147,7 @@ const BE_OR_HAVE = new Set(["am", "are", "be", "been", "being", "had", "has", "h
 
 // A leading framing phrase that ends at its first comma: "At <Org>, …", "After closing a client, …".
 const FRAME = /^(?:at|in|for|during|after|before|while|when|with|across|on|over|from|within|throughout|through|since|as)\s[^,;:.!?]{1,120},\s+/iu;
+const frameOf = (text: string) => text.slice(0, FRAME.exec(hideNameStops(text))?.[0].length ?? 0);
 const MAX_FRAMES = 3;
 
 // Without what follows its last letter. Read from the end: a pattern for it took seconds on a long
@@ -264,9 +266,9 @@ export function firstPersonPlaced(text: string, { present = false }: { present?:
   for (let frames = 0; frames <= MAX_FRAMES; frames += 1) {
     const subject = rest.match(/^i\s+/iu);
     if (subject) return verbFollowsI(rest.slice(subject[0].length).split(/\s+/u), present);
-    const frame = rest.match(FRAME);
+    const frame = frameOf(rest);
     if (!frame) return false;
-    rest = rest.slice(frame[0].length);
+    rest = rest.slice(frame.length);
   }
   return false;
 }
@@ -285,10 +287,10 @@ export function firstPersonCoverSentence(text: string): string | null {
     if (PASSIVE_VERBS.has(verb) && PASSIVE_PREPOSITIONS.has(next)) return `${prefix}I was ${lowerFirst(rest)}`;
     const leading = !prefix && !PASSIVE_VERBS.has(verb) && applicationDocumentFactStartsWithAction(rest);
     if ((leading || ACTIVE_PAST_VERBS.has(verb) || didIt(words)) && next !== "by") return `${prefix}I ${lowerFirst(rest)}`;
-    const frame = rest.match(FRAME);
+    const frame = frameOf(rest);
     if (!frame) return null;
-    prefix += frame[0];
-    rest = rest.slice(frame[0].length);
+    prefix += frame;
+    rest = rest.slice(frame.length);
   }
   return null;
 }

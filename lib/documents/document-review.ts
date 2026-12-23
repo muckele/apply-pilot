@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { applicationDocumentSectionOf } from "@/lib/ai/application-document-facts";
+import { sentenceSegmenter } from "@/lib/ai/sentences";
 import { containsComparableText } from "@/lib/ai/tailored-resume-keep-rule";
 import { PublicApiError } from "@/lib/api-errors";
 import { acceptedEvidenceFactsFromSnapshot, isEvidenceBindingCurrent } from "@/lib/jobs/evidence-snapshot-contracts";
@@ -431,7 +432,6 @@ function overlaps(left: ReadonlySet<string>, right: ReadonlySet<string>) {
   return false;
 }
 
-const ownerSentences = new Intl.Segmenter("en", { granularity: "sentence" });
 const EMPTY: ReadonlySet<string> = new Set();
 
 function isSectionHeading(text: string) {
@@ -467,7 +467,7 @@ function reviewScope(sources: DocumentReviewSources | undefined) {
   }
   // Each sentence of a step 2 line: one that names an employer counts only under that employer.
   const owned = (sources?.ownerLines ?? []).flatMap((line) => line.split(/\r?\n/u))
-    .flatMap((line) => [...ownerSentences.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean))
+    .flatMap((line) => [...sentenceSegmenter.segment(line)].map(({ segment }) => segment.trim()).filter(Boolean))
     .map((sentence) => ({ names: namesIn(sentence), words: vocabulary([sentence]) }));
   const cache = new Map<string, Set<string>>();
   const cached = (key: string, build: () => Set<string>) => {

@@ -19,6 +19,7 @@ import {
 import { applicationDocumentPriorityOpportunities } from "@/lib/ai/application-document-priorities";
 import { jobWords, mustHaveLines, saysEligible, saysNothingNew, showsExperience } from "@/lib/ai/must-have-lines";
 import { protectedResumeCitations } from "@/lib/ai/resume-tailoring-payload";
+import { hideNameStops, sentenceSegmenter } from "@/lib/ai/sentences";
 
 // Owner-approved tailoring rule (2026-11-05): a tailored résumé may trim extras but always keeps
 // every job.
@@ -375,6 +376,9 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
   const ownerPartOf = new Map<Unit, number>();
   const ownerLineFacts = new Map<string, readonly ApplicationDocumentFact[]>();
   const reviewedFacts = payload.reviewedEvidence?.facts;
+  // "Managed 40 accounts for J.B. Example Services, Inc." is cut after "J.B.", and the rest is a part of the
+  // employer's name, not a line to put back.
+  const nameParts = new Set(records.flatMap(({ field, name }) => field === "workHistory" && name ? applicationDocumentAtomicStrings(name).map(factKey) : []));
   if (Array.isArray(reviewedFacts)) {
     reviewedFacts.forEach((value, index) => {
       if (!isRecord(value) || typeof value.fact !== "string") return;
@@ -385,12 +389,12 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
       let place = 0;
       nonblankLines(value.fact).forEach((typed, lineIndex) => {
         const typedKey = `${index}:${lineIndex}`;
-        const sentences = [...ownerSentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
+        const sentences = [...sentenceSegmenter.segment(typed)].map(({ segment }) => segment.trim()).filter(Boolean);
         if (sentences.length > 1) ownerLineFacts.set(factKey(normalizeApplicationDocumentSourceLine(typed)), factsOf(typed));
         sentences.forEach((sentence, part) => {
           const at = place++;
           const line = sourceLine(sentence);
-          if (line.facts.every((fact) => applicantCovered.has(fact.factId))) return;
+          if (line.facts.every((fact) => applicantCovered.has(fact.factId) || nameParts.has(factKey(fact.excerpt)))) return;
           const sentenceNames = namesIn(records, sentence);
           const named = sentenceNames.length === 1 ? recordsNamed(records, sentenceNames) : [];
           for (const fact of line.facts) {
@@ -471,8 +475,6 @@ function buildSourceModel(payload: ApplicationDocumentPayload): SourceModel {
     }
   };
 }
-
-const ownerSentenceSegmenter = new Intl.Segmenter("en", { granularity: "sentence" });
 
 // Live case 2026-11-14: an owner line under the job it names repeated it ("At Wayfair, worked
 // closely with engineering…" under the Wayfair heading). There the leading "At <that employer>,"
@@ -919,13 +921,13 @@ function sentenceInResumeVoice(sentence: string) {
   if (subject && !/^been\b/iu.test(verb) && (PAST_TENSE.test(verb) || (/^I\s+$/u.test(subject[0]) && PRESENT_ACTION.test(verb)))) {
     return capital(verb);
   }
-  const place = sentence.match(/^((?:At|With|For|In|On)\s+[^,.;]{1,60}?),?\s+I\s+(?=\S)/u);
+  const place = hideNameStops(sentence).match(/^((?:At|With|For|In|On)\s+[^,.;]{1,60}?),?\s+I\s+(?=\S)/u);
   const placed = place ? sentence.slice(place[0].length) : "";
-  if (place && (PAST_TENSE.test(placed) || PRESENT_ACTION.test(placed))) return `${place[1]}, ${placed}`;
+  if (place && (PAST_TENSE.test(placed) || PRESENT_ACTION.test(placed))) return `${sentence.slice(0, place[1]!.length)}, ${placed}`;
   return sentence;
 }
 export function ownerLineInResumeVoice(text: string) {
-  return [...ownerSentenceSegmenter.segment(text)].map(({ segment }) => segment.trim()).filter(Boolean)
+  return [...sentenceSegmenter.segment(text)].map(({ segment }) => segment.trim()).filter(Boolean)
     .map(sentenceInResumeVoice).filter(Boolean).join(" ");
 }
 
