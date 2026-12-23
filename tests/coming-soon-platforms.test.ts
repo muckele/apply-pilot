@@ -59,11 +59,11 @@ test("step 5 names a coming-soon site and says to apply directly for now", () =>
   assert.equal(p.current, 5);
   assert.equal(
     p.now,
-    "Apply Pilot can't fill Workday forms yet. Workday is coming soon, so apply directly for now: press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit."
+    "Apply Pilot can't fill Workday forms yet. Workday is coming soon, so apply directly for now: open the employer's form from step 5, copy your answers from Apply on my own, then press the employer's Submit."
   );
 });
 
 test("any other unsupported site keeps the general note", () => {
   const p = deriveApplyProgress({ ...BASE, siteSupported: false, applyHost: "careers.acme.com" });
-  assert.equal(p.now, "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.");
+  assert.equal(p.now, "Apply Pilot can't fill this site yet. Open the employer's form from step 5, copy your answers from Apply on my own, then press the employer's Submit.");
 });

@@ -61,18 +61,18 @@ const NOW_TEXT: Record<ApplyStepNumber, string> = {
   2: "Write a line for anything your résumé doesn't show, then Update my score",
   3: "Write my résumé and cover letter, review them",
   4: "Fix anything on the ready list, then Allow and prepare",
-  5: "Press Apply. The employer's form opens in a new tab and fills itself. Check it, then press the employer's Submit.",
+  5: "Press Apply Now. The employer's form opens in a new tab and fills itself. Check it, then press the employer's Submit.",
   6: "Confirm what you sent.",
 };
 
 const CANT_FILL_NOW =
-  "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.";
+  "Apply Pilot can't fill this site yet. Open the employer's form from step 5, copy your answers from Apply on my own, then press the employer's Submit.";
 
 // A site on the roadmap: say which one, that it's coming, and to apply directly for now.
 function cantFillNow(applyHost: string | undefined): string {
   const platform = comingSoonPlatform(applyHost);
   return platform
-    ? `Apply Pilot can't fill ${platform} forms yet. ${platform} is coming soon, so apply directly for now: press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.`
+    ? `Apply Pilot can't fill ${platform} forms yet. ${platform} is coming soon, so apply directly for now: open the employer's form from step 5, copy your answers from Apply on my own, then press the employer's Submit.`
     : CANT_FILL_NOW;
 }
 

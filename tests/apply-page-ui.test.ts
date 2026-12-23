@@ -19,6 +19,7 @@ import { buildEvidenceCorrectionReview } from "@/lib/jobs/evidence-correction-re
 import { buildRequirementChecklist } from "@/lib/jobs/requirement-checklist";
 import { JOB, OWNER, fakeDb, fixtures } from "@/tests/fixtures/apply-kit-db";
 import { createDomHarness } from "@/tests/fixtures/dom-harness";
+import { APPLY_NOW_EXPLAINER, APPLY_NOW_EXPLAINER_KEY, APPLY_NOW_EXPLAINER_SHOWS } from "@/lib/apply-page/apply-now-explainer";
 
 const requirements = ["Current Quenby certification", "Enterprise service delivery", "Working knowledge of SQL"];
 const output = {
@@ -965,9 +966,10 @@ test("step 5's Apply opens the run's ticketed link in a new tab, and opens the c
   });
   Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
   try {
+    harness.window.localStorage.setItem(APPLY_NOW_EXPLAINER_KEY, String(APPLY_NOW_EXPLAINER_SHOWS));
     await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runAt("READY"), applyHref: href })));
     const link = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
-    assert.equal(link.textContent, "Apply");
+    assert.equal(link.textContent, "Open the employer's form", "jobs.example.com is a site Apply Pilot can't fill");
     assert.equal(link.getAttribute("href"), href);
     assert.equal(link.getAttribute("target"), "_blank");
     assert.equal(link.getAttribute("rel"), "noopener noreferrer");
@@ -1041,6 +1043,7 @@ test("a second press right after Apply does nothing, so only one tab opens", asy
   });
   Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
   try {
+    harness.window.localStorage.setItem(APPLY_NOW_EXPLAINER_KEY, String(APPLY_NOW_EXPLAINER_SHOWS));
     await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runOn("jobs.ashbyhq.com"), applyHref: APPLY_HREF })));
     const link = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
     const prevented: boolean[] = [];
@@ -1057,6 +1060,84 @@ test("a second press right after Apply does nothing, so only one tab opens", asy
   } finally {
     await harness.close();
   }
+});
+
+test("the first presses of Apply Now explain what happens; OK opens the form, and after a few it goes straight through", async () => {
+  const calls: string[] = [];
+  const harness = createDomHarness({
+    fetch: (async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      return new Response("{}");
+    }) as typeof fetch,
+    confirm: () => true
+  });
+  Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
+  const opened: unknown[][] = [];
+  harness.window.open = ((...args: unknown[]) => { opened.push(args); return null; }) as typeof window.open;
+  try {
+    await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runOn("jobs.ashbyhq.com"), applyHref: APPLY_HREF })));
+    const link = () => harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
+    const prevented: boolean[] = [];
+    harness.window.document.addEventListener("click", (event) => {
+      if ((event.target as HTMLElement).closest("[data-apply-link]")) prevented.push(event.defaultPrevented);
+      event.preventDefault();
+    });
+    for (let press = 1; press <= APPLY_NOW_EXPLAINER_SHOWS; press += 1) {
+      await act(async () => { link().click(); });
+      const dialog = harness.container.querySelector("#step-5 [data-apply-now-explainer]");
+      assert.ok(dialog, `press ${press} explains first`);
+      assert.equal(dialog?.getAttribute("role"), "dialog");
+      assert.equal(dialog?.textContent?.includes(APPLY_NOW_EXPLAINER.body), true);
+      assert.equal(prevented.at(-1), true, "the press itself opens nothing");
+      assert.equal(calls.filter((url) => url === "/api/jobs/job-1/apply-return").length, press - 1);
+      const ok = harness.container.querySelector<HTMLButtonElement>("#step-5 [data-apply-now-ok]")!;
+      assert.equal(ok.textContent, "OK");
+      assert.equal(harness.window.document.activeElement, ok);
+      await act(async () => { ok.click(); });
+      assert.equal(harness.container.querySelector("#step-5 [data-apply-now-explainer]"), null);
+      assert.deepEqual(opened.at(-1), [APPLY_HREF, "_blank", "noopener,noreferrer"]);
+      assert.equal(calls.filter((url) => url === "/api/jobs/job-1/apply-return").length, press);
+      assert.equal(harness.window.localStorage.getItem(APPLY_NOW_EXPLAINER_KEY), String(press));
+      // Let the guard against a double press run out before the next press.
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5_100)); });
+    }
+    await act(async () => { link().click(); });
+    assert.equal(harness.container.querySelector("#step-5 [data-apply-now-explainer]"), null);
+    assert.equal(prevented.at(-1), false, "the link opens the form itself");
+    assert.equal(opened.length, APPLY_NOW_EXPLAINER_SHOWS);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("Escape closes the Apply Now note without opening the form", async () => {
+  await withPage({ prepare: runOn("jobs.lever.co"), applyHref: APPLY_HREF }, async (harness) => {
+    const opened: unknown[] = [];
+    harness.window.open = ((...args: unknown[]) => { opened.push(args); return null; }) as typeof window.open;
+    harness.window.document.addEventListener("click", (event) => event.preventDefault());
+    const link = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
+    await act(async () => { link.click(); });
+    const ok = harness.container.querySelector<HTMLButtonElement>("#step-5 [data-apply-now-ok]")!;
+    await act(async () => { ok.dispatchEvent(new harness.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    assert.equal(harness.container.querySelector("#step-5 [data-apply-now-explainer]"), null);
+    assert.equal(opened.length, 0);
+    assert.equal(harness.window.localStorage.getItem(APPLY_NOW_EXPLAINER_KEY), null);
+  });
+});
+
+test("on a site Apply Pilot can't fill, there's no Apply Now: a plain link opens the employer's form, with no note", async () => {
+  await withPage({ prepare: runOn("acme.wd5.myworkdayjobs.com"), applyHref: APPLY_HREF }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    assert.doesNotMatch(step5.textContent ?? "", /Apply Now/u);
+    const link = step5.querySelector<HTMLAnchorElement>("[data-apply-link]")!;
+    assert.equal(link.textContent, "Open the employer's form");
+    assert.equal(link.getAttribute("href"), APPLY_HREF);
+    assert.equal(link.getAttribute("target"), "_blank");
+    assert.equal(link.classList.contains("product-primary-action"), false);
+    harness.window.document.addEventListener("click", (event) => event.preventDefault());
+    await act(async () => { link.click(); });
+    assert.equal(step5.querySelector("[data-apply-now-explainer]"), null);
+  });
 });
 
 test("the terminal companion stays out of sight unless the app runs locally", async () => {

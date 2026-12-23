@@ -53,7 +53,7 @@ test("the guide is the one-press flow: six steps, with Apply as step 5 (QA-5)", 
   assert.deepEqual(p.steps.map((s) => s.name), ["Your match", "Your experience", "Your documents", "Prepare", "Apply", "Record it"]);
   assert.deepEqual(p.steps.map((s) => s.state), ["done", "done", "done", "done", "now", "later"]);
   assert.equal(applyStepHeading(p.current), "Step 5 of 6 · Apply");
-  assert.equal(p.now, "Press Apply. The employer's form opens in a new tab and fills itself. Check it, then press the employer's Submit.");
+  assert.equal(p.now, "Press Apply Now. The employer's form opens in a new tab and fills itself. Check it, then press the employer's Submit.");
   assert.equal(p.next, "Record it");
   const guide = JSON.stringify(p);
   for (const companion of [/Apply Pilot browser/, /Open and read the form/, /Check the answers/, /of 10/]) {
@@ -65,7 +65,7 @@ test("on a site Apply Pilot can't fill, step 5 says to copy the answers instead"
   const run = { state: "READY", companionState: null };
   const p = derive({ siteSupported: false, run });
   assert.equal(p.current, 5);
-  assert.equal(p.now, "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.");
+  assert.equal(p.now, "Apply Pilot can't fill this site yet. Open the employer's form from step 5, copy your answers from Apply on my own, then press the employer's Submit.");
   assert.match(derive({ siteSupported: true, run }).now, /fills itself/);
 });
 
