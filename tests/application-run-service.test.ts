@@ -1154,6 +1154,18 @@ test("DRAFT creation is policy/global-gate independent and does not touch capabi
   }
 });
 
+test("a run for a job Greenhouse lists at its old address opens the address it redirects to", async () => {
+  const database = new FakeApplicationRunDatabase();
+  database.applications[0].jobPosting.applyUrl = "https://boards.greenhouse.io/synthetic-co/jobs/4000001?gh_jid=4000001";
+  await serviceFor(database).createApplicationRun(USER_ID, {
+    applicationId: APPLICATION_ID,
+    idempotencyKey: "request-old-address"
+  });
+  const stored = database.runs[0];
+  assert.equal(stored.applyUrlSnapshot, "https://job-boards.greenhouse.io/synthetic-co/jobs/4000001?gh_jid=4000001");
+  assert.equal(stored.applyHost, "job-boards.greenhouse.io");
+});
+
 test("DRAFT creation derives owner, job, target URL, host, state, and active key", async () => {
   const database = new FakeApplicationRunDatabase();
   const result = await serviceFor(database).createApplicationRun(USER_ID, {

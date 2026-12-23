@@ -94,6 +94,8 @@ async function pageProps(overrides: PageOverrides = {}): Promise<ApplyPageProps>
     // Most tests here exercise the résumé-only path; the policy default (true) has its own test.
     coverLetterRequired: false,
     appOrigin: "https://app.example.com",
+    // Most step 5 tests cover the companion, which only a locally run app shows.
+    runsLocally: true,
     ...rest,
     detail
   };
@@ -249,7 +251,7 @@ test("step 4's state mirrors Prepare's gates: the reviewed match, documents, pol
 test("progress facts map the way the plan says", () => {
   const base = {
     hasMasterResume: true, estimateBasis: "MASTER_RESUME" as const, application: null,
-    documents: { resume: "none", cover: "none" } as const, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false
+    documents: { resume: "none", cover: "none" } as const, coverRequired: true, automationAvailable: false, run: null, runOutOfDate: false, applyHost: null
   };
   assert.equal(applyProgressFromFacts({ ...base, estimateBasis: null }).current, 1);
   assert.equal(applyProgressFromFacts(base).current, 2);
@@ -812,11 +814,15 @@ test("step 5 holds Apply back while the prepared run's documents are out of date
   const stale = prepareStateFromFacts({ ...PREPARE_FACTS, runOutOfDate: true, run: { id: RUN_ID, applyHost: "jobs.example.com", state: "READY", blockingReason: null, errorCategory: null } } as never);
   assert.equal(stale.runOutOfDate, true);
   assert.equal(runAt("READY").runOutOfDate, false);
+  // Preparing again asks about the address the job's link leads to now, not the old run's.
+  const moved = { ...PREPARE_FACTS, jobApplyHost: "job-boards.greenhouse.io", run: { id: RUN_ID, applyHost: "boards.greenhouse.io", state: "READY", blockingReason: null, errorCategory: null } } as never as PrepareStepFacts;
+  assert.equal(prepareStateFromFacts({ ...moved, runOutOfDate: true }).applyHost, "job-boards.greenhouse.io");
+  assert.equal(prepareStateFromFacts(moved).applyHost, "boards.greenhouse.io");
   await withPage({ automationAvailable: true, detail: { application: ATTACHED }, prepare: stale, applyHref: href }, async (harness) => {
     const step5 = harness.container.querySelector("#step-5")!;
     assert.equal(step5.querySelector("[data-apply-link]"), null);
     assert.equal(step5.querySelector("[data-browser-step]"), null);
-    assert.match(step5.textContent ?? "", /Your résumé or cover letter changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
+    assert.match(step5.textContent ?? "", /Your résumé, cover letter or this job's link changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
     assert.equal(harness.container.querySelector("#step-4 [data-prepare-step] .job-button-primary")?.textContent, "Prepare again");
   });
 });
@@ -976,6 +982,85 @@ test("step 5's Apply opens the run's ticketed link in a new tab, and opens the c
   } finally {
     await harness.close();
   }
+});
+
+const APPLY_HREF = `/apply-go/${RUN_ID}?t=123.${"a".repeat(43)}`;
+const runOn = (applyHost: string) =>
+  prepareStateFromFacts({ ...PREPARE_FACTS, run: { id: RUN_ID, applyHost, state: "READY", blockingReason: null, errorCategory: null } } as never);
+
+test("on a supported site, step 5 says the form fills itself and links to the extension", async () => {
+  await withPage({ prepare: runOn("jobs.ashbyhq.com"), applyHref: APPLY_HREF }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    assert.match(step5.textContent ?? "", /With the Apply Pilot extension it fills itself/u);
+    const link = step5.querySelector('a[href="/extension"]');
+    assert.equal(link?.textContent, "Get the extension");
+    assert.equal(link?.getAttribute("target"), "_blank");
+  });
+});
+
+test("on any other site, step 5 says it can't be filled yet and points to the answers to copy", async () => {
+  await withPage({ prepare: runOn("jobs.example.com"), applyHref: APPLY_HREF }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    const text = step5.textContent ?? "";
+    assert.equal(step5.querySelector("[data-apply-link]")?.getAttribute("href"), APPLY_HREF);
+    assert.match(text, /Apply Pilot can't fill this site yet/u);
+    assert.match(text, /ready to copy/u);
+    assert.doesNotMatch(text, /fills itself|Gemini|Get the extension/u);
+  });
+});
+
+test("the job's host decides whether the guide promises a filled form", () => {
+  const facts = {
+    hasMasterResume: true, estimateBasis: "REVIEWED_EVIDENCE" as const,
+    application: { status: "SAVED", resumeVersionId: "resume-v2", coverLetterVersionId: null },
+    documents: { resume: "ready" as const, cover: "none" as const }, coverRequired: false, automationAvailable: true,
+    run: { state: "READY" }, runOutOfDate: false
+  };
+  assert.match(applyProgressFromFacts({ ...facts, applyHost: "jobs.ashbyhq.com" }).now, /fills itself/u);
+  assert.match(applyProgressFromFacts({ ...facts, applyHost: "jobs.example.com" }).now, /can't fill this site yet/u);
+});
+
+test("a second press right after Apply does nothing, so only one tab opens", async () => {
+  const opened: string[] = [];
+  const harness = createDomHarness({
+    fetch: (async (input: RequestInfo | URL) => {
+      opened.push(String(input));
+      return new Response("{}");
+    }) as typeof fetch,
+    confirm: () => true
+  });
+  Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
+  try {
+    await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runOn("jobs.ashbyhq.com"), applyHref: APPLY_HREF })));
+    const link = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
+    const prevented: boolean[] = [];
+    // Outside React's root, so it sees what Apply's own handler decided, then stops jsdom navigating.
+    harness.window.document.addEventListener("click", (event) => {
+      prevented.push(event.defaultPrevented);
+      event.preventDefault();
+    });
+    await act(async () => { link.click(); });
+    await act(async () => { link.click(); });
+    assert.deepEqual(prevented, [false, true]);
+    assert.equal(link.getAttribute("aria-disabled"), "true");
+    assert.equal(opened.filter((url) => url === "/api/jobs/job-1/apply-return").length, 1);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("the terminal companion stays out of sight unless the app runs locally", async () => {
+  await withPage({ prepare: runAt("READY"), applyHref: APPLY_HREF, runsLocally: false }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    assert.ok(step5.querySelector("[data-apply-link]"));
+    assert.equal(Boolean(step5.querySelector("[data-browser-step]")), false);
+    assert.doesNotMatch(step5.textContent ?? "", /terminal/iu);
+  });
+  await withPage({ prepare: runAt("READY"), applyHref: null, runsLocally: false }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    assert.equal(Boolean(step5.querySelector("[data-browser-step]")), false);
+    assert.match(step5.textContent ?? "", /Use Apply on my own below/u);
+  });
 });
 
 test("without a ticketed link, step 5 keeps the companion as it was", async () => {

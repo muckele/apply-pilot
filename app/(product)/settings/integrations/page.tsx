@@ -30,7 +30,6 @@ export default async function IntegrationsPage() {
     })
   ]);
   const ready = gmailStatus.issues.length === 0;
-  const appUrl = process.env.APP_BASE_URL ?? process.env.AUTH_URL ?? "http://localhost:3000";
 
   return (
     <>
@@ -109,8 +108,8 @@ export default async function IntegrationsPage() {
 
       <Panel className="mt-6">
         <PanelHeader
-          title="Browser capture"
-          description="Save the job in the active browser tab after reviewing the extracted fields. The extension cannot submit applications."
+          title="Chrome extension"
+          description="Saves a job page you choose, and fills the application form you open with Apply. It never presses Submit."
           action={<StatusBadge status="Explicit click only" />}
         />
         <BrowserCaptureSettings
@@ -121,7 +120,6 @@ export default async function IntegrationsPage() {
             revokedAt: token.revokedAt?.toISOString() ?? null,
             createdAt: token.createdAt.toISOString()
           }))}
-          appUrl={appUrl}
         />
       </Panel>
     </>

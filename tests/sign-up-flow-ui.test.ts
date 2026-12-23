@@ -128,6 +128,9 @@ test("screen 4 echoes the priorities, and Google stays off until the person tick
   const terms = harness.container.querySelector<HTMLInputElement>("input[type=checkbox]");
   assert.equal(terms?.checked, false);
   assert.equal(harness.button("Continue with Google").disabled, true);
+  // Both open in a new tab, so nothing typed so far is lost, and reading them doesn't tick the box.
+  assert.deepEqual([...harness.container.querySelectorAll(".signup-check a")].map((link) =>
+    [link.textContent, link.getAttribute("href"), link.getAttribute("target")].join(" ")), ["terms of use /terms _blank", "privacy policy /privacy _blank"]);
   await harness.check(terms);
   assert.equal(harness.button("Continue with Google").disabled, false);
   assert.equal(harness.maybeButton("Skip"), undefined, "the email is the one answer that can't be skipped");
@@ -483,7 +486,11 @@ test("pain points are optional, and the line after them is about what Apply Pilo
   assert.match(harness.text(), /That's what Apply Pilot is for: it tailors your résumé to each job and keeps your answers ready for every form\. You always press Submit\./u);
   await harness.click(harness.button("Continue"));
   await harness.waitForText(/Add Apply Pilot to Chrome/u);
-  assert.match(harness.text(), /isn't ready yet/u);
+  assert.doesNotMatch(harness.text(), /isn't ready yet/u);
+  assert.match(harness.text(), /fills the employer's form/u);
+  const getExtension = harness.container.querySelector('a[href="/extension"]');
+  assert.equal(getExtension?.getAttribute("target"), "_blank");
+  assert.equal(harness.button("Continue").disabled, false, "installing it is never required");
   assert.deepEqual(saves(requests), [{ screen: "pain-points", painPoints: ["SLOW_FORMS"] }]);
   await harness.close();
 });

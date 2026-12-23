@@ -28,7 +28,8 @@ import {
   canonicalizePolicyHostEntry,
   isHostAllowedForExecution,
   isHostBlocked,
-  parseExecutionTargetUrl
+  parseExecutionTargetUrl,
+  parseJobApplicationTarget
 } from "@/lib/application-runs/host-policy";
 import {
   AUTOMATION_POLICY_DEFAULTS,
@@ -566,7 +567,7 @@ export function createApplicationRunService(dependencies: ApplicationRunServiceD
     const replay = await resolveRunIdempotencyReplay(userId, application.id, input.idempotencyKey);
     if (replay) return replay;
 
-    const target = parseExecutionTargetUrl(application.jobPosting.applyUrl ?? application.jobPosting.sourceUrl);
+    const target = parseJobApplicationTarget(application.jobPosting.applyUrl ?? application.jobPosting.sourceUrl);
     if (!target) {
       throw new PublicApiError("This application does not have a safe HTTPS application target.", 422, {
         code: "RUN_TARGET_INVALID"

@@ -26,6 +26,7 @@ h2 { margin: 18px 0 8px; color: #0c3b2e; font-size: 12px; text-transform: upperc
 .ask { margin-top: 12px; border: 1px solid #dce4ea; border-radius: 8px; background: #fff; padding: 10px 12px; }
 .ask h2 { margin: 0 0 4px; text-transform: none; letter-spacing: 0; font-size: 13px; }
 .ask p { margin: 0 0 10px; color: #475569; font-size: 11px; line-height: 1.5; }
+.mark-applied { margin: 12px 0 0; color: #475569; font-size: 12px; line-height: 1.5; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
 button { font: inherit; }
@@ -51,8 +52,4 @@ button:disabled { cursor: wait; opacity: .55; }
 .chip.state-KEPT_YOURS { background: #e0f2fe; color: #075985; }
 .chip.state-LEFT_FOR_YOU { background: #fef3c7; color: #78350f; }
 .chip.ai { background: #e0e7ff; color: #3730a3; }
-.developer { margin-top: 18px; color: #64748b; font-size: 11px; }
-.developer summary { cursor: pointer; font-weight: 700; }
-.developer ul { margin: 6px 0 0; padding-left: 16px; }
-.developer li { margin: 2px 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
 .hidden { display: none; }

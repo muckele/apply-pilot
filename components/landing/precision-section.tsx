@@ -4,7 +4,7 @@ const pillars = [
   { icon: FileCheck2, title: "Check against your records", copy: "Treat prepared material and job-fit estimates as drafts. Confirm every name, experience, skill, and claim before use.", label: "EXAMPLE PROFILE INFORMATION", detail: "Resume and profile · Illustrative" },
   { icon: Sparkles, title: "Review before use", copy: "See what Apply Pilot prepares before you save, copy, or use it.", label: "PREPARED MATERIAL", detail: "Tailored document · Ready for review" },
   { icon: Clock3, title: "Current by design", copy: "Work from the current job, profile, and saved application materials—not stale drafts.", label: "CURRENT MATERIALS", detail: "Application packet · Updated just now" },
-  { icon: UserRound, title: "You stay in control", copy: "Apply Pilot assists with preparation. You enter information and personally submit the final employer application.", label: "YOU SUBMIT", detail: "Employer application · Submitted by you" }
+  { icon: UserRound, title: "You stay in control", copy: "Apply Pilot assists with preparation. You check every answer and personally submit the final employer application.", label: "YOU SUBMIT", detail: "Employer application · Submitted by you" }
 ] as const;
 
 export function PrecisionSection() {

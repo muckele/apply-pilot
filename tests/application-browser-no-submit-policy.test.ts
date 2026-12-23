@@ -39,7 +39,7 @@ const BASELINE_MISMATCH_MESSAGE =
  */
 const SEALED_SOURCE_SHA256: Readonly<Record<ProtectedSourcePath, string>> = {
   [SESSION_PATH]: "746c2e16c83222d01c6995a5c179582bae3667305ae9b2a4addda3ff94865ec7",
-  [WORLD_PATH]: "d262e78b41e72b53f77158b78459c59bab60c16185f4f3e904798df41dd0a2d9"
+  [WORLD_PATH]: "dfb7ff2e3c11e38f768bfad1e1d646313a01898bfb252f39f689ed38bdc7ecb8"
 };
 
 const EXPECTED_CAPABILITY_METHODS = [
@@ -1132,18 +1132,19 @@ function protectedWorldAtomicWriterViolations(sourceText: string): string[] {
     }
     // Call sites, in source order: the typeahead's value write (input), the typeahead's one
     // option activation, the react-select dropdown's keys and its one click, checkable tick
-    // (input, change), file attachment (input, change), text (input), select (input, change). A
+    // (input, change), file attachment (input, change), text (input, then change on Lever's own
+    // hosts only), select (input, change). A
     // checkbox group repeats its pair per approved option, the activation sends its four pinned
     // events and the dropdown its pinned key pairs, at run time.
-    if (dispatchCount !== 11) {
-      violations.add(`${WORLD_PATH}: atomic writer must contain exactly eleven bounded event dispatch call sites`);
+    if (dispatchCount !== 12) {
+      violations.add(`${WORLD_PATH}: atomic writer must contain exactly twelve bounded event dispatch call sites`);
     }
     if (
       JSON.stringify(eventTypes) !==
-      JSON.stringify(["input", "input", "change", "input", "change", "input", "input", "change"])
+      JSON.stringify(["input", "input", "change", "input", "change", "input", "change", "input", "change"])
     ) {
       violations.add(
-        `${WORLD_PATH}: atomic writer event constructors must remain [input,input,change,input,change,input,input,change]`
+        `${WORLD_PATH}: atomic writer event constructors must remain [input,input,change,input,change,input,change,input,change]`
       );
     }
   }
@@ -1515,6 +1516,7 @@ function protectedWorldTypeaheadActivationViolations(sourceText: string): string
     ["fileInput", "fileInputEvent"],
     ["fileInput", "fileChangeEvent"],
     ["target.control", "inputEvent"],
+    ["target.control", "textChangeEvent"],
     ["target.control", "inputEvent"],
     ["target.control", "changeEvent"]
   ];

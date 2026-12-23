@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { Clipboard, KeyRound, Loader2, PlugZap, Trash2 } from "lucide-react";
+import { Loader2, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 
-import { PrimaryButton, SecondaryButton } from "@/components/ui";
+import { ButtonLink } from "@/components/ui";
 
 type BrowserToken = {
   id: string;
@@ -22,45 +22,14 @@ function formatDate(value: string | null) {
   return new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
 }
 
-export function BrowserCaptureSettings({
-  initialTokens,
-  appUrl
-}: {
-  initialTokens: BrowserToken[];
-  appUrl: string;
-}) {
+// The extension signs itself in from the Apply Pilot session, so there is nothing to make or paste here.
+export function BrowserCaptureSettings({ initialTokens }: { initialTokens: BrowserToken[] }) {
   const router = useRouter();
-  const [name, setName] = useState("Chrome on this computer");
-  const [includeAnswers, setIncludeAnswers] = useState(true);
-  const [expiresInDays, setExpiresInDays] = useState("90");
-  const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
 
-  async function createToken() {
-    setPending("create");
-    setMessage(null);
-    setCreatedToken(null);
-    const response = await fetch("/api/browser-capture/tokens", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ name, includeAnswers, expiresInDays: Number(expiresInDays) })
-    });
-    const json = (await response.json().catch(() => null)) as { token?: string; error?: string } | null;
-    setPending(null);
-
-    if (!response.ok || !json?.token) {
-      setMessage(json?.error ?? "The browser token could not be created.");
-      return;
-    }
-
-    setCreatedToken(json.token);
-    setMessage("Token created. It is shown once; add it to the extension before leaving this page.");
-    router.refresh();
-  }
-
   async function revokeToken(id: string) {
-    if (!window.confirm("Revoke this browser token? The extension will stop working until it receives a new token.")) return;
+    if (!window.confirm("Revoke this browser? If Apply Pilot is still signed in there, the extension connects again the next time it is used.")) return;
 
     setPending(id);
     setMessage(null);
@@ -69,96 +38,25 @@ export function BrowserCaptureSettings({
     setPending(null);
 
     if (!response.ok) {
-      setMessage(json?.error ?? "The token could not be revoked.");
+      setMessage(json?.error ?? "This browser could not be revoked.");
       return;
     }
 
-    setMessage("Browser token revoked.");
+    setMessage("Browser revoked.");
     router.refresh();
-  }
-
-  async function copy(value: string, label: string) {
-    try {
-      await navigator.clipboard.writeText(value);
-      setMessage(`${label} copied.`);
-    } catch {
-      setMessage(`Clipboard access was blocked. Select and copy the ${label.toLowerCase()} manually.`);
-    }
   }
 
   return (
     <div className="space-y-5 p-5">
-      <div className="rounded-lg border border-slate-200 bg-slate-50 p-4">
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_140px]">
-          <label className="text-sm font-medium text-slate-700">
-            Token name
-            <input
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
-            />
-          </label>
-          <label className="text-sm font-medium text-slate-700">
-            Expires in days
-            <input
-              type="number"
-              min={1}
-              max={365}
-              value={expiresInDays}
-              onChange={(event) => setExpiresInDays(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 bg-white px-3 py-2"
-            />
-          </label>
-        </div>
-        <label className="mt-4 flex items-start gap-2 text-sm text-slate-700">
-          <input
-            type="checkbox"
-            checked={includeAnswers}
-            onChange={(event) => setIncludeAnswers(event.target.checked)}
-            className="mt-1"
-          />
-          Allow this token to read active answers from the Application Answer Vault. The extension only displays and copies them.
-        </label>
-        <PrimaryButton type="button" onClick={createToken} disabled={pending !== null || name.trim().length < 2} className="mt-4">
-          {pending === "create" ? <Loader2 className="mr-2 animate-spin" size={15} /> : <KeyRound className="mr-2" size={15} />}
-          Generate browser token
-        </PrimaryButton>
+      <div className="space-y-3 text-sm leading-6 text-slate-700">
+        <p>
+          Add the extension to Chrome and stay signed in to Apply Pilot. It connects by itself, for 8 hours at a time.
+          To stop a browser for good, sign out of Apply Pilot there, then revoke it here.
+        </p>
+        <ButtonLink href="/extension" variant="secondary">Get the extension</ButtonLink>
       </div>
-
-      {createdToken ? (
-        <div className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-amber-950">
-          <p className="text-sm font-semibold">Copy this token now</p>
-          <div className="mt-2 flex gap-2">
-            <input readOnly value={createdToken} className="min-w-0 flex-1 rounded-lg border border-amber-200 bg-white px-3 py-2 font-mono text-xs" />
-            <SecondaryButton type="button" onClick={() => copy(createdToken, "Token")} title="Copy token">
-              <span className="sr-only">Copy token</span>
-              <Clipboard size={16} />
-            </SecondaryButton>
-          </div>
-        </div>
-      ) : null}
 
       {message ? <p className="rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-700">{message}</p> : null}
-
-      <div className="grid gap-3 md:grid-cols-2">
-        <div className="rounded-lg border border-slate-200 p-4">
-          <p className="text-xs font-semibold uppercase text-slate-500">App URL</p>
-          <p className="mt-2 break-all font-mono text-xs text-slate-800">{appUrl}</p>
-          <SecondaryButton type="button" onClick={() => copy(appUrl, "App URL")} className="mt-3">
-            <Clipboard className="mr-2" size={15} /> Copy URL
-          </SecondaryButton>
-        </div>
-        <div className="rounded-lg border border-slate-200 p-4">
-          <div className="flex items-center gap-2">
-            <PlugZap size={17} className="text-brand-600" />
-            <p className="text-sm font-semibold text-slate-950">Load the extension</p>
-          </div>
-          <p className="mt-2 text-sm leading-6 text-slate-600">
-            Open <span className="font-mono text-xs">chrome://extensions</span>, enable Developer mode, choose Load unpacked,
-            and select the repository&apos;s <span className="font-mono text-xs">browser-extension</span> folder.
-          </p>
-        </div>
-      </div>
 
       <div className="divide-y divide-slate-100 rounded-lg border border-slate-200">
         {initialTokens.length ? (
@@ -193,7 +91,7 @@ export function BrowserCaptureSettings({
             );
           })
         ) : (
-          <div className="p-6 text-center text-sm text-slate-600">No browser tokens created.</div>
+          <div className="p-6 text-center text-sm text-slate-600">No browser is connected yet.</div>
         )}
       </div>
     </div>

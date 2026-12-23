@@ -28,8 +28,6 @@ input, textarea { width: 100%; margin-top: 4px; border: 1px solid #cbd5e1; borde
 textarea { resize: vertical; line-height: 1.45; }
 input:focus, textarea:focus { border-color: #1e7c54; outline: 2px solid #e2f1e8; }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.check { display: flex; align-items: center; gap: 8px; font-weight: 600; }
-.check input { width: auto; margin: 0; }
 button { font: inherit; }
 .primary, .secondary { min-height: 38px; border-radius: 7px; padding: 8px 11px; font-size: 12px; font-weight: 800; cursor: pointer; }
 .primary { border: 1px solid #1e7c54; background: #1e7c54; color: #fff; }
@@ -49,4 +47,3 @@ button { font: inherit; }
 button:disabled { cursor: wait; opacity: .55; }
 .advanced { margin: 12px 0; color: #475569; font-size: 11px; }
 .advanced summary { cursor: pointer; font-weight: 700; margin-bottom: 8px; }
-#settings-panel .full + .full { margin-top: 8px; }

@@ -14,7 +14,9 @@ const PREPARED: PreparedRunDocuments = {
   coverLetterVersionId: "cover-v1",
   coverLetterContentHash: COVER_HASH,
   currentResumeHash: RESUME_HASH,
-  currentCoverLetterHash: COVER_HASH
+  currentCoverLetterHash: COVER_HASH,
+  applyHost: "jobs.lever.co",
+  jobApplyHost: "jobs.lever.co"
 };
 const ATTACHED = { resumeVersionId: "resume-v1", coverLetterVersionId: "cover-v1" };
 const READY = { resume: "ready", cover: "ready" } as const;
@@ -22,6 +24,15 @@ const READY = { resume: "ready", cover: "ready" } as const;
 test("a prepared run with the documents still attached and unchanged is current", () => {
   assert.equal(preparedRunOutOfDate(PREPARED, ATTACHED, READY), false);
   assert.equal(preparedRunOutOfDate({ ...PREPARED, state: "REVIEW_REQUIRED" }, ATTACHED, READY), false);
+});
+
+test("a run prepared for another address than the job's link leads to now is out of date", () => {
+  // Greenhouse jobs prepared before 2026-12-18 were aimed at an address that only redirects.
+  const moved = { ...PREPARED, applyHost: "boards.greenhouse.io", jobApplyHost: "job-boards.greenhouse.io" };
+  assert.equal(preparedRunOutOfDate(moved, ATTACHED, READY), true);
+  assert.equal(preparedRunOutOfDate({ ...moved, state: "READY_FOR_USER_SUBMISSION" }, ATTACHED, READY), false);
+  // A job whose link can't be read now says nothing about the run.
+  assert.equal(preparedRunOutOfDate({ ...moved, jobApplyHost: null }, ATTACHED, READY), false);
 });
 
 test("no run is never out of date", () => {

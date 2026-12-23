@@ -63,18 +63,21 @@
   var AI_WRITTEN_LABEL = "Written by Apply Pilot — check it";
   var NO_MATCHING_CHOICE_NOTE = "None of the form's choices matched your saved answer exactly. Pick yours from the list.";
   var CHECK_FIELD_NOTE = "Apply Pilot filled this, but the form changed it afterwards, so it couldn't be confirmed. Check it before you submit.";
+  var COMPANY_SITE = "COMPANY_SITE";
+  function pressOver(state) {
+    return state.run !== null && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING";
+  }
   function stoppedPartway(outcome) {
     return outcome?.phase === "FILLED" && Boolean(outcome.stoppedCode) && outcome.lastFileUnconfirmed !== true;
   }
-  function developerDetailsFor(outcome, packet) {
-    if (outcome?.phase !== "FILLED") return [];
-    const details = [];
-    if (outcome.stoppedCode) details.push(`Stopped: ${outcome.stoppedCode}`);
-    for (const [key, check] of Object.entries(outcome.fieldChecks ?? {})) {
-      const question = packet?.answers.find((answer) => answer.normalizedFieldKey === key)?.question?.trim() || "A file";
-      details.push(`${question}: file check ${check}`);
-    }
-    return details;
+  var UNRECORDED_FILL = "Apply Pilot filled this form but couldn't save its record of it. Check every answer, then press";
+  var COMPLETABLE_RUN_STATES = /* @__PURE__ */ new Set(["READY", "READY_FOR_USER_SUBMISSION"]);
+  function runStateOf(state) {
+    if (state.error === "INTERRUPTED") return "FILLING";
+    const outcome = state.outcome;
+    if (outcome?.phase === "FILLED") return outcome.unrecorded ? "FILLING" : "READY_FOR_USER_SUBMISSION";
+    if (outcome && "runState" in outcome) return outcome.runState;
+    return state.run?.state ?? null;
   }
   var SAVED_ANSWER_CLASSES = /* @__PURE__ */ new Set([
     "WORK_AUTHORIZATION",
@@ -155,17 +158,56 @@
     FILL_POLICY_DENIED: "Apply Pilot can't fill forms on this site for your account, so nothing was typed. Use the copy-and-paste answers on the Apply page.",
     FILL_REVIEW_REQUIRED: "Apply Pilot hasn't read this form's questions yet, so nothing was typed. Press Apply again on the job's Apply page.",
     FILL_NO_ELIGIBLE_FIELDS: "Apply Pilot has no saved answers for this form, so nothing was typed. The questions are outlined for you. Fill them in, then press the employer's Submit.",
-    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab. If you closed it, press Apply again in about 10 minutes.",
+    FILL_ALREADY_IN_PROGRESS: "Apply Pilot is already filling this job's form in another tab. Check that tab. If you closed it, or it was interrupted, press Apply again in about 10 minutes.",
     FILL_STALE: "This job's documents or answers changed. Check them on the Apply page, then press Apply again."
   };
-  var FAILURE_COPY = {
-    SIGNED_OUT: "Sign in to Apply Pilot in this browser, then press Apply again.",
-    APPLY_TICKET_INVALID: "This Apply link has expired. Press Apply again on the job's Apply page.",
-    RUN_NOT_FOUND: "This application isn't in your Apply Pilot account.",
-    RUN_HOST_UNSUPPORTED: "Apply Pilot fills forms on Greenhouse, Lever and Ashby only. Use the copy-and-paste answers on the Apply page.",
+  var NEXT_TRY = {
+    FILL: "press Apply again",
+    RECORD: "press Yes again",
+    POPUP: "try again"
+  };
+  var COPY_YOUR_ANSWERS = "Use the copy-and-paste answers on the job's Apply page.";
+  var CANT_READ_FORM = `Apply Pilot can't read this form yet, so nothing was filled. ${COPY_YOUR_ANSWERS}`;
+  var JOB_CHANGED = "This job changed in Apply Pilot after you opened its Apply page. Refresh that page first, then press Apply again.";
+  var ANY_FAILURE = {
+    SIGNED_OUT: (next) => `Sign in to Apply Pilot in this browser, then ${next}.`,
+    NOT_INVITED: () => "This account isn't on Apply Pilot's invite list yet. Ask the person who invited you to add your email address.",
+    EXTENSION_ORIGIN_REFUSED: () => "Apply Pilot doesn't recognize this copy of the extension. Remove it from Chrome, then add it again from Apply Pilot's website.",
+    UNREACHABLE: (next) => `Apply Pilot couldn't be reached. Check your internet connection, then ${next}.`,
+    HTTP_429: (next) => `That was too many tries in a short time. Wait a minute, then ${next}.`,
+    PRESS_CHANGED: () => "This tab has moved on to another application, so nothing was recorded. Check the panel, then answer again."
+  };
+  var FILL_FAILURE = {
+    // The link carries a 12-hour ticket, so the same link would fail again until the page is refreshed.
+    APPLY_TICKET_INVALID: "This Apply link has expired. Refresh the job's Apply page first, then press Apply.",
+    RUN_NOT_FOUND: "This application isn't in the Apply Pilot account you're signed in to. Sign in to the account you saved this job with, then press Apply again.",
+    RUN_HOST_UNSUPPORTED: `Apply Pilot fills forms on Greenhouse, Lever and Ashby only. ${COPY_YOUR_ANSWERS}`,
+    RUN_INVALID_STATE: JOB_CHANGED,
+    FORM_NOT_FOUND: "Apply Pilot found no application form on this page, so nothing was filled. Check that the job is still open, then press Apply again.",
+    EMPLOYER_AUTH_REQUIRED_UNSUPPORTED: `This page asks for a password, so Apply Pilot left it alone. ${COPY_YOUR_ANSWERS}`,
+    FORM_STRUCTURE_UNSUPPORTED: CANT_READ_FORM,
+    FORM_INSPECTION_OVERSIZE: CANT_READ_FORM,
+    FORM_INSPECTION_INVALID: CANT_READ_FORM,
+    FORM_CORRELATION_INVALID: CANT_READ_FORM,
+    INTERRUPTED: "Apply Pilot was interrupted before it finished this form. Press Apply again on the job's Apply page.",
     // QA-2c: a write the page couldn't confirm after the résumé was sent to it.
     FILL_WRITE_UNCONFIRMED: "Apply Pilot couldn't confirm what it filled. Check every answer and the attached résumé before you press Submit. Nothing was submitted."
   };
+  var OTHER_FAILURE = {
+    FILL: `Apply Pilot couldn't fill this form. Nothing was submitted. ${COPY_YOUR_ANSWERS}`,
+    RECORD: "Apply Pilot couldn't record that. Mark it applied on the job's Apply page.",
+    POPUP: "Something went wrong in Apply Pilot. Wait a minute, then try again."
+  };
+  function failureMessage(code, action) {
+    const key = code ?? "";
+    if (key === "UNSUPPORTED_APP_ORIGIN") return "That isn't an Apply Pilot address. Use Apply Pilot's own address, or one on this computer.";
+    const next = NEXT_TRY[action];
+    if (ANY_FAILURE[key]) return ANY_FAILURE[key](next);
+    if (/^HTTP_5\d\d$/.test(key) || key === "FILL_INTERNAL") return `Apply Pilot had a problem on its side. Wait a minute, then ${next}.`;
+    if (action === "FILL" && FILL_FAILURE[key]) return FILL_FAILURE[key];
+    if (action === "FILL" && key.endsWith("_STALE")) return JOB_CHANGED;
+    return OTHER_FAILURE[action];
+  }
   function buildPanelModel(state) {
     if (!state) {
       return Object.freeze({
@@ -175,18 +217,20 @@
         rows: [],
         leftForYou: [],
         askDidItGoThrough: false,
-        completed: false,
-        developerDetails: []
+        markAppliedElsewhere: false,
+        completed: false
       });
     }
     const title = state.run ? `${state.run.jobTitle} at ${state.run.company}` : "Apply Pilot";
     const outcome = state.outcome;
     const packet = outcome && "packet" in outcome ? outcome.packet : null;
-    const results = outcome?.phase === "FILLED" ? outcome.fieldResults : null;
-    const notes = outcome?.phase === "FILLED" ? outcome.fieldNotes ?? {} : {};
+    const done = outcome?.phase === "FILLED" && state.phase !== "RELOADED" ? outcome : null;
+    const results = done?.fieldResults ?? null;
+    const notes = done?.fieldNotes ?? {};
     const rows = packet ? rowsFor(packet, results, notes) : [];
     const leftForYou = rows.filter((entry) => entry.state === "LEFT_FOR_YOU");
-    const armed = state.run !== null;
+    const over = pressOver(state);
+    const completable = COMPLETABLE_RUN_STATES.has(runStateOf(state) ?? "");
     let tone = "wait";
     let message;
     switch (state.phase) {
@@ -197,16 +241,21 @@
       case "FILLED":
         if (stoppedPartway(outcome)) {
           message = "Apply Pilot stopped partway because the form changed. Check every field, and fill in the rest yourself.";
+        } else if (outcome?.phase === "FILLED" && outcome.unrecorded) {
+          message = `${UNRECORDED_FILL} the employer's Submit.`;
         } else {
           tone = "ok";
           message = leftForYou.length ? `Filled. ${leftForYou.length === 1 ? "One field is" : `${leftForYou.length} fields are`} left for you, outlined on the form. Check the form, then press the employer's Submit.` : "Filled. Check the form, then press the employer's Submit.";
         }
         break;
+      case "RELOADED":
+        message = "This page was reloaded, so the form may be empty again. To fill it again, press Apply again on the job's Apply page.";
+        break;
       case "WAITING":
         message = GATE_COPY[outcome?.phase === "WAITING" ? outcome.gate : ""] ?? "Apply Pilot needs something from you before it can fill this form.";
         break;
       case "WRONG_PAGE":
-        message = "This isn't the exact form you opened from Apply Pilot, so nothing was filled. The employer may have moved it; use the copy-and-paste answers on the Apply page.";
+        message = state.error === COMPANY_SITE ? "The form opened on the company's own site, which Apply Pilot can't fill yet. Your answers are on the job's Apply page." : `This isn't the exact form you opened from Apply Pilot, so nothing was filled. ${COPY_YOUR_ANSWERS}`;
         break;
       case "COMPLETED":
         tone = "ok";
@@ -215,7 +264,7 @@
       case "FAILED":
       default:
         tone = "error";
-        message = FAILURE_COPY[state.error ?? ""] ?? `Apply Pilot couldn't fill this form (${state.error ?? "unknown"}). Nothing was submitted. Use the copy-and-paste answers on the Apply page.`;
+        message = failureMessage(state.error, "FILL");
         break;
     }
     return Object.freeze({
@@ -224,9 +273,9 @@
       message,
       rows: Object.freeze(rows),
       leftForYou: Object.freeze(leftForYou),
-      askDidItGoThrough: armed && state.phase !== "COMPLETED" && state.phase !== "ARMED" && state.phase !== "FILLING",
-      completed: state.phase === "COMPLETED",
-      developerDetails: Object.freeze(developerDetailsFor(outcome, packet))
+      askDidItGoThrough: over && completable,
+      markAppliedElsewhere: over && !completable,
+      completed: state.phase === "COMPLETED"
     });
   }
 
@@ -239,11 +288,12 @@
   };
   var byId = (id) => document.getElementById(id);
   var tabId = null;
+  var shownArmedAt = null;
   var lastRendered = "";
-  var askDismissed = false;
+  var answerLater = false;
   async function ask(request) {
     const response = await chrome.runtime.sendMessage({ channel: PANEL_CHANNEL, ...request });
-    if (response?.error) throw new Error(String(response.message ?? response.error));
+    if (response?.error) throw new Error(typeof response.message === "string" ? response.message : failureMessage(null, "RECORD"));
     return response ?? {};
   }
   async function currentTabId() {
@@ -284,23 +334,25 @@
     return item;
   }
   function render(state, appOrigin) {
+    shownArmedAt = state?.armedAt ?? null;
     const model = buildPanelModel(state);
-    const fingerprint = JSON.stringify({ model, askDismissed, appOrigin });
+    const fingerprint = JSON.stringify({ model, answerLater, appOrigin });
     if (fingerprint === lastRendered) return;
     lastRendered = fingerprint;
     byId("title").textContent = model.title;
     const message = byId("message");
     message.textContent = model.message;
     message.className = `message ${model.tone}`;
-    byId("ask").classList.toggle("hidden", !model.askDidItGoThrough || askDismissed);
+    byId("ask").classList.toggle("hidden", !model.askDidItGoThrough);
+    byId("ask-title").textContent = answerLater ? "Press Yes once it has gone through" : "Did it go through?";
+    byId("not-yet").classList.toggle("hidden", answerLater);
+    byId("mark-applied").classList.toggle("hidden", !model.markAppliedElsewhere);
     const leftList = byId("left-list");
     leftList.replaceChildren(...model.leftForYou.map((row) => renderRow(row, appOrigin)));
     byId("left").classList.toggle("hidden", model.leftForYou.length === 0);
     const allList = byId("all-list");
     allList.replaceChildren(...model.rows.filter((row) => row.state !== "LEFT_FOR_YOU").map((row) => renderRow(row, appOrigin)));
     byId("all").classList.toggle("hidden", model.rows.length === model.leftForYou.length);
-    byId("developer-list").replaceChildren(...model.developerDetails.map((line) => element("li", void 0, line)));
-    byId("developer").classList.toggle("hidden", model.developerDetails.length === 0);
   }
   async function refresh() {
     tabId = await currentTabId();
@@ -314,13 +366,14 @@
   byId("yes").addEventListener("click", () => {
     const button = byId("yes");
     button.disabled = true;
-    void ask({ request: "COMPLETE", tabId }).then(refresh, (error) => {
+    void ask({ request: "COMPLETE", tabId, armedAt: shownArmedAt }).then(refresh, (error) => {
       button.disabled = false;
       byId("message").textContent = error.message;
+      byId("message").className = "message error";
     });
   });
   byId("not-yet").addEventListener("click", () => {
-    askDismissed = true;
+    answerLater = true;
     void refresh();
   });
   void refresh();
