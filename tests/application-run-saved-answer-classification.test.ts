@@ -27,7 +27,7 @@ function proposable(classification: string, semanticFieldKey: string) {
 }
 
 test("QA-1 (3), QA-2c (4), the location typeahead (5) and work-from questions (6) bump the classifier version so older inspections go stale", () => {
-  assert.equal(CLASSIFIER_VERSION, 7);
+  assert.equal(CLASSIFIER_VERSION, 8);
 });
 
 // Version 7 (security review 3): Greenhouse's yes/no dropdowns are fillable now. A saved yes or no

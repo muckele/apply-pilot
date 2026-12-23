@@ -79,7 +79,7 @@ function WorkflowVisual({ type }: { type: (typeof stages)[number]["visual"] }) {
       <div><strong>Application checklist</strong><span><i /> Ready</span></div>
       <div className="browser-chrome"><i /><i /><i /><span /></div>
       <div className="browser-form"><i /><i /><b /></div>
-      <p><ShieldCheck aria-hidden="true" /> You enter and submit.<br />Always in control.</p>
+      <p><ShieldCheck aria-hidden="true" /> You check and submit.<br />Always in control.</p>
     </div>
   );
 }

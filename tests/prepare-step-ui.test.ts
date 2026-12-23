@@ -537,7 +537,7 @@ test("a run on the page clears a kept create key, and a run that goes away isn't
 // it, or fill the old documents), replaced by a new run in one press.
 
 const OLD_RUN = "clz8w7m9a0009qwer1234tyui";
-const OUT_OF_DATE = "Your résumé or cover letter changed after this application was prepared. Prepare again so Apply uses the ones attached now.";
+const OUT_OF_DATE = "Your résumé, cover letter or this job's link changed after this application was prepared. Prepare again so Apply uses the current ones.";
 const AGAIN_QUESTION = `This replaces the earlier preparation. ${QUESTION}`;
 const staleRun = (state = "READY") => ({ id: OLD_RUN, state, blockingReason: null, errorCategory: null });
 const CANCEL_ROUTE: Record<string, Route> = {

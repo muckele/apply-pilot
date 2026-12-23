@@ -85,7 +85,7 @@ export function createApplyGoHandlers(dependencies: Dependencies) {
         ticket: request.nextUrl.searchParams.get("t"),
         now: dependencies.now()
       })) {
-        return page(403, "Apply link expired", "<p>This Apply link has expired. Go back to the job's Apply page and press Apply again.</p>");
+        return page(403, "Apply link expired", "<p>This Apply link has expired. Go back to the job's Apply page, refresh it, then press Apply again.</p>");
       }
 
       const target = parseExecutionTargetUrl(run.applyUrlSnapshot);

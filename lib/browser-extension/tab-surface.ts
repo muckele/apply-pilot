@@ -22,8 +22,9 @@ const TITLES: Record<ExtensionTabPhase, string> = {
   ARMED: "Apply Pilot is getting this form ready",
   FILLING: "Apply Pilot is filling this form",
   FILLED: "Apply Pilot filled this form. Check it, then press the employer's Submit.",
+  RELOADED: "This page was reloaded. Press Apply again to fill it.",
   WAITING: "Apply Pilot needs something from you before it can fill this form",
-  WRONG_PAGE: "This isn't the exact form you opened from Apply Pilot",
+  WRONG_PAGE: "Apply Pilot didn't fill this page",
   FAILED: "Apply Pilot couldn't fill this form",
   COMPLETED: "Recorded as applied"
 };
@@ -60,14 +61,25 @@ export async function applyTabSurface(chromeApi: TabSurfaceChrome, tabId: number
 // explain their failures themselves, and a page loaded much later is never told.
 export const FAILED_PRESS_NOTE_WINDOW_MS = 60_000;
 
-export function failedPressNoteDue(state: ExtensionTabState, url: string, appOrigin: string, now: number): boolean {
+// `url` is undefined on a page the extension has no access to: Chrome doesn't name it.
+export function failedPressNoteDue(state: ExtensionTabState, url: string | undefined, appOrigin: string, now: number): boolean {
   return state.phase === "FAILED" &&
     !state.fillStarted &&
     state.failureNoted !== true &&
     typeof state.armedAt === "number" &&
     now - state.armedAt >= 0 &&
     now - state.armedAt <= FAILED_PRESS_NOTE_WINDOW_MS &&
-    !url.startsWith(`${appOrigin}/`);
+    !url?.startsWith(`${appOrigin}/`);
+}
+
+// Chrome can stop the extension's worker while a tab still reads "Filling the form…". A Fill this
+// worker isn't running itself is over; a tab still waiting for its form may only be loading slowly.
+const INTERRUPTED_AFTER_MS = { FILLING: 30_000, ARMED: 120_000 };
+
+export function pressInterrupted(state: ExtensionTabState, fillingHere: boolean, now: number): boolean {
+  if (fillingHere) return false;
+  if (state.phase === "FILLING") return now - (state.fillStartedAt ?? state.armedAt ?? 0) > INTERRUPTED_AFTER_MS.FILLING;
+  return state.phase === "ARMED" && now - (state.armedAt ?? 0) > INTERRUPTED_AFTER_MS.ARMED;
 }
 
 function onRunSite(url: string, state: ExtensionTabState, appOrigin: string): boolean {

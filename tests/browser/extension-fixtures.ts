@@ -2,7 +2,7 @@
 // hypothetical; no vendor markup or real applicant data was copied. Each page counts every way
 // it could be submitted, in its own (main) world.
 
-const INSTRUMENTATION = `<script>
+export const INSTRUMENTATION = `<script>
   window.__submitEvents = 0;
   window.__submitClicks = 0;
   window.__formSubmitCalls = 0;
@@ -13,6 +13,12 @@ const INSTRUMENTATION = `<script>
   HTMLFormElement.prototype.submit = function () { window.__formSubmitCalls += 1; };
   HTMLFormElement.prototype.requestSubmit = function () { window.__formSubmitCalls += 1; };
 </script>`;
+
+// An employer page that sends the tab on to `url` before it has loaded. (A 302 can't stand in for it:
+// Playwright lets the redirected request out to the real network.)
+export function movedHtml(url: string): string {
+  return `<!doctype html><script>location.replace(${JSON.stringify(url)})</script>`;
+}
 
 export const EMPLOYER_URLS = {
   greenhouse: "https://job-boards.greenhouse.io/synthetic-co/jobs/4000001",

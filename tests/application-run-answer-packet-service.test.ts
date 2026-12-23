@@ -889,10 +889,10 @@ test("owner-safe choice projection preserves the pinned packet hash and exact re
     inspectionReport: choiceInspection
   }));
 
-  // Pinned for classifier v7 (the phone's Country picker). The v6 pin was 8ab9ccab…, the v5 pin
+  // Pinned for classifier v8 (a reference's links). The v7 pin was 260ed59a…, the v6 pin 8ab9ccab…, the v5 pin
   // bb44f93f…, the v4 pin ab1dc21d…, the v3 pin 949d8f7a…, the v2 pin 39c13d14… and the v1
   // pin d8a1d062…; the radio field stays excluded, so the only input change is the version.
-  assert.equal(first.packetHash, "260ed59a8cd12af241708699a868b6690841160894d0766b2e9e51b4341de5d8");
+  assert.equal(first.packetHash, "0a632546abd815f4314cccdd03d8783de2d7f657bb2a5b86063077c207b4acfb");
   assert.deepEqual(first.packet.answers[0].choices, [
     {
       key: "a9c9e34d4cb7ae5e7596dd4f6f096bd7f0ca2f8bec27df13977ef599a51badc7",

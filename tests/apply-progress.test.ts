@@ -61,6 +61,14 @@ test("the guide is the one-press flow: six steps, with Apply as step 5 (QA-5)", 
   }
 });
 
+test("on a site Apply Pilot can't fill, step 5 says to copy the answers instead", () => {
+  const run = { state: "READY", companionState: null };
+  const p = derive({ siteSupported: false, run });
+  assert.equal(p.current, 5);
+  assert.equal(p.now, "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.");
+  assert.match(derive({ siteSupported: true, run }).now, /fills itself/);
+});
+
 test("a run prepared with things to check is step 5 too", () => {
   // Prepare commits REVIEW_REQUIRED whenever the plan has evidence gaps; Apply fills it all the same.
   assert.equal(derive({ run: { state: "REVIEW_REQUIRED", companionState: null } }).current, 5);
@@ -71,7 +79,7 @@ test("a prepared run whose documents changed goes back to step 4 and says to pre
   for (const state of ["READY", "REVIEW_REQUIRED"]) {
     const p = derive({ run: { state, companionState: null }, runOutOfDate: true });
     assert.equal(p.current, 4, state);
-    assert.equal(p.now, "Your résumé or cover letter changed after Prepare. Press Prepare again.", state);
+    assert.equal(p.now, "Your résumé, cover letter or this job's link changed after Prepare. Press Prepare again.", state);
   }
   // Once the form is being filled (or filled), the run is past the point where Prepare again applies.
   for (const state of ["FILLING", "READY_FOR_USER_SUBMISSION"]) {

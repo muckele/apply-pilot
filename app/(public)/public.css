@@ -590,7 +590,7 @@
 .boundary-lock { position: absolute; top: 146px; left: calc(81% - 25px); width: 50px; height: 50px; display: grid; place-items: center; border: 1px solid #788780; border-radius: 50%; color: #e4e9e6; background: #07130f; }
 .boundary-lock::after { content: ""; position: absolute; top: 49px; height: 308px; border-left: 1px dashed rgba(91,216,148,.54); }
 .boundary-lock svg { width: 20px; height: 20px; }
-.boundary-user-copy { position: absolute; top: 414px; right: 8%; color: #eef2ef; font-size: 14px; }
+.boundary-user-copy { position: absolute; top: 414px; left: 8%; right: 24%; color: #eef2ef; font-size: 14px; }
 .boundary-status { position: absolute; left: 4.5%; right: 4.5%; bottom: 28px; display: grid; grid-template-columns: 1fr 1fr; border: 1px solid var(--public-border); border-radius: 9px; }
 .boundary-status span { min-height: 67px; display: flex; align-items: center; justify-content: center; gap: 10px; color: #dfe5e2; font-size: 14px; }
 .boundary-status span + span { border-left: 1px solid var(--public-border); }
@@ -638,7 +638,7 @@
 .landing-footer-grid > div:first-child > p { margin: 14px 0 0; color: var(--public-muted); font-size: 15px; }
 .landing-footer nav { display: flex; justify-content: center; gap: 48px; color: #c7d0cc; font-size: 15px; }
 .landing-footer-auth { display: flex; gap: 30px; color: #d5ddda; }
-.landing-footer-auth a:last-child { color: var(--public-mint); }
+.landing-footer-auth a[href="/signup"] { color: var(--public-mint); }
 .landing-footer-copyright { grid-column: 1 / -1; margin: 30px 0 0; border-top: 1px solid var(--public-border); padding-top: 26px; color: #929f9a; font-size: 14px; }
 
 .public-auth-page { min-height: 100vh; }
@@ -867,7 +867,7 @@
   .submission-boundary li > span { width: 48px; height: 48px; }
   .submission-boundary li > span svg { width: 21px; height: 21px; }
   .boundary-lock { display: none; }
-  .boundary-user-copy { top: 606px; right: 32px; font-size: 13px; }
+  .boundary-user-copy { top: 606px; left: 24px; right: 32px; font-size: 13px; }
   .boundary-status { left: 24px; right: 24px; bottom: 22px; grid-template-columns: 1fr; }
   .boundary-status span { justify-content: flex-start; padding: 0 18px; font-size: 12px; }
   .boundary-status span + span { border-top: 1px solid var(--public-border); border-left: 0; }
@@ -1014,6 +1014,12 @@
 .signup-summary { display: grid; gap: 14px; margin: 0; }
 .signup-summary h2 { margin: 0 0 6px; color: var(--public-muted); font-size: 13px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
 .signup-summary ul { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: #d4ddd9; }
+.public-text p, .public-text li { color: #c8d0cd; font-size: 16px; line-height: 1.6; }
+.public-text p { margin: 16px 0 0; }
+.public-text h2 { margin: 34px 0 0; color: var(--public-text); font-size: 21px; letter-spacing: -.02em; }
+.public-text ul, .public-text ol { display: grid; gap: 8px; margin: 14px 0 0; padding-left: 22px; list-style: disc; }
+.public-text ol { gap: 14px; list-style: decimal; }
+.public-text a:not(.public-button), .signup-check a { color: var(--public-mint); text-decoration: underline; text-underline-offset: 3px; }
 .signup-resume-text { max-height: 340px; overflow: auto; margin: 0; border: 1px solid var(--public-border); border-radius: 8px; padding: 16px; color: #d4ddd9; background: rgba(3, 13, 10, .6); font: inherit; font-size: 14px; line-height: 1.55; white-space: pre-wrap; }
 
 @media (max-width: 700px) {

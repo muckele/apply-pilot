@@ -33,7 +33,7 @@ export function SafetySection() {
         </div>
         <figure className="submission-boundary">
           <h3>Submission boundary</h3>
-          <div className="boundary-assist">This release helps you discover roles, evaluate fit, and prepare materials for your review.</div>
+          <div className="boundary-assist">Apply Pilot helps you discover roles, evaluate fit, and prepare materials for your review.</div>
           <ol>
             {boundaryStages.map(([Icon, label], index) => (
               <li key={label} className={index === 4 ? "is-boundary" : index === 5 ? "is-user" : undefined}>
@@ -42,9 +42,9 @@ export function SafetySection() {
             ))}
           </ol>
           <div className="boundary-lock" aria-hidden="true"><LockKeyhole /></div>
-          <div className="boundary-user-copy">Apply Pilot does not fill or submit the employer form in this release. Review your materials, enter any required information, and personally submit on the employer website.</div>
+          <div className="boundary-user-copy">With the Chrome extension, Apply Pilot can fill the form you open from a job. It never submits. Check every answer, then personally submit on the employer website.</div>
           <div className="boundary-status"><span><UserRound aria-hidden="true" /> Preparation authority · <em>Current</em></span><span><UserRound aria-hidden="true" /> Employer submission · User only</span></div>
-          <figcaption className="sr-only">Apply Pilot assists through review, then leaves employer-form entry and submission to the applicant.</figcaption>
+          <figcaption className="sr-only">Apply Pilot can fill the form the applicant opens, then leaves checking and submission to the applicant.</figcaption>
         </figure>
       </div>
     </section>

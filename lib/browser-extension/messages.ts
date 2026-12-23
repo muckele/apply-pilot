@@ -25,6 +25,17 @@ function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boo
   return actual.length === expected.length && actual.every((key, index) => key === expected[index]);
 }
 
+// How a HIGHLIGHT question is matched to a label on the page: the same words, whatever the spacing,
+// the case or the required mark after them ("*", or Lever's "✱").
+export function questionKey(text: string | null | undefined): string {
+  return (text ?? "")
+    .normalize("NFKC")
+    .replace(/\s+/g, " ")
+    .replace(/(?:\s*[*✱])+\s*$/u, "")
+    .trim()
+    .toLowerCase();
+}
+
 export function parseFillCommand(value: unknown): FillCommand | null {
   if (!isRecord(value) || value.channel !== FILL_CHANNEL) return null;
   switch (value.command) {
@@ -77,7 +88,8 @@ export type PanelRequest =
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "SET_APP_ORIGIN"; appOrigin: string }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "CAPTURE_JOB"; job: Record<string, unknown> }>
   | Readonly<{ channel: typeof PANEL_CHANNEL; request: "TAB_STATE"; tabId: number }>
-  | Readonly<{ channel: typeof PANEL_CHANNEL; request: "COMPLETE"; tabId: number }>;
+  // armedAt names the Apply press the panel showed when the user pressed Yes.
+  | Readonly<{ channel: typeof PANEL_CHANNEL; request: "COMPLETE"; tabId: number; armedAt: number }>;
 
 export function parsePanelRequest(value: unknown): PanelRequest | null {
   if (!isRecord(value) || value.channel !== PANEL_CHANNEL || typeof value.request !== "string") return null;
@@ -93,8 +105,12 @@ export function parsePanelRequest(value: unknown): PanelRequest | null {
     case "CAPTURE_JOB":
       return exactKeys(value, ["channel", "request", "job"]) && isRecord(value.job) ? value as PanelRequest : null;
     case "TAB_STATE":
-    case "COMPLETE":
       return exactKeys(value, ["channel", "request", "tabId"]) && validTab ? value as PanelRequest : null;
+    case "COMPLETE":
+      return exactKeys(value, ["channel", "request", "tabId", "armedAt"]) && validTab &&
+        typeof value.armedAt === "number" && Number.isSafeInteger(value.armedAt) && value.armedAt > 0
+        ? value as PanelRequest
+        : null;
     default:
       return null;
   }

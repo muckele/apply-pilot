@@ -1,6 +1,8 @@
 import {
   APPLICATION_RUN_FILL_SCOPE,
-  createBrowserCaptureToken
+  createBrowserCaptureToken,
+  hashBrowserToken,
+  type ResolveBrowserTokenDependencies
 } from "@/lib/security/browser-capture-token";
 
 // The Apply Pilot extension signs in from the browser's own Apply Pilot session: no codes, no
@@ -13,9 +15,9 @@ export const EXTENSION_TOKEN_SCOPES = ["JOB_CAPTURE", APPLICATION_RUN_FILL_SCOPE
 export const EXTENSION_TOKEN_TTL_MS = 8 * 60 * 60 * 1000;
 export const MAX_ACTIVE_EXTENSION_TOKENS = 3;
 
-// Derived from the public `key` in browser-extension/manifest.json (a test checks it), so the
-// unpacked self-beta keeps one ID on every machine. The Chrome Web Store ID (QA-6) is added
-// through APPLY_PILOT_EXTENSION_IDS.
+// Derived from the public `key` in browser-extension/manifest.json (a test checks it), so a copy
+// installed by hand keeps one ID on every machine. The Chrome Web Store gives its copy another
+// ID, added through APPLY_PILOT_EXTENSION_IDS before anyone can sign in from it.
 export const UNPACKED_EXTENSION_ID = "pjhmhcgokpjogapiojdkeiljjifecnhd";
 
 const EXTENSION_ID_PATTERN = /^[a-p]{32}$/;
@@ -137,4 +139,33 @@ export async function mintExtensionSessionToken(
   });
 
   return { token: generated.token, expiresAt, tokenId: created.id };
+}
+
+// How long a token must still have left for a sign-in to keep it rather than mint a new one.
+export const KEEP_TOKEN_MIN_REMAINING_MS = 15 * 60 * 1000;
+
+// A sign-in that presents the token this browser already holds keeps it, when it is the signed-in
+// account's own live extension token with time left. Minting another would retire the account's
+// oldest beyond three, signing its other browsers out. A token from another account, a revoked or
+// nearly expired one, or a Settings token (never APPLICATION_RUN_FILL) is not kept: a new one is minted.
+export async function keptExtensionTokenExpiry(
+  dependencies: Readonly<{ prismaClient: ResolveBrowserTokenDependencies["prismaClient"]; now(): Date }>,
+  token: string,
+  userId: string
+): Promise<Date | null> {
+  const record = await dependencies.prismaClient.browserCaptureToken.findUnique({
+    where: { tokenHash: hashBrowserToken(token) },
+    include: { user: { select: { email: true } } }
+  });
+  if (
+    !record ||
+    record.userId !== userId ||
+    record.revokedAt ||
+    !record.expiresAt ||
+    !record.scopes.includes(APPLICATION_RUN_FILL_SCOPE) ||
+    record.expiresAt.getTime() - dependencies.now().getTime() < KEEP_TOKEN_MIN_REMAINING_MS
+  ) {
+    return null;
+  }
+  return record.expiresAt;
 }

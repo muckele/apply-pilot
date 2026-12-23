@@ -7,7 +7,8 @@ import {
   isFromOwnExtensionPage,
   isFromOwnServiceWorker,
   parseFillCommand,
-  parsePanelRequest
+  parsePanelRequest,
+  questionKey
 } from "@/lib/browser-extension/messages";
 
 const ID = "pjhmhcgokpjogapiojdkeiljjifecnhd";
@@ -47,7 +48,14 @@ test("fill commands have exact shapes", () => {
 
 test("panel requests have exact shapes", () => {
   assert.ok(parsePanelRequest({ channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: 7 }));
+  // Yes names the Apply press the panel showed.
+  assert.ok(parsePanelRequest({ channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: 1_766_400_000_000 }));
   for (const bad of [
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7 },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: null },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: "1766400000000" },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: 0 },
+    { channel: PANEL_CHANNEL, request: "COMPLETE", tabId: 7, armedAt: 1.5 },
     { channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: -1 },
     { channel: PANEL_CHANNEL, request: "TAB_STATE", tabId: "7" },
     // QA-5: the panel no longer approves answers one by one.
@@ -58,4 +66,12 @@ test("panel requests have exact shapes", () => {
   ]) {
     assert.equal(parsePanelRequest(bad), null, JSON.stringify(bad));
   }
+});
+
+test("a question matches its label whichever required mark the form puts after it", () => {
+  for (const label of ["Full name", "Full name*", "Full  name *", " Full name\n ✱ ", "Full name✱", "FULL NAME ＊"]) {
+    assert.equal(questionKey(label), "full name", JSON.stringify(label));
+  }
+  assert.equal(questionKey("Rate 5* hotels"), "rate 5* hotels", "only a mark at the end");
+  assert.equal(questionKey(null), "");
 });
