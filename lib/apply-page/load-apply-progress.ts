@@ -61,6 +61,7 @@ export function applyProgressInputFromFacts(facts: ApplyProgressFacts): ApplyPro
     run: facts.run ? { state: facts.run.state, companionState: null } : null,
     runOutOfDate: facts.runOutOfDate,
     siteSupported: isSupportedApplicationHost(facts.applyHost ?? ""),
+    applyHost: facts.applyHost ?? "",
     applied: facts.application ? !NOT_APPLIED_STATUSES.has(facts.application.status) : false
   };
 }

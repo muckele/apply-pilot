@@ -1,5 +1,6 @@
 import { APPLY_PAGE_GONE } from "@/lib/apply-page/apply-page-check";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
+import { comingSoonPlatform } from "@/lib/browser-extension/coming-soon-platforms";
 
 // The Apply page's guide is the one-press flow (Quick Apply, D039): press Apply, the extension
 // fills the form, the user checks it and presses the employer's Submit. The companion's ten-step
@@ -41,6 +42,8 @@ export type ApplyProgressInput = {
   applyPageGone?: boolean;
   /** False when the employer's form is on a site the extension can't fill, so nothing promises it will. */
   siteSupported?: boolean;
+  /** The employer form's host, so step 5 can name a site that's coming soon (Workday, iCIMS, Taleo). */
+  applyHost?: string;
   applied: boolean;
 };
 
@@ -65,6 +68,14 @@ const NOW_TEXT: Record<ApplyStepNumber, string> = {
 const CANT_FILL_NOW =
   "Apply Pilot can't fill this site yet. Press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.";
 
+// A site on the roadmap: say which one, that it's coming, and to apply directly for now.
+function cantFillNow(applyHost: string | undefined): string {
+  const platform = comingSoonPlatform(applyHost);
+  return platform
+    ? `Apply Pilot can't fill ${platform} forms yet. ${platform} is coming soon, so apply directly for now: press Apply to open the employer's form, copy your answers from Apply on my own, then press the employer's Submit.`
+    : CANT_FILL_NOW;
+}
+
 // Step 5's status line, as the run moves while the user is in the employer's tab.
 const FILLING_NOW = "Apply Pilot is filling the employer's form in the other tab.";
 const FILLED_NOW = "Filled. Check the form in the other tab, finish anything left, then press the employer's Submit yourself.";
@@ -83,10 +94,10 @@ const PREPARED_STATES: ReadonlySet<string> = new Set([
   "COMPLETED_BY_USER"
 ]);
 
-function applyStepNow(run: NonNullable<ApplyProgressInput["run"]>, siteSupported: boolean): string {
+function applyStepNow(run: NonNullable<ApplyProgressInput["run"]>, siteSupported: boolean, applyHost?: string): string {
   if (run.state === "READY_FOR_USER_SUBMISSION" || run.companionState === "HUMAN_ONLY") return FILLED_NOW;
   if (run.state === "FILLING") return FILLING_NOW;
-  return siteSupported ? NOW_TEXT[5] : CANT_FILL_NOW;
+  return siteSupported ? NOW_TEXT[5] : cantFillNow(applyHost);
 }
 
 // A prepared run waiting for Apply whose documents changed since: back to step 4 to prepare again.
@@ -140,7 +151,7 @@ export function deriveApplyProgress(input: ApplyProgressInput): ApplyProgress {
           : current === 4 && preparedButOutOfDate(input)
             ? OUT_OF_DATE_NOW
           : current === 5 && input.run
-            ? applyStepNow(input.run, input.siteSupported ?? true)
+            ? applyStepNow(input.run, input.siteSupported ?? true, input.applyHost)
             : current === 1 && input.matchOutOfDate
               ? UPDATE_MATCH_NOW
               : NOW_TEXT[current],

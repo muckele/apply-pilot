@@ -1009,6 +1009,16 @@ test("on any other site, step 5 says it can't be filled yet and points to the an
   });
 });
 
+test("on a Workday site, step 5 says Workday is coming soon and to apply directly for now", async () => {
+  await withPage({ prepare: runOn("acme.wd5.myworkdayjobs.com"), applyHref: APPLY_HREF }, async (harness) => {
+    const step5 = harness.container.querySelector("#step-5")!;
+    const note = step5.querySelector("[data-site-not-supported]")?.textContent ?? "";
+    assert.match(note, /can't fill Workday forms yet\. Workday is coming soon, so apply directly for now\./u);
+    assert.match(note, /ready to copy/u);
+    assert.doesNotMatch(step5.textContent ?? "", /fills itself|Gemini|Get the extension/u);
+  });
+});
+
 test("the job's host decides whether the guide promises a filled form", () => {
   const facts = {
     hasMasterResume: true, estimateBasis: "REVIEWED_EVIDENCE" as const,

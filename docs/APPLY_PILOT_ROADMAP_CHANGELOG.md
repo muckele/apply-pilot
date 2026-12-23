@@ -1,5 +1,11 @@
 # Apply Pilot — Roadmap Change Log
 
+## 2026-12-22 — Beta scope for the January 4, 2027 launch
+
+- Owner decision (Mathew): the beta fills Greenhouse, Lever and Ashby only. On any other site Apply Pilot says it can't fill the form yet and to apply directly for now; Workday, iCIMS and Taleo get a named "coming soon" note on the Apply page.
+- Next platforms, in order: Workday, iCIMS, Taleo (and Oracle Recruiting Cloud as Taleo's successor). Research and approach: `docs/NEXT_PLATFORMS_WORKDAY_ICIMS_TALEO.md`. No implementation yet.
+- The 50-run beta test plan, including company careers pages that embed a supported form and unsupported-site checks: `docs/BETA_TEST_PLAN_2027-01.md`.
+
 ## 2026-09-24 — PR #11 state reconciliation (no strategy change)
 
 - Reused the approved Web-first v2 roadmap as the single canonical strategy on a local branch based on PR #11 main (`4644e4f`); the released root file had still shown the older Private MVP backlog.

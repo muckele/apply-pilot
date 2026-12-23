@@ -212,7 +212,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
         ) : prepare.run && runState !== null && BROWSER_RUN_STATES.has(runState) ? (
           <>
             {applyHref ? (
-              <ApplyButton href={applyHref} jobId={jobId} siteSupported={prepare.siteSupported} onOpened={() => setApplyPressed(true)} />
+              <ApplyButton href={applyHref} jobId={jobId} siteSupported={prepare.siteSupported} applyHost={prepare.applyHost} onOpened={() => setApplyPressed(true)} />
             ) : runsLocally ? (
               <BrowserStep appOrigin={appOrigin} runId={prepare.run.id} />
             ) : (

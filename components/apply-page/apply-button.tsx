@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { recordApplicationOpened } from "@/components/apply-kit/apply-return-card";
 import { APPLY_SENDS_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
+import { comingSoonPlatform } from "@/lib/browser-extension/coming-soon-platforms";
 
 // A second press opens a second tab, which can only say the form is already being filled.
 const PRESS_AGAIN_AFTER_MS = 5_000;
@@ -13,7 +14,8 @@ const PRESS_AGAIN_AFTER_MS = 5_000;
  * ticketed /apply-go link. With the Apply Pilot extension the form fills itself there, on the sites
  * it supports; otherwise the copy-and-paste answers open below. Nothing is ever submitted for you.
  */
-export function ApplyButton({ href, jobId, siteSupported = true, onOpened }: { href: string; jobId: string; siteSupported?: boolean; onOpened: () => void }) {
+export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "", onOpened }: { href: string; jobId: string; siteSupported?: boolean; applyHost?: string; onOpened: () => void }) {
+  const comingSoon = siteSupported ? null : comingSoonPlatform(applyHost);
   const [opening, setOpening] = useState(false);
   useEffect(() => {
     if (!opening) return;
@@ -59,9 +61,12 @@ export function ApplyButton({ href, jobId, siteSupported = true, onOpened }: { h
           </p>
         </>
       ) : (
-        <p className="job-card-copy">
-          Apply Pilot can&apos;t fill this site yet. The employer&apos;s form opens in a new tab, and your answers are
-          ready to copy below, under &ldquo;Apply on my own&rdquo;. Press the employer&apos;s Submit yourself.
+        <p className="job-card-copy" data-site-not-supported>
+          {comingSoon
+            ? <>Apply Pilot can&apos;t fill {comingSoon} forms yet. {comingSoon} is coming soon, so apply directly for now.</>
+            : <>Apply Pilot can&apos;t fill this site yet.</>}{" "}
+          The employer&apos;s form opens in a new tab, and your answers are ready to copy below, under &ldquo;Apply on
+          my own&rdquo;. Press the employer&apos;s Submit yourself.
         </p>
       )}
     </div>
