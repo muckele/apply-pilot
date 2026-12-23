@@ -33,14 +33,19 @@ export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "",
   const comingSoon = siteSupported ? null : comingSoonPlatform(applyHost);
   const [opening, setOpening] = useState(false);
   const [explaining, setExplaining] = useState(false);
-  const okRef = useRef<HTMLButtonElement>(null);
+  const okRef = useRef<HTMLAnchorElement>(null);
+  const linkRef = useRef<HTMLAnchorElement>(null);
+  const wasExplaining = useRef(false);
   useEffect(() => {
     if (!opening) return;
     const timer = setTimeout(() => setOpening(false), PRESS_AGAIN_AFTER_MS);
     return () => clearTimeout(timer);
   }, [opening]);
+  // Focus moves to OK when the note opens, and back to Apply Now when it closes.
   useEffect(() => {
     if (explaining) okRef.current?.focus();
+    else if (wasExplaining.current) linkRef.current?.focus();
+    wasExplaining.current = explaining;
   }, [explaining]);
 
   const opened = () => {
@@ -52,6 +57,7 @@ export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "",
   const onLinkClick = (event: React.MouseEvent<HTMLAnchorElement>) => {
     if (opening || explaining) {
       event.preventDefault();
+      if (explaining) okRef.current?.focus();
       return;
     }
     if (siteSupported && shouldShowApplyNowExplainer(browserStorage())) {
@@ -62,11 +68,10 @@ export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "",
     opened();
   };
 
-  // OK is a press of its own, so the browser lets it open the new tab.
+  // OK is itself a link to the form, so the browser opens the new tab as for any link press.
   const onOk = () => {
     recordApplyNowExplainerShown(browserStorage());
     setExplaining(false);
-    window.open(href, "_blank", "noopener,noreferrer");
     opened();
   };
 
@@ -74,6 +79,7 @@ export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "",
     <div className="space-y-3" data-apply-button>
       {siteSupported ? (
         <a
+          ref={linkRef}
           href={href}
           target="_blank"
           rel="noopener noreferrer"
@@ -88,7 +94,6 @@ export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "",
       {explaining ? (
         <div
           role="dialog"
-          aria-modal="true"
           aria-labelledby="apply-now-explainer-title"
           aria-describedby="apply-now-explainer-body"
           className="job-card space-y-3 rounded-lg border p-4"
@@ -99,15 +104,17 @@ export function ApplyButton({ href, jobId, siteSupported = true, applyHost = "",
         >
           <h3 id="apply-now-explainer-title" className="text-sm font-semibold">{APPLY_NOW_EXPLAINER.title}</h3>
           <p id="apply-now-explainer-body" className="job-card-copy">{APPLY_NOW_EXPLAINER.body}</p>
-          <button
+          <a
             ref={okRef}
-            type="button"
+            href={href}
+            target="_blank"
+            rel="noopener noreferrer"
             className="product-primary-action inline-flex min-h-11 items-center justify-center rounded-lg border px-4 py-2 text-sm font-semibold"
             onClick={onOk}
             data-apply-now-ok
           >
             {APPLY_NOW_EXPLAINER.ok}
-          </button>
+          </a>
         </div>
       ) : null}
       {siteSupported ? (

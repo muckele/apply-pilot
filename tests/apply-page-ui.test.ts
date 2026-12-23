@@ -779,7 +779,7 @@ test("a saved empty review whose re-score failed keeps a way on: step 2's own Up
 
 test("step 5 waits for Prepare, then shows the start command for the prepared run", async () => {
   await withPage({}, async (harness) => {
-    assert.match(harness.container.querySelector("#step-5")?.textContent ?? "", /After Prepare, press Apply here\./u);
+    assert.match(harness.container.querySelector("#step-5")?.textContent ?? "", /After Prepare, you can apply from here\./u);
     assert.equal(harness.container.querySelector("[data-browser-step]"), null);
   });
   const prepared = prepareStateFromFacts({ ...PREPARE_FACTS, run: { id: "clz8w7m9a0004qwer1234tyui", applyHost: "jobs.example.com", state: "READY", blockingReason: null, errorCategory: null } } as never);
@@ -823,7 +823,7 @@ test("step 5 holds Apply back while the prepared run's documents are out of date
     const step5 = harness.container.querySelector("#step-5")!;
     assert.equal(step5.querySelector("[data-apply-link]"), null);
     assert.equal(step5.querySelector("[data-browser-step]"), null);
-    assert.match(step5.textContent ?? "", /Your résumé, cover letter or this job's link changed after Prepare\. Press Prepare again in step 4, then Apply here\./u);
+    assert.match(step5.textContent ?? "", /Your résumé, cover letter or this job's link changed after Prepare\. Press Prepare again in step 4, then come back here\./u);
     assert.equal(harness.container.querySelector("#step-4 [data-prepare-step] .job-button-primary")?.textContent, "Prepare again");
   });
 });
@@ -1072,14 +1072,16 @@ test("the first presses of Apply Now explain what happens; OK opens the form, an
     confirm: () => true
   });
   Object.assign(harness.window.HTMLElement.prototype, { attachEvent() {}, detachEvent() {} });
-  const opened: unknown[][] = [];
-  harness.window.open = ((...args: unknown[]) => { opened.push(args); return null; }) as typeof window.open;
+  const recorded = () => calls.filter((url) => url === "/api/jobs/job-1/apply-return").length;
   try {
     await harness.render(React.createElement(ApplyPage, await pageProps({ prepare: runOn("jobs.ashbyhq.com"), applyHref: APPLY_HREF })));
     const link = () => harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
-    const prevented: boolean[] = [];
+    const presses: { on: string; prevented: boolean }[] = [];
+    // Outside React's root: sees what Apply Now's own handlers decided, then stops jsdom navigating.
     harness.window.document.addEventListener("click", (event) => {
-      if ((event.target as HTMLElement).closest("[data-apply-link]")) prevented.push(event.defaultPrevented);
+      const target = event.target as HTMLElement;
+      const on = target.closest("[data-apply-now-ok]") ? "ok" : target.closest("[data-apply-link]") ? "link" : "other";
+      presses.push({ on, prevented: event.defaultPrevented });
       event.preventDefault();
     });
     for (let press = 1; press <= APPLY_NOW_EXPLAINER_SHOWS; press += 1) {
@@ -1088,40 +1090,53 @@ test("the first presses of Apply Now explain what happens; OK opens the form, an
       assert.ok(dialog, `press ${press} explains first`);
       assert.equal(dialog?.getAttribute("role"), "dialog");
       assert.equal(dialog?.textContent?.includes(APPLY_NOW_EXPLAINER.body), true);
-      assert.equal(prevented.at(-1), true, "the press itself opens nothing");
-      assert.equal(calls.filter((url) => url === "/api/jobs/job-1/apply-return").length, press - 1);
-      const ok = harness.container.querySelector<HTMLButtonElement>("#step-5 [data-apply-now-ok]")!;
+      assert.deepEqual(presses.at(-1), { on: "link", prevented: true }, "the press itself opens nothing");
+      assert.equal(recorded(), press - 1);
+      const ok = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-now-ok]")!;
       assert.equal(ok.textContent, "OK");
+      assert.equal(ok.getAttribute("href"), APPLY_HREF);
+      assert.equal(ok.getAttribute("target"), "_blank");
+      assert.equal(ok.getAttribute("rel"), "noopener noreferrer");
       assert.equal(harness.window.document.activeElement, ok);
+      if (press === 1) {
+        // Apply Now again while the note is open: nothing opens or is recorded, and focus goes to OK.
+        harness.container.querySelector<HTMLElement>("h2")?.focus();
+        await act(async () => { link().click(); });
+        assert.deepEqual(presses.at(-1), { on: "link", prevented: true });
+        assert.equal(recorded(), 0);
+        assert.equal(harness.window.document.activeElement, ok);
+      }
       await act(async () => { ok.click(); });
+      assert.deepEqual(presses.at(-1), { on: "ok", prevented: false }, "OK opens the form as a link");
       assert.equal(harness.container.querySelector("#step-5 [data-apply-now-explainer]"), null);
-      assert.deepEqual(opened.at(-1), [APPLY_HREF, "_blank", "noopener,noreferrer"]);
-      assert.equal(calls.filter((url) => url === "/api/jobs/job-1/apply-return").length, press);
+      assert.equal(harness.window.document.activeElement, link(), "focus goes back to Apply Now");
+      assert.equal(recorded(), press);
       assert.equal(harness.window.localStorage.getItem(APPLY_NOW_EXPLAINER_KEY), String(press));
       // Let the guard against a double press run out before the next press.
       await act(async () => { await new Promise((resolve) => setTimeout(resolve, 5_100)); });
     }
     await act(async () => { link().click(); });
     assert.equal(harness.container.querySelector("#step-5 [data-apply-now-explainer]"), null);
-    assert.equal(prevented.at(-1), false, "the link opens the form itself");
-    assert.equal(opened.length, APPLY_NOW_EXPLAINER_SHOWS);
+    assert.deepEqual(presses.at(-1), { on: "link", prevented: false }, "the link opens the form itself");
+    assert.equal(recorded(), APPLY_NOW_EXPLAINER_SHOWS + 1);
   } finally {
     await harness.close();
   }
 });
 
-test("Escape closes the Apply Now note without opening the form", async () => {
+test("Escape closes the Apply Now note without opening the form, and the next press explains again", async () => {
   await withPage({ prepare: runOn("jobs.lever.co"), applyHref: APPLY_HREF }, async (harness) => {
-    const opened: unknown[] = [];
-    harness.window.open = ((...args: unknown[]) => { opened.push(args); return null; }) as typeof window.open;
     harness.window.document.addEventListener("click", (event) => event.preventDefault());
     const link = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-link]")!;
     await act(async () => { link.click(); });
-    const ok = harness.container.querySelector<HTMLButtonElement>("#step-5 [data-apply-now-ok]")!;
+    const ok = harness.container.querySelector<HTMLAnchorElement>("#step-5 [data-apply-now-ok]")!;
     await act(async () => { ok.dispatchEvent(new harness.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
     assert.equal(harness.container.querySelector("#step-5 [data-apply-now-explainer]"), null);
-    assert.equal(opened.length, 0);
+    assert.equal(harness.window.document.activeElement, link);
+    assert.equal(link.textContent, "Apply Now", "nothing was opened");
     assert.equal(harness.window.localStorage.getItem(APPLY_NOW_EXPLAINER_KEY), null);
+    await act(async () => { link.click(); });
+    assert.ok(harness.container.querySelector("#step-5 [data-apply-now-explainer]"));
   });
 });
 
