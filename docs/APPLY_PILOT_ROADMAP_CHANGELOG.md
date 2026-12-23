@@ -1,5 +1,12 @@
 # Apply Pilot — Roadmap Change Log
 
+## 2026-12-23 — Apply Now button and a first-use explainer
+
+- Step 5's button on Greenhouse, Lever and Ashby jobs now reads "Apply Now" (was "Apply").
+- The first 3 presses of Apply Now show a short note before the employer's form opens: Apply Pilot fills out the application, then you check it and press the employer's Submit yourself. Its one OK button opens the form. The count is kept in the browser; change `APPLY_NOW_EXPLAINER_SHOWS` in `lib/apply-page/apply-now-explainer.ts` to show it more or fewer times.
+- On a site Apply Pilot can't fill, there is no Apply Now: the coming-soon or "can't fill this site yet" note shows, with a plain "Open the employer's form" link so the user can apply directly.
+- The extension's own messages still say "press Apply again"; they change with the next extension update.
+
 ## 2026-12-22 — Beta scope for the January 4, 2027 launch
 
 - Owner decision (Mathew): the beta fills Greenhouse, Lever and Ashby only. On any other site Apply Pilot says it can't fill the form yet and to apply directly for now; Workday, iCIMS and Taleo get a named "coming soon" note on the Apply page.

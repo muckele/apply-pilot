@@ -19,7 +19,7 @@ export default function ExtensionPage() {
   return (
     <PublicTextPage title="Add Apply Pilot to Chrome">
       <p>
-        When you press Apply on a job, the extension fills the employer&apos;s form with your answers, on the job sites
+        When you press Apply Now on a job, the extension fills the employer&apos;s form with your answers, on the job sites
         it supports. You check it and press Submit yourself. It works in Chrome on a computer, not on a phone.
       </p>
       {storeUrl ? (

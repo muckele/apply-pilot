@@ -43,7 +43,7 @@ export function ChromeScreen({ onContinue, controls }: { onContinue: () => void;
     <ScreenFrame
       {...controls}
       question="Add Apply Pilot to Chrome"
-      hint="When you press Apply on a job, the extension fills the employer's form with your answers, on the job sites it supports. You check it and press Submit. It works in Chrome on a computer. You can add it now or later."
+      hint="When you press Apply Now on a job, the extension fills the employer's form with your answers, on the job sites it supports. You check it and press Submit. It works in Chrome on a computer. You can add it now or later."
       primary={{ label: "Continue", onClick: onContinue }}
     >
       <a className="public-button public-button-secondary" href="/extension" target="_blank" rel="noopener noreferrer">

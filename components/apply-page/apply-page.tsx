@@ -208,7 +208,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
         {prepare.applyPageGone ? (
           <p className="job-note">{APPLY_PAGE_GONE} {APPLY_PAGE_GONE_WHY}</p>
         ) : prepare.runOutOfDate && isPreparedAndUnfilled(runState) ? (
-          <p className="job-note">Your résumé, cover letter or this job&apos;s link changed after Prepare. Press Prepare again in step 4, then Apply here.</p>
+          <p className="job-note">Your résumé, cover letter or this job&apos;s link changed after Prepare. Press Prepare again in step 4, then come back here.</p>
         ) : prepare.run && runState !== null && BROWSER_RUN_STATES.has(runState) ? (
           <>
             {applyHref ? (
@@ -226,7 +226,7 @@ export function ApplyPage({ detail, kit, automationAvailable, progress: serverPr
             ) : null}
           </>
         ) : (
-          <p className="job-note">After Prepare, press Apply here.</p>
+          <p className="job-note">After Prepare, you can apply from here.</p>
         )}
         {filled && writtenLimits ? <WrittenLimitsList lines={writtenLimits.lines} /> : null}
       </section>
