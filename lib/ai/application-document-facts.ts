@@ -83,6 +83,148 @@ const actionClauseBoundary = new RegExp(
   "i"
 );
 
+// Follow-up to PR #154, 2026-12-18: a cover letter's truth check counted every part cut off above as
+// evidence on its own, so a letter could say "I managed cash drawers." from the saved line "I never
+// handled refunds and managed cash drawers.", and "I managed vendor orders." from "The store manager
+// set weekly targets and managed vendor orders.". A part that opens with something done has no
+// subject of its own and borrows the one before it, so it stays joined to the part before when that
+// part, after a frame such as "At Northwind Market" or "Previously,", has someone else doing things
+// ("The store manager set…", "Sam set…", "We…"), a "who", "which" or "that" plus a deed the next part
+// could belong to, a clause of someone else's ("while the manager…"), or, before an "and", never or
+// not. ";" always cuts, and a part with a subject of its own ("…, but I managed…") keeps it. The
+// catalog keeps listing the parts, and a résumé keeps the plain cut: its keep rule puts the whole
+// bullet or saved line back when Gemini keeps only part of one.
+const actionClauseCut = new RegExp(`(${actionClauseBoundary.source})`, "i");
+const actionWordSet = new Set<string>(actionWords);
+const DONE_IRREGULAR = new Set(("began bought brought built caught chose cut dealt did drew drove fed flew fought found gave got grew " +
+  "had held hired kept knew led left lent lost made meant met oversaw paid put ran read rode rose sang saw sent set shot sold " +
+  "spent spoke stood struck swept taught told thought took understood went won wore wrote").split(" "));
+const DONE_NOW = new Set(("advise analyze answer assist audit build close coach conduct configure consult create deliver design develop " +
+  "drive ensure forecast guide handle help hire hold identify lead maintain manage monitor negotiate onboard oversee own perform plan " +
+  "prepare present process provide recruit report research review run schedule sell serve ship spearhead support teach test track " +
+  "train translate use work write").split(" "));
+// Being or having is no deed of the applicant's, but after a noun it tells who: "The manager was…".
+const STATE = new Set("was were is are has".split(" "));
+// Listed: "Kelly set…" and "kelly set…" open with a name, not an adverb. After the cut, where no
+// name stands, any word in -ly is an adverb: "and quickly reduced costs".
+const ADVERB_WORDS = ("also then later personally directly successfully previously once never always often recently initially " +
+  "originally eventually frequently regularly consistently routinely currently primarily independently additionally ultimately " +
+  "notably finally subsequently meanwhile quickly effectively actively proactively rapidly swiftly closely jointly solely partly " +
+  "largely mostly mainly fully nearly significantly dramatically reliably continuously voluntarily informally formally newly " +
+  "briefly temporarily permanently annually weekly daily monthly").split(" ");
+const ADVERB_SET = new Set(ADVERB_WORDS);
+function stripAdverbs(text: string, anyLy = false) {
+  for (let match = /^(\S+)\s+/u.exec(text); match; match = /^(\S+)\s+/u.exec(text)) {
+    const word = match[1]!.toLocaleLowerCase();
+    if (!ADVERB_SET.has(word) && !(anyLy && /^\p{L}+ly$/u.test(word))) break;
+    text = text.slice(match[0].length);
+  }
+  return text;
+}
+// "At Northwind Market, ", "When I started, ", "Previously, ": a frame up to its comma. Only a
+// "when", "after" or "because" frame holds an I: "At Tailspin I repaired pumps, and…" is no frame.
+const FRAME_COMMA = new RegExp("^(?:(?:when|once|while|after|before|since|as|until|because|although|though|if)\\b[^,]{0,60}|" +
+  "(?:at|in|for|during|with|without|from|on|over|across|by|throughout|under|this|last|each|every|early|later|today|then)\\b(?:(?!\\bI\\b)[^,]){0,60}|" +
+  `(?:${ADVERB_WORDS.join("|")})),\\s*`, "iu");
+// "Operations: ", "(Contract) ": a label in front, but not "(My manager) set…".
+const LABEL = /^(?:[^:()]{1,30}:\s+|\((?![^)]*\b(?:my|our|his|her|their|the|we|he|she|they|manager|lead|boss|supervisor|team|owner|director)\b)[^)]{1,30}\)\s*)/iu;
+// "At Northwind Market I ", "This year the manager ": a frame without a comma, up to its subject.
+const FRAME_WORDS = new Set("at in for during as while with since from after before on over across by throughout under this last each every early later".split(" "));
+const FRAME_BEFORE_SUBJECT = /^(\p{L}+)\s[^,]{1,40}?\s(?=(?:I|[Tt]he|[Aa]n?|[Mm]y|[Oo]ur|[Hh]is|[Hh]er|[Tt]heir|[Ww]e|[Hh]e|[Ss]he|[Tt]hey)\b)/u;
+// "Together with Sam, I…", "With my manager I…", "Sam & I…": done together, so not the applicant's
+// alone; "With my team of 5, I launched…" and "With the manager out, I…" are frames.
+const SHARED = /^(?:together\s+with|along\s+with|alongside|jointly\s+with|with\s+(?:my|our|his|her|their)\s+(?:\p{L}+\s+)?(?:manager|lead|boss|supervisor|colleague|co-?worker|partner|peer|director|owner|team|teammate|staff|buyer|founder|ceo|cto|vp)s?\s+I\b)/iu;
+const SHARED_I = /^(?:[^,]{1,40}\s)?(?:and|&)\s+I\b|^I\s+(?:and|&)\s/u;
+const SOMEONE = new Set("we he she they it you everyone everybody someone somebody nobody".split(" "));
+// "Marketing set…": a department, not a deed, when something done follows it.
+const DEPARTMENTS = new Set(("marketing purchasing engineering accounting shipping receiving billing recruiting training planning " +
+  "merchandising manufacturing consulting staffing nursing housekeeping catering banking lending underwriting").split(" "));
+const SUBORDINATE = /\b(?:while|when|whereas|because|although|though|until|after|before|since|as|if|where)\s+([^,;]+)/iu;
+const DETERMINERS = new Set("the a an my our his her their its this these those".split(" "));
+const PREPOSITIONS = new Set("of for to in on at by with from into over under across about".split(" "));
+const NEGATION = /\b(?:never|not|neither|nor|hardly|rarely|seldom|barely|cannot)\b|\bno\s+longer\b|n['’]t\b|\b(?:did|was|were|is|are|do|does|could|would|should|has|have|had|ca|wo)nt\b/iu;
+// "Never missed a quota" and "didn't miss a shift" tell of work, as lib/ai/must-have-lines.ts reads them too.
+const NEVER_FAILED = /(?:\bnever|\bnot|n['’]?t)\s+(?:once\s+|yet\s+|ever\s+)?(?:miss|missed|lose|lost|fail|failed|fell\s+short|drop(?:ped)?\s+below)\b/giu;
+// The words of a part, in order; a number keeps its place as "#".
+function wordsOf(text: string) {
+  return text.split(/\s+/u).filter(Boolean)
+    .map((word) => word.toLocaleLowerCase().replace(/^[^\p{L}]+|[^\p{L}'’-]+$/gu, "") || (/\p{N}/u.test(word) ? "#" : ""))
+    .filter(Boolean);
+}
+function isPast(word: string) {
+  return DONE_IRREGULAR.has(word) || /^\p{L}{3,}ed$/u.test(word);
+}
+function isListedDeed(word: string) {
+  return actionWordSet.has(word) || DONE_IRREGULAR.has(word) || DONE_NOW.has(word) || actionWordSet.has(`${word}d`) || actionWordSet.has(`${word}ed`);
+}
+function isDeed(word: string) {
+  return isListedDeed(word) || /^\p{L}{3,}(?:ed|ing)$/u.test(word);
+}
+// "Managed cash drawers", "then reduced shrink": a part that opens with something done, not with I.
+function opensWithDeed(part: string) {
+  return isDeed(wordsOf(stripAdverbs(part.trim(), true))[0] ?? "");
+}
+// "The store manager set…", "Leadership set…", "Marketing set…", "We…": someone else does what the
+// part before says, or does it with the applicant.
+function opensWithSomeoneElse(part: string) {
+  let text = part.trim(), before;
+  do {
+    before = text;
+    if (SHARED.test(text)) return true;
+    text = stripAdverbs(text.replace(LABEL, "").replace(FRAME_COMMA, "")).trim();
+    const frame = FRAME_BEFORE_SUBJECT.exec(text);
+    if (frame && FRAME_WORDS.has(frame[1]!.toLocaleLowerCase())) text = text.slice(frame[0].length);
+  } while (text !== before);
+  if (SHARED_I.test(text)) return true;
+  const words = wordsOf(text);
+  const first = words[0] ?? "";
+  if (/^i(?:['’](?:ve|m|d|ll))?$/u.test(first)) return false;
+  // "Marketing set…", "Alfred was…": a name, not a deed; "Recovered lost revenue" is a deed.
+  const next = words[1] ?? "";
+  const named = !isListedDeed(first) && (STATE.has(next) || (DEPARTMENTS.has(first) && isPast(next)));
+  if (isDeed(first) && !named) return false;
+  return SOMEONE.has(first) || doneBeforeI(words, 1);
+}
+// Something done in these words before any I: "manager set", "manager was", but "cashier I
+// handled", not an -ed word after "the" or "for" ("the redesigned checkout"), and not inside a
+// "that" clause ("a store that has 40 staff"), which hasRelative reads.
+function doneBeforeI(words: readonly string[], from: number) {
+  for (let index = from; index < Math.min(words.length, from + 8); index++) {
+    const word = words[index]!, previous = words[index - 1] ?? "";
+    if (word === "i" || word === "that" || word === "which" || word === "who") return false;
+    if (STATE.has(word) || (isPast(word) && !DETERMINERS.has(previous) && !PREPOSITIONS.has(previous))) return true;
+  }
+  return false;
+}
+// "…while the manager approved budgets": a clause of someone else's that the next part could continue.
+function hasSomeoneElseClause(text: string) {
+  return text.split(/(?=\b(?:while|when|whereas|because|although|though|until|after|before|since|as|if|where)\b)/iu).some((piece) => {
+    const words = wordsOf(SUBORDINATE.exec(piece)?.[1] ?? "");
+    return SOMEONE.has(words[0] ?? "") || (DETERMINERS.has(words[0] ?? "") && doneBeforeI(words, 1));
+  });
+}
+// "who", "which", "whose", and "that" before a deed ("dashboards that tracked sales"), not "that account".
+function hasRelative(text: string) {
+  return /\b(?:who|whom|whose|which)\b/iu.test(text) ||
+    [...text.matchAll(/\bthat\s+(\S+)/giu)].some((match) => isDeed(wordsOf(match[1]!)[0] ?? ""));
+}
+function cutsApart(before: string, separator: string, after: string) {
+  if (separator.includes(";") || !opensWithDeed(after)) return true;
+  if (opensWithSomeoneElse(before) || hasRelative(before) || hasSomeoneElseClause(before)) return false;
+  return !(/\band\b/iu.test(separator) && NEGATION.test(before.replace(NEVER_FAILED, " ")));
+}
+// One sentence of a source, cut into the parts the truth check accepts as evidence on their own.
+export function applicationDocumentClauses(sentence: string) {
+  const pieces = sentence.split(actionClauseCut);
+  const clauses = [pieces[0] ?? ""];
+  for (let index = 1; index < pieces.length; index += 2) {
+    const separator = pieces[index]!, next = pieces[index + 1] ?? "";
+    if (cutsApart(clauses[clauses.length - 1]!, separator, next)) clauses.push(next);
+    else clauses[clauses.length - 1] += separator + next;
+  }
+  return clauses;
+}
+
 function comparable(value: string) {
   return value.trim().replace(/\s+/g, " ").toLocaleLowerCase();
 }
