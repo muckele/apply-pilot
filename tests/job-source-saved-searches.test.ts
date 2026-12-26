@@ -130,6 +130,27 @@ test("TheirStack searches at most 3 saved titles a run, or JOB_SOURCE_SYNC_MAX_Q
   assert.deepEqual(state.searched, ["One", "Two"]);
 });
 
+test("the run's job limit is split across the searches, so the total stays the same", async (t) => {
+  const limits: Array<number | undefined> = [];
+  setup(t, "THEIRSTACK", { targetSearches: ["One", "Two", "Three"] });
+  stub(t, getJobSourceProvider("THEIRSTACK"), "searchJobs", async (criteria: JobSearchCriteria) => {
+    limits.push(criteria.limit);
+    return [];
+  });
+  const source = makeSource("THEIRSTACK", "TheirStack API");
+
+  await runJobSourceSync({ userId: "user-1", source, profile: null, options: { limit: 15 } });
+  assert.deepEqual(limits, [5, 5, 5]);
+
+  limits.length = 0;
+  await runJobSourceSync({ userId: "user-1", source, profile: null });
+  assert.deepEqual(limits, [9, 9, 9], "the default limit of 25 rounds up per search");
+
+  limits.length = 0;
+  await runJobSourceSync({ userId: "user-1", source: makeSource("THEIRSTACK", "TheirStack API", "sales engineer"), profile: null, options: { limit: 15 } });
+  assert.deepEqual(limits, [15], "one search keeps the whole limit");
+});
+
 test("Google Jobs keeps its cap on searches per run", async (t) => {
   setEnv(t, "SERPAPI_MAX_QUERIES_PER_RUN", undefined);
   const titles = ["One", "Two", "Three", "Four", "Five"];
@@ -201,6 +222,7 @@ test("testing a source uses the first saved title, and explains when there is no
 
   stub(t, prisma.jobDiscoveryPreference, "findUnique", async () => ({ targetSearches: [] }));
   await assert.rejects(testJobSource(makeSource("THEIRSTACK", "TheirStack API")), {
+    name: "PublicApiError",
     message: NO_SAVED_SEARCHES_MESSAGE
   });
   assert.equal(state.searched.length, 1);

@@ -94,7 +94,7 @@ Open `http://localhost:3000/dashboard`.
 - `THEIRSTACK_POSTED_MAX_AGE_DAYS`: date freshness window for TheirStack results.
 - `SERPAPI_API_KEY`: optional SerpApi key for Google Jobs API discovery.
 - `SERPAPI_MAX_QUERIES_PER_RUN`: caps paid SerpApi searches per discovery run, default `3`.
-- `JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN`: caps how many saved job titles one sync searches for a TheirStack, Remotive, Adzuna or USAJOBS source with no default search, default `3`. SerpApi syncs use `SERPAPI_MAX_QUERIES_PER_RUN`.
+- `JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN`: caps how many saved job titles one sync searches for a TheirStack, Remotive, Adzuna or USAJOBS source with no default search, default `3`. SerpApi syncs use `SERPAPI_MAX_QUERIES_PER_RUN`. The sync's job limit is split across those searches, so the total returned stays the same.
 - `JOB_SOURCE_MAX_POSTED_AGE_DAYS`: pre-import freshness window for dated postings, default `30`.
 - `JOB_SOURCE_REMOTIVE_ENABLED` / `JOB_SOURCE_ADZUNA_ENABLED`: compliance gates for Remotive and Adzuna discovery, default `false`. See MVP Bible §6 before turning either on.
 - `CRON_SECRET`: bearer token required by the scheduled job-discovery route.

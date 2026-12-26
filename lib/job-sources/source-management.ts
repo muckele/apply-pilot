@@ -1,5 +1,6 @@
 import type { JobSource, UserProfile } from "@prisma/client";
 
+import { PublicApiError } from "@/lib/api-errors";
 import { getJobSourceProvider } from "@/lib/job-sources";
 import {
   importJobsFromSource,
@@ -55,8 +56,9 @@ export const NO_SAVED_SEARCHES_MESSAGE =
  * neither searches the person's saved job titles (their target searches, else their preferred
  * roles), the same titles automated discovery uses. Each run searches at most a few of them
  * (SERPAPI_MAX_QUERIES_PER_RUN for SerpApi, JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN for the other
- * paid or rate-limited APIs, 3 by default) so a daily sync can't multiply what it spends. An empty
- * list means there is nothing to search.
+ * paid or rate-limited APIs, 3 by default), and runJobSourceSync splits the run's job limit
+ * across them (rounded up), so a sync returns about as many jobs as one search did. An empty list
+ * means there is nothing to search.
  */
 export async function resolveSourceSearches(
   source: JobSource,
@@ -110,7 +112,7 @@ export async function testJobSource(source: JobSource, options: SourceRunOptions
 
   const [query] = await resolveSourceSearches(source, options);
   if (isQueryDrivenSourceType(source.type) && !query) {
-    throw new Error(NO_SAVED_SEARCHES_MESSAGE);
+    throw new PublicApiError(NO_SAVED_SEARCHES_MESSAGE, 400);
   }
 
   const rawJobs = await provider.searchJobs(buildCriteriaFromSource(source, { ...options, query, limit: 1 }));
@@ -174,9 +176,11 @@ export async function runJobSourceSync({
       };
     }
 
-    // One shared dedupe index, so a posting found by two searches is imported once. A failed
-    // search doesn't throw away the others: the run keeps what they found and notes the failure.
-    // Only when every search fails does the run fail.
+    // The run's job limit is shared across its searches, so several saved titles cost about as many
+    // paid results as one search did. One shared dedupe index, so a posting found by two searches is
+    // imported once. A failed search doesn't throw away the others: the run keeps what they found
+    // and notes the failure. Only when every search fails does the run fail.
+    const limitPerSearch = Math.max(1, Math.ceil((options.limit ?? 25) / searches.length));
     const index = createRunDedupeIndex();
     const results = [];
     const failures: Array<{ query: string | undefined; error: unknown }> = [];
@@ -186,7 +190,7 @@ export async function runJobSourceSync({
           await importJobsFromSource({
             userId,
             source,
-            criteria: buildCriteriaFromSource(source, { ...options, query }),
+            criteria: buildCriteriaFromSource(source, { ...options, query, limit: limitPerSearch }),
             profile: syncProfile,
             index
           })
