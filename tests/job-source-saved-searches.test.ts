@@ -1,0 +1,194 @@
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import type { AISettings, JobSource, JobSourceType } from "@prisma/client";
+
+import { getJobSourceProvider } from "@/lib/job-sources";
+import {
+  NO_SAVED_SEARCHES_MESSAGE,
+  runJobSourceSync,
+  testJobSource
+} from "@/lib/job-sources/source-management";
+import { buildCriteriaFromSource } from "@/lib/job-sources/source-policy";
+import type { JobSearchCriteria } from "@/lib/job-sources/types";
+import { prisma } from "@/lib/prisma";
+
+function stub(t: TestContext, owner: object, name: string, replacement: unknown) {
+  const methods = owner as Record<string, unknown>;
+  const original = methods[name];
+  methods[name] = replacement;
+  t.after(() => { methods[name] = original; });
+}
+
+function setEnv(t: TestContext, name: string, value: string | undefined) {
+  const prior = process.env[name];
+  t.after(() => { if (prior === undefined) delete process.env[name]; else process.env[name] = prior; });
+  if (value === undefined) delete process.env[name]; else process.env[name] = value;
+}
+
+function makeSource(type: JobSourceType, name: string, boardToken: string | null = null) {
+  return {
+    id: "source-1",
+    userId: "user-1",
+    name,
+    type,
+    baseUrl: null,
+    boardToken,
+    allowlisted: true,
+    robotsChecked: true,
+    lastSyncedAt: null,
+    lastSyncStatus: null,
+    lastSyncError: null,
+    syncEnabled: true,
+    notes: null,
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-01-01T00:00:00.000Z")
+  } as JobSource;
+}
+
+/**
+ * Stubs the database and the provider so a sync runs offline. The provider returns no jobs, so
+ * these tests only watch which searches are made and what the source row records.
+ */
+function setup(
+  t: TestContext,
+  type: JobSourceType,
+  saved: { targetSearches?: string[] | null; preferredRoles?: string[] | null }
+) {
+  setEnv(t, "AI_ENABLED", "false");
+  setEnv(t, "AI_MOCK_MODE", "false");
+  const searched: Array<string | undefined> = [];
+  const sourceUpdates: Array<Record<string, unknown>> = [];
+  stub(t, getJobSourceProvider(type), "searchJobs", async (criteria: JobSearchCriteria) => {
+    searched.push(criteria.query);
+    return [];
+  });
+  stub(t, prisma.jobDiscoveryPreference, "findUnique", async () =>
+    saved.targetSearches === null || saved.targetSearches === undefined
+      ? null
+      : { targetSearches: saved.targetSearches }
+  );
+  stub(t, prisma.userProfile, "findUnique", async () =>
+    saved.preferredRoles === null || saved.preferredRoles === undefined
+      ? null
+      : { preferredRoles: saved.preferredRoles }
+  );
+  stub(t, prisma.jobPosting, "findMany", async () => []);
+  stub(t, prisma.jobPosting, "updateMany", async () => ({ count: 0 }));
+  stub(t, prisma.jobSource, "updateMany", async () => ({ count: 1 }));
+  stub(t, prisma.jobSource, "update", async ({ data }: { data: Record<string, unknown> }) => {
+    sourceUpdates.push(data);
+    return {};
+  });
+  stub(t, prisma.aISettings, "upsert", async () => ({
+    id: "settings-1",
+    userId: "user-1",
+    monthlyBudgetCents: 500,
+    automationBudgetCents: 150,
+    maxAnalysesPerSync: 5,
+    aiDiscoveryEnabled: false,
+    modelOverride: null,
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-01-01T00:00:00.000Z")
+  } satisfies AISettings));
+  return { searched, sourceUpdates };
+}
+
+test("a provider-named source never searches its own name", () => {
+  const theirStack = makeSource("THEIRSTACK", "TheirStack API");
+  assert.equal(buildCriteriaFromSource(theirStack).query, undefined);
+  assert.equal(buildCriteriaFromSource(makeSource("SERPAPI", "SerpApi Google Jobs")).query, undefined);
+  assert.equal(buildCriteriaFromSource(makeSource("THEIRSTACK", "TheirStack API", "  sales engineer ")).query, "sales engineer");
+  assert.equal(buildCriteriaFromSource(theirStack, { query: "solutions engineer" }).query, "solutions engineer");
+  // Board sources keep their company slug, as before.
+  assert.equal(buildCriteriaFromSource(makeSource("GREENHOUSE", "Acme", "acme")).company, "acme");
+});
+
+test("the daily sync searches TheirStack for each saved job title", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: ["Solutions Engineer", "Sales Engineer"] });
+  const result = await runJobSourceSync({
+    userId: "user-1",
+    source: makeSource("THEIRSTACK", "TheirStack API"),
+    profile: null,
+    options: { limit: 15 }
+  });
+
+  assert.deepEqual(state.searched, ["Solutions Engineer", "Sales Engineer"]);
+  assert.equal(result.imported.length, 0);
+  assert.equal(state.sourceUpdates.at(-1)?.lastSyncStatus, "SUCCESS");
+});
+
+test("Google Jobs keeps its cap on searches per run", async (t) => {
+  setEnv(t, "SERPAPI_MAX_QUERIES_PER_RUN", undefined);
+  const titles = ["One", "Two", "Three", "Four", "Five"];
+  const state = setup(t, "SERPAPI", { targetSearches: titles });
+  await runJobSourceSync({ userId: "user-1", source: makeSource("SERPAPI", "SerpApi Google Jobs"), profile: null });
+  assert.deepEqual(state.searched, ["One", "Two", "Three"]);
+});
+
+test("Google Jobs follows SERPAPI_MAX_QUERIES_PER_RUN", async (t) => {
+  setEnv(t, "SERPAPI_MAX_QUERIES_PER_RUN", "1");
+  const state = setup(t, "SERPAPI", { targetSearches: ["One", "Two"] });
+  await runJobSourceSync({ userId: "user-1", source: makeSource("SERPAPI", "SerpApi Google Jobs"), profile: null });
+  assert.deepEqual(state.searched, ["One"]);
+});
+
+test("with no saved search settings, the profile's preferred roles are searched", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: null });
+  await runJobSourceSync({
+    userId: "user-1",
+    source: makeSource("THEIRSTACK", "TheirStack API"),
+    profile: { preferredRoles: ["Account Executive"] } as never
+  });
+  assert.deepEqual(state.searched, ["Account Executive"]);
+});
+
+test("a source's own default search wins over saved titles and makes one search", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: ["Solutions Engineer", "Sales Engineer"] });
+  await runJobSourceSync({
+    userId: "user-1",
+    source: makeSource("THEIRSTACK", "TheirStack API", "developer advocate"),
+    profile: null
+  });
+  assert.deepEqual(state.searched, ["developer advocate"]);
+});
+
+test("a manual run's query wins over everything", async (t) => {
+  const state = setup(t, "SERPAPI", { targetSearches: ["Solutions Engineer"] });
+  await runJobSourceSync({
+    userId: "user-1",
+    source: makeSource("SERPAPI", "SerpApi Google Jobs", "developer advocate"),
+    profile: null,
+    options: { query: "sales engineer" }
+  });
+  assert.deepEqual(state.searched, ["sales engineer"]);
+});
+
+test("with no saved titles at all, nothing is searched and the source says why", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: [] });
+  const result = await runJobSourceSync({
+    userId: "user-1",
+    source: makeSource("THEIRSTACK", "TheirStack API"),
+    profile: { preferredRoles: ["Ignored, because saved search settings exist"] } as never
+  });
+
+  assert.deepEqual(state.searched, []);
+  assert.equal(result.imported.length, 0);
+  assert.equal(result.scoring.attempted, 0);
+  const last = state.sourceUpdates.at(-1);
+  assert.equal(last?.lastSyncStatus, "SKIPPED");
+  assert.equal(last?.lastSyncError, NO_SAVED_SEARCHES_MESSAGE);
+  assert.ok(last?.lastSyncedAt instanceof Date, "lastSyncedAt moves on so the cron doesn't retry every run");
+});
+
+test("testing a source uses the first saved title, and explains when there is none", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: ["Solutions Engineer", "Sales Engineer"] });
+  const result = await testJobSource(makeSource("THEIRSTACK", "TheirStack API"));
+  assert.equal(result.ok, true);
+  assert.deepEqual(state.searched, ["Solutions Engineer"]);
+
+  stub(t, prisma.jobDiscoveryPreference, "findUnique", async () => ({ targetSearches: [] }));
+  await assert.rejects(testJobSource(makeSource("THEIRSTACK", "TheirStack API")), {
+    message: NO_SAVED_SEARCHES_MESSAGE
+  });
+  assert.equal(state.searched.length, 1);
+});

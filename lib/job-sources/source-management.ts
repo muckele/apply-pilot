@@ -4,11 +4,16 @@ import { getJobSourceProvider } from "@/lib/job-sources";
 import {
   importJobsFromSource,
   scoreTopImportedJobs,
-  type DiscoveryScoringStopReason
+  type DiscoveryScoringStopReason,
+  type DiscoveryScoringSummary
 } from "@/lib/job-sources/discovery";
+import { resolveDiscoveryQueries } from "@/lib/job-sources/discovery-preferences";
+import { createRunDedupeIndex } from "@/lib/job-sources/ingestion";
+import { readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
 import {
   assertSourceCanSync,
   buildCriteriaFromSource,
+  isQueryDrivenSourceType,
   type SourceRunOptions
 } from "@/lib/job-sources/source-policy";
 import { prisma } from "@/lib/prisma";
@@ -41,6 +46,54 @@ function formatSyncError(error: unknown) {
   return error instanceof Error ? error.message : "Source sync failed.";
 }
 
+export const NO_SAVED_SEARCHES_MESSAGE =
+  "Nothing was searched. Save the job titles you want in your job search settings, or give this source a default search under Board token / query.";
+
+/**
+ * The searches one run of a source makes, in order. A source that isn't query-driven, or that has a
+ * query or a default search, makes one search with its own criteria. A query-driven source with
+ * neither searches the person's saved job titles (their target searches, else their preferred
+ * roles), the same list automated discovery uses; SerpApi keeps its per-run cap. An empty list
+ * means there is nothing to search.
+ */
+export async function resolveSourceSearches(
+  source: JobSource,
+  options: SourceRunOptions = {},
+  profile?: Pick<UserProfile, "preferredRoles"> | null
+): Promise<Array<string | undefined>> {
+  const ownQuery = buildCriteriaFromSource(source, options).query;
+  if (!isQueryDrivenSourceType(source.type) || ownQuery) {
+    return [ownQuery];
+  }
+
+  const [savedPreference, savedProfile] = await Promise.all([
+    prisma.jobDiscoveryPreference.findUnique({
+      where: { userId: source.userId },
+      select: { targetSearches: true }
+    }),
+    profile !== undefined
+      ? profile
+      : prisma.userProfile.findUnique({ where: { userId: source.userId }, select: { preferredRoles: true } })
+  ]);
+  const queries = resolveDiscoveryQueries({
+    savedPreference,
+    profilePreferredRoles: savedProfile?.preferredRoles
+  });
+
+  return source.type === "SERPAPI"
+    ? queries.slice(0, readPositiveIntegerEnv("SERPAPI_MAX_QUERIES_PER_RUN", 3))
+    : queries;
+}
+
+const nothingScored: DiscoveryScoringSummary = {
+  eligible: 0,
+  attempted: 0,
+  cached: 0,
+  scored: 0,
+  failed: 0,
+  stopReason: "NOT_REQUESTED"
+};
+
 export async function testJobSource(source: JobSource, options: SourceRunOptions = {}) {
   assertSourceCanSync(source);
 
@@ -51,7 +104,12 @@ export async function testJobSource(source: JobSource, options: SourceRunOptions
     throw new Error("This source is not allowed by the provider validation rules.");
   }
 
-  const rawJobs = await provider.searchJobs(buildCriteriaFromSource(source, { ...options, limit: 1 }));
+  const [query] = await resolveSourceSearches(source, options);
+  if (isQueryDrivenSourceType(source.type) && !query) {
+    throw new Error(NO_SAVED_SEARCHES_MESSAGE);
+  }
+
+  const rawJobs = await provider.searchJobs(buildCriteriaFromSource(source, { ...options, query, limit: 1 }));
   const sample = rawJobs[0] ? provider.normalizeJob(rawJobs[0]) : null;
 
   return {
@@ -87,12 +145,55 @@ export async function runJobSourceSync({
 
   try {
     const syncProfile = profile ?? (await prisma.userProfile.findUnique({ where: { userId } }));
-    const result = await importJobsFromSource({
-      userId,
-      source,
-      criteria: buildCriteriaFromSource(source, options),
-      profile: syncProfile
-    });
+    const searches = await resolveSourceSearches(source, options, syncProfile);
+
+    if (searches.length === 0) {
+      // Searching the provider's own name would spend paid searches on unrelated jobs, so search
+      // nothing and say why. lastSyncedAt moves on so the daily cron doesn't retry it every run.
+      await prisma.jobSource.update({
+        where: { id: source.id },
+        data: {
+          lastSyncedAt: new Date(),
+          lastSyncStatus: "SKIPPED",
+          lastSyncError: NO_SAVED_SEARCHES_MESSAGE
+        }
+      });
+
+      return {
+        imported: [],
+        unchanged: [],
+        skipped: 0,
+        duplicates: 0,
+        bestRelevanceScore: 0,
+        scoredJobs: [],
+        scoring: nothingScored
+      };
+    }
+
+    // One shared dedupe index, so a posting found by two searches is imported once.
+    const index = createRunDedupeIndex();
+    const results = [];
+    for (const query of searches) {
+      results.push(
+        await importJobsFromSource({
+          userId,
+          source,
+          criteria: buildCriteriaFromSource(source, { ...options, query }),
+          profile: syncProfile,
+          index
+        })
+      );
+    }
+    const result =
+      results.length === 1
+        ? results[0]
+        : {
+            imported: results.flatMap((run) => run.imported),
+            unchanged: results.flatMap((run) => run.unchanged),
+            skipped: results.reduce((total, run) => total + run.skipped, 0),
+            duplicates: results.reduce((total, run) => total + run.duplicates, 0),
+            bestRelevanceScore: Math.max(...results.map((run) => run.bestRelevanceScore))
+          };
     const aiSettings = await getOrCreateAiSettings(userId);
     const scoring = await scoreTopImportedJobs({
       userId,
