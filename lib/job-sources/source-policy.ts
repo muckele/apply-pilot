@@ -50,10 +50,19 @@ export function assertSourceCanSync(source: JobSource) {
   }
 }
 
+/** Sources that search by keyword (an aggregator API) rather than reading one employer's board. */
+export function isQueryDrivenSourceType(sourceType: JobSource["type"]) {
+  return queryDrivenSourceTypes.has(sourceType);
+}
+
 export function buildCriteriaFromSource(source: JobSource, options: SourceRunOptions = {}): JobSearchCriteria {
   const boardToken = source.boardToken?.trim() || undefined;
   const baseUrl = source.baseUrl?.trim() || undefined;
-  const query = options.query?.trim() || (queryDrivenSourceTypes.has(source.type) ? boardToken || source.name : undefined);
+  // A query-driven source searches the run's query, else its own default search (the "Board token /
+  // query" field). Never its name: the sources discovery creates are named after the provider
+  // ("TheirStack API", "SerpApi Google Jobs"), which is not a job title. With neither set, the query
+  // stays empty and runJobSourceSync searches the person's saved job titles instead.
+  const query = options.query?.trim() || (queryDrivenSourceTypes.has(source.type) ? boardToken : undefined);
 
   return {
     query,

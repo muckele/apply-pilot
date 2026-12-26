@@ -94,6 +94,7 @@ Open `http://localhost:3000/dashboard`.
 - `THEIRSTACK_POSTED_MAX_AGE_DAYS`: date freshness window for TheirStack results.
 - `SERPAPI_API_KEY`: optional SerpApi key for Google Jobs API discovery.
 - `SERPAPI_MAX_QUERIES_PER_RUN`: caps paid SerpApi searches per discovery run, default `3`.
+- `JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN`: caps how many saved job titles one sync searches for a TheirStack, Remotive, Adzuna or USAJOBS source with no default search, default `3`. SerpApi syncs use `SERPAPI_MAX_QUERIES_PER_RUN`. The sync's job limit is split across those searches, so the total returned stays the same.
 - `JOB_SOURCE_MAX_POSTED_AGE_DAYS`: pre-import freshness window for dated postings, default `30`.
 - `JOB_SOURCE_REMOTIVE_ENABLED` / `JOB_SOURCE_ADZUNA_ENABLED`: compliance gates for Remotive and Adzuna discovery, default `false`. See MVP Bible §6 before turning either on.
 - `CRON_SECRET`: bearer token required by the scheduled job-discovery route.
@@ -242,7 +243,7 @@ The employer's own public ATS board is the primary job source: it is free, fresh
 - `JOB_SOURCE_ADZUNA_ENABLED`: Adzuna is **off unless set to `true`**, even with `ADZUNA_APP_ID` and `ADZUNA_APP_KEY` configured. Adzuna requires a commercial licence after its trial for revenue-generating products.
 - `JOB_DISCOVERY_MAX_BOARDS_PER_RUN`: boards checked per discovery run or per user in the cron, default `40`.
 
-The gates apply to automated discovery, manual source sync and test, and the cron. TheirStack requires `THEIRSTACK_API_KEY` and may consume paid credits. SerpApi requires `SERPAPI_API_KEY` and may consume paid search credits; `SERPAPI_MAX_QUERIES_PER_RUN` caps how many SerpApi searches one discovery run can use. USAJOBS requires `USAJOBS_API_KEY` and `USAJOBS_USER_AGENT`. Workable requires an approved API token.
+The gates apply to automated discovery, manual source sync and test, and the cron. TheirStack requires `THEIRSTACK_API_KEY` and may consume paid credits. SerpApi requires `SERPAPI_API_KEY` and may consume paid search credits; `SERPAPI_MAX_QUERIES_PER_RUN` caps how many SerpApi searches one discovery run can use. A source sync (manual or the daily cron) with no default search under Board token / query searches the saved target searches, up to `SERPAPI_MAX_QUERIES_PER_RUN` for SerpApi and `JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN` for the others; with none saved it searches nothing and marks the source `SKIPPED`. USAJOBS requires `USAJOBS_API_KEY` and `USAJOBS_USER_AGENT`. Workable requires an approved API token.
 
 For scheduled discovery, configure the host to call:
 
