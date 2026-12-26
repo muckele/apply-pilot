@@ -117,6 +117,19 @@ test("the daily sync searches TheirStack for each saved job title", async (t) =>
   assert.equal(state.sourceUpdates.at(-1)?.lastSyncStatus, "SUCCESS");
 });
 
+test("TheirStack searches at most 3 saved titles a run, or JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN", async (t) => {
+  setEnv(t, "JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN", undefined);
+  const titles = ["One", "Two", "Three", "Four", "Five"];
+  const state = setup(t, "THEIRSTACK", { targetSearches: titles });
+  await runJobSourceSync({ userId: "user-1", source: makeSource("THEIRSTACK", "TheirStack API"), profile: null });
+  assert.deepEqual(state.searched, ["One", "Two", "Three"]);
+
+  process.env.JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN = "2";
+  state.searched.length = 0;
+  await runJobSourceSync({ userId: "user-1", source: makeSource("THEIRSTACK", "TheirStack API"), profile: null });
+  assert.deepEqual(state.searched, ["One", "Two"]);
+});
+
 test("Google Jobs keeps its cap on searches per run", async (t) => {
   setEnv(t, "SERPAPI_MAX_QUERIES_PER_RUN", undefined);
   const titles = ["One", "Two", "Three", "Four", "Five"];
@@ -191,4 +204,62 @@ test("testing a source uses the first saved title, and explains when there is no
     message: NO_SAVED_SEARCHES_MESSAGE
   });
   assert.equal(state.searched.length, 1);
+});
+
+test("one failed search keeps what the other searches found and notes the failure", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: ["Solutions Engineer", "Sales Engineer"] });
+  stub(t, getJobSourceProvider("THEIRSTACK"), "searchJobs", async (criteria: JobSearchCriteria) => {
+    state.searched.push(criteria.query);
+    if (criteria.query === "Sales Engineer") throw new Error("TheirStack returned 429");
+    return [];
+  });
+
+  await runJobSourceSync({ userId: "user-1", source: makeSource("THEIRSTACK", "TheirStack API"), profile: null });
+
+  assert.deepEqual(state.searched, ["Solutions Engineer", "Sales Engineer"]);
+  const last = state.sourceUpdates.at(-1);
+  assert.equal(last?.lastSyncStatus, "SUCCESS");
+  assert.ok(last?.lastSyncedAt instanceof Date);
+  assert.match(String(last?.lastSyncError), /1 of 2 searches failed/);
+  assert.match(String(last?.lastSyncError), /Sales Engineer.*429/);
+});
+
+test("when every search fails, the sync fails as before", async (t) => {
+  const state = setup(t, "THEIRSTACK", { targetSearches: ["Solutions Engineer", "Sales Engineer"] });
+  stub(t, getJobSourceProvider("THEIRSTACK"), "searchJobs", async () => {
+    throw new Error("TheirStack is down");
+  });
+
+  await assert.rejects(
+    runJobSourceSync({ userId: "user-1", source: makeSource("THEIRSTACK", "TheirStack API"), profile: null }),
+    /TheirStack is down/
+  );
+  assert.equal(state.sourceUpdates.at(-1)?.lastSyncStatus, "ERROR");
+});
+
+test("a posting found by two searches is imported once", async (t) => {
+  setup(t, "THEIRSTACK", { targetSearches: ["Solutions Engineer", "Sales Engineer"] });
+  const theirStackJob = {
+    job_title: "Solutions Engineer / Sales Engineer",
+    url: "https://jobs.example.com/acme/solutions-engineer",
+    company: "Acme",
+    location: "Remote",
+    remote: true,
+    description: "Solutions engineer and sales engineer: technical discovery, demos, API integrations and SaaS onboarding."
+  };
+  stub(t, getJobSourceProvider("THEIRSTACK"), "searchJobs", async () => [theirStackJob]);
+  let upserts = 0;
+  stub(t, prisma.jobPosting, "upsert", async ({ create }: { create: Record<string, unknown> }) => {
+    upserts += 1;
+    return { id: `job-${upserts}`, userId: "user-1", ...create };
+  });
+
+  const result = await runJobSourceSync({
+    userId: "user-1",
+    source: makeSource("THEIRSTACK", "TheirStack API"),
+    profile: null
+  });
+
+  assert.equal(upserts, 1);
+  assert.equal(result.imported.length + result.unchanged.length, 1);
 });

@@ -47,14 +47,16 @@ function formatSyncError(error: unknown) {
 }
 
 export const NO_SAVED_SEARCHES_MESSAGE =
-  "Nothing was searched. Save the job titles you want in your job search settings, or give this source a default search under Board token / query.";
+  "Nothing was searched. Add the job titles you want under Target searches on the Jobs page, or give this source a default search under Board token / query.";
 
 /**
  * The searches one run of a source makes, in order. A source that isn't query-driven, or that has a
  * query or a default search, makes one search with its own criteria. A query-driven source with
  * neither searches the person's saved job titles (their target searches, else their preferred
- * roles), the same list automated discovery uses; SerpApi keeps its per-run cap. An empty list
- * means there is nothing to search.
+ * roles), the same titles automated discovery uses. Each run searches at most a few of them
+ * (SERPAPI_MAX_QUERIES_PER_RUN for SerpApi, JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN for the other
+ * paid or rate-limited APIs, 3 by default) so a daily sync can't multiply what it spends. An empty
+ * list means there is nothing to search.
  */
 export async function resolveSourceSearches(
   source: JobSource,
@@ -80,9 +82,11 @@ export async function resolveSourceSearches(
     profilePreferredRoles: savedProfile?.preferredRoles
   });
 
-  return source.type === "SERPAPI"
-    ? queries.slice(0, readPositiveIntegerEnv("SERPAPI_MAX_QUERIES_PER_RUN", 3))
-    : queries;
+  const maxQueries =
+    source.type === "SERPAPI"
+      ? readPositiveIntegerEnv("SERPAPI_MAX_QUERIES_PER_RUN", 3)
+      : readPositiveIntegerEnv("JOB_SOURCE_SYNC_MAX_QUERIES_PER_RUN", 3);
+  return queries.slice(0, maxQueries);
 }
 
 const nothingScored: DiscoveryScoringSummary = {
@@ -170,19 +174,32 @@ export async function runJobSourceSync({
       };
     }
 
-    // One shared dedupe index, so a posting found by two searches is imported once.
+    // One shared dedupe index, so a posting found by two searches is imported once. A failed
+    // search doesn't throw away the others: the run keeps what they found and notes the failure.
+    // Only when every search fails does the run fail.
     const index = createRunDedupeIndex();
     const results = [];
+    const failures: Array<{ query: string | undefined; error: unknown }> = [];
     for (const query of searches) {
-      results.push(
-        await importJobsFromSource({
-          userId,
-          source,
-          criteria: buildCriteriaFromSource(source, { ...options, query }),
-          profile: syncProfile,
-          index
-        })
-      );
+      try {
+        results.push(
+          await importJobsFromSource({
+            userId,
+            source,
+            criteria: buildCriteriaFromSource(source, { ...options, query }),
+            profile: syncProfile,
+            index
+          })
+        );
+      } catch (error) {
+        if (searches.length === 1) {
+          throw error;
+        }
+        failures.push({ query, error });
+      }
+    }
+    if (results.length === 0) {
+      throw failures[0].error;
     }
     const result =
       results.length === 1
@@ -210,7 +227,11 @@ export async function runJobSourceSync({
       data: {
         lastSyncedAt: new Date(),
         lastSyncStatus: "SUCCESS",
-        lastSyncError: null,
+        lastSyncError: failures.length
+          ? `${failures.length} of ${searches.length} searches failed. ${failures
+              .map(({ query, error }) => `"${query ?? ""}": ${formatSyncError(error)}`)
+              .join(" ")}`
+          : null,
         robotsChecked: source.baseUrl ? true : source.robotsChecked,
         allowlisted: source.allowlisted
       }
