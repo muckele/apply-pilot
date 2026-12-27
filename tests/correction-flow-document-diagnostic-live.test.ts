@@ -1,3 +1,6 @@
+// Exact costs below use the December 2026 Gemini price; see the helper.
+import "./gemini-december-price-clock";
+
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";

@@ -1,3 +1,10 @@
+// These tests set GEMINI_FAST_MODEL to gemini-3.8-flash and expect its December 2026 price;
+// see the helper. At the January 2027 price, resume parsing on that model is refused
+// (worst case about 19.8 cents, above the 15-cent per-request cap). The default model,
+// gemini-3.5-flash-lite, is unaffected. resume-parse-provider.test.ts keeps that refusal
+// covered on a January clock.
+import "./gemini-december-price-clock";
+
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
@@ -282,6 +289,23 @@ test("Gemini resume parsing requires combined data and maximum-cost confirmation
       error.details.maximumCostMicros === 99_000 &&
       error.details.provider === "gemini" &&
       error.details.dataType === "resume_text"
+  );
+  assert.equal(providerCalls, 0);
+});
+
+test("on gemini-3.8-flash, resume parsing is refused at the January 2027 price before any paid call", async (t) => {
+  environment(t);
+  installLedger(t);
+  t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-01-01T00:00:00.000Z") });
+  let providerCalls = 0;
+  stub(t, globalThis, "fetch", async () => { providerCalls += 1; throw new Error("must not call"); });
+
+  await assert.rejects(
+    parseResumeTextWithMeta(resumeText, "user-1", { highCostConfirmed: true, dataSharingConfirmed: true }),
+    (error: unknown) => error instanceof PublicApiError &&
+      error.status === 429 &&
+      error.details?.code === "AI_REQUEST_COST_LIMIT" &&
+      error.details.maximumCostMicros === 198_000
   );
   assert.equal(providerCalls, 0);
 });
