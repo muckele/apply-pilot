@@ -10,6 +10,7 @@ import {
 } from "@/lib/job-sources/discovery";
 import { resolveDiscoveryQueries } from "@/lib/job-sources/discovery-preferences";
 import { createRunDedupeIndex } from "@/lib/job-sources/ingestion";
+import { PaidSearchLimitError, claimPaidSearch, isPaidSearchType } from "@/lib/job-sources/paid-search-limit";
 import { readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
 import {
   assertSourceCanSync,
@@ -115,6 +116,7 @@ export async function testJobSource(source: JobSource, options: SourceRunOptions
     throw new PublicApiError(NO_SAVED_SEARCHES_MESSAGE, 400);
   }
 
+  if (isPaidSearchType(source.type)) await claimPaidSearch(source.userId, source.type);
   const rawJobs = await provider.searchJobs(buildCriteriaFromSource(source, { ...options, query, limit: 1 }));
   const sample = rawJobs[0] ? provider.normalizeJob(rawJobs[0]) : null;
 
@@ -200,8 +202,13 @@ export async function runJobSourceSync({
           })
         );
       } catch (error) {
-        if (searches.length === 1) {
+        // Past today's paid search limit the other searches would be refused too.
+        if (searches.length === 1 || (error instanceof PaidSearchLimitError && results.length === 0)) {
           throw error;
+        }
+        if (error instanceof PaidSearchLimitError) {
+          failures.push({ query: search.query ?? search.queries?.join(", "), error });
+          break;
         }
         failures.push({ query: search.query ?? search.queries?.join(", "), error });
       }

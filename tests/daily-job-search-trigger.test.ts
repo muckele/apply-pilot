@@ -16,7 +16,7 @@ function stub(t: TestContext, owner: object, name: string, replacement: unknown)
 }
 
 /** Opens a page as the signed-in sample person and returns what was left to run after it was sent. */
-async function openPage(t: TestContext, env: Record<string, string | undefined>) {
+async function openPage(t: TestContext, env: Record<string, string | undefined>, agreed = true) {
   for (const [name, value] of Object.entries({ ALLOW_DEMO_USER: "true", DEFAULT_DEMO_USER_ID: "user-1", ...env })) {
     const prior = process.env[name];
     t.after(() => { if (prior === undefined) delete process.env[name]; else process.env[name] = prior; });
@@ -27,6 +27,7 @@ async function openPage(t: TestContext, env: Record<string, string | undefined>)
   const { prisma } = await import("@/lib/prisma");
   const { requirePageUserId } = await import("@/lib/page-context");
   stub(t, prisma.user, "upsert", async () => ({ id: "user-1" }));
+  stub(t, prisma.auditLog, "findFirst", async () => (agreed ? { id: "terms-1" } : null));
 
   const tasks: Array<() => Promise<void>> = [];
   const afterContext = { after: (task: () => Promise<void>) => tasks.push(task) };
@@ -56,4 +57,29 @@ test("previews, a build run on a laptop, and development never search, so they c
   for (const VERCEL_ENV of ["preview", "development", undefined]) {
     assert.equal((await openPage(t, { VERCEL_ENV })).length, 0, String(VERCEL_ENV));
   }
+});
+
+test("someone who hasn't agreed to the current terms is sent to agree first, and nothing is searched", async (t) => {
+  const { CURRENT_TERMS_VERSION, TERMS_ACCEPTED_ACTION } = await import("@/lib/terms-acceptance");
+  let destination: string | undefined;
+  await assert.rejects(
+    openPage(t, { VERCEL_ENV: "production", THEIRSTACK_API_KEY: "synthetic-theirstack-key" }, false),
+    (error: unknown) => {
+      destination = String((error as { digest?: string }).digest ?? "").split(";")[2];
+      return true;
+    }
+  );
+  assert.equal(destination, "/agree");
+
+  // The check asks for this version of the terms, so an older agreement doesn't count.
+  const { prisma } = await import("@/lib/prisma");
+  const calls: Array<{ where: unknown }> = [];
+  stub(t, prisma.auditLog, "findFirst", async (args: { where: unknown }) => { calls.push(args); return null; });
+  const { hasAcceptedCurrentTerms } = await import("@/lib/terms-acceptance");
+  assert.equal(await hasAcceptedCurrentTerms("user-1"), false);
+  assert.deepEqual(calls[0].where, {
+    userId: "user-1",
+    action: TERMS_ACCEPTED_ACTION,
+    metadata: { path: ["termsVersion"], equals: CURRENT_TERMS_VERSION }
+  });
 });

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { after } from "next/server";
 
+import { hasAcceptedCurrentTerms } from "@/lib/terms-acceptance";
 import { UnauthorizedError, requireUserId } from "@/lib/user-context";
 
 /**
@@ -27,6 +28,12 @@ export async function requirePageUserId() {
     }
 
     throw error;
+  }
+
+  // However someone signed in, the app waits until they agree to the current terms. Nothing,
+  // the paid daily search included, runs for them before that.
+  if (!(await hasAcceptedCurrentTerms(userId))) {
+    redirect("/agree");
   }
 
   searchOnFirstVisitOfTheDay(userId);

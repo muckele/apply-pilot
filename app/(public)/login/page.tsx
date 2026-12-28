@@ -4,7 +4,7 @@ import { redirect } from "next/navigation";
 
 import { CompanionSignInForm } from "@/components/companion-sign-in-form";
 import { GoogleSignInButton } from "@/components/google-sign-in-button";
-import { PublicAuthPage } from "@/components/public-auth/public-auth-page";
+import { PublicAuthPage, signInErrorFromParam } from "@/components/public-auth/public-auth-page";
 import { auth, signOut } from "@/lib/auth";
 import { isEmailAllowedForAuth } from "@/lib/auth-access";
 import { companionCallbackForLogin, loginPageTitle } from "@/lib/companion-sign-in";
@@ -53,6 +53,7 @@ export default async function LoginPage({
       authState={authState}
       googleAction={googleConfigured ? <GoogleSignInButton variant="public" callbackUrl={params.callbackUrl} /> : undefined}
       codeSignIn={companionCallbackUrl ? <CompanionSignInForm callbackUrl={companionCallbackUrl} /> : undefined}
+      signInError={signInErrorFromParam(params.error)}
       deniedAction={
         <SignOutButton
           withIcon={false}

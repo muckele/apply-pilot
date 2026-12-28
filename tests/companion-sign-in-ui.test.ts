@@ -160,7 +160,7 @@ test("the code form still comes first when Google is unavailable or the account 
 
   const denied = renderLogin({ codeSignIn: true, authState: "denied" });
   assert.equal(denied.indexOf('name="code"') >= 0, true);
-  assert.equal(denied.includes("Access not available."), true);
+  assert.equal(/This Google account isn.+t on the invite list\./.test(denied), true);
 });
 
 test("the login page without a control-page destination is unchanged", () => {

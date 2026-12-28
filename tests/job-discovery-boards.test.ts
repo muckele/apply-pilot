@@ -159,7 +159,14 @@ test("followed boards run first and an aggregator copy of the same job is droppe
 
 test("remote work typed as the place is searched as remote jobs, never as a city, in the paid sources", async (t) => {
   setup(t);
-  setEnv(t, { THEIRSTACK_API_KEY: "synthetic-key", SERPAPI_API_KEY: "synthetic-key" });
+  setEnv(t, {
+    THEIRSTACK_API_KEY: "synthetic-key",
+    SERPAPI_API_KEY: "synthetic-key",
+    THEIRSTACK_DAILY_SEARCHES_PER_PERSON: "1000",
+    SERPAPI_DAILY_SEARCHES_PER_PERSON: "1000"
+  });
+  stub(t, prisma, "$queryRaw", async () => [{ count: 1 }]);
+  stub(t, prisma.rateLimitBucket, "deleteMany", async () => ({ count: 0 }));
   const asked: Array<[string | undefined, boolean | undefined]> = [];
   for (const type of ["THEIRSTACK", "SERPAPI"] as const) {
     stub(t, getJobSourceProvider(type), "searchJobs", async ({ location, remote }: JobSearchCriteria) => {

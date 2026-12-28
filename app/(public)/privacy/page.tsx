@@ -38,7 +38,7 @@ export default function PrivacyPage() {
         <li>Documents and drafts: résumés, cover letters and written answers made for a job.</li>
         <li>Interview practice: your notes, any transcript you paste, and any recording you choose to upload.</li>
         <li>Form records: the questions on each application form the extension read for you, the answers prepared for it, and which fields were filled.</li>
-        <li>Activity records: what was done in your account and when, how much AI you used, and the date you agreed to the terms.</li>
+        <li>Activity records: what was done in your account and when, how much AI you used, and when you agreed to the terms and which version.</li>
       </ul>
 
       <h2>Your answers to personal questions</h2>
@@ -113,7 +113,7 @@ export default function PrivacyPage() {
         <li>Anthropic: what each AI task needs, if we use Claude for that task during testing (see What goes to AI).</li>
         <li>Vercel: everything you use in Apply Pilot passes through it, because it hosts the app and stores your uploaded files. Like any web host, it sees technical details such as your IP address, and its logs clear within {LEGAL_DETAILS.backupRetention}.</li>
         <li>Neon: everything Apply Pilot stores about you, because it hosts our database. Its backups clear within {LEGAL_DETAILS.backupRetention}.</li>
-        <li>USAJOBS, TheirStack and SerpApi: the roles and place you type when you search for new jobs, so they can find them. They don&apos;t get your name or email.</li>
+        <li>USAJOBS, TheirStack and SerpApi: the job titles and place you search for, so they can find new jobs. This happens when you press Find jobs or sync a job source. TheirStack and SerpApi are also searched once a day on their own, the first time you open Apply Pilot that day, with the titles and place you saved. They don&apos;t get your name or email.</li>
         <li>Employers and the sites that run their forms, when you submit an application.</li>
       </ul>
       <p>
