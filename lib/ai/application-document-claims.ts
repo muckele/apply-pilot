@@ -1,6 +1,7 @@
 import { PublicApiError } from "@/lib/api-errors";
 import {
   applicationDocumentAtomicStrings,
+  applicationDocumentClauses,
   applicationDocumentFactStartsWithAction,
   buildApplicationDocumentFactCatalog,
   isApplicationDocumentSectionHeading,
@@ -404,16 +405,23 @@ function standaloneKey(value: string) {
   return comparable(value).replace(/^[\s,;:.-]+|[\s,;:.-]+$/g, "");
 }
 
-function containsStandaloneEvidence(value: unknown, excerpt: string): boolean {
+// A letter states a cited part as a sentence of its own, so for a letter a part that leans on the
+// one before it ("I never handled refunds and managed cash drawers") is no evidence by itself. A
+// résumé keeps whole bullets and saved lines (the keep rule puts the whole one back), so it keeps
+// the catalog's plain cut.
+function containsStandaloneEvidence(value: unknown, excerpt: string, letter = false): boolean {
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
     const target = standaloneKey(normalizeApplicationDocumentSourceLine(excerpt));
+    const clauses = letter
+      ? (line: string) => [...sentenceSegmenter.segment(line)].flatMap(({ segment }) => applicationDocumentClauses(segment))
+      : semanticClauses;
     return String(value).split(/\r?\n/)
-      .flatMap((line) => semanticClauses(normalizeApplicationDocumentSourceLine(line)))
+      .flatMap((line) => clauses(normalizeApplicationDocumentSourceLine(line)))
       .some((clause) => standaloneKey(clause) === target);
   }
-  if (Array.isArray(value)) return value.some((item) => containsStandaloneEvidence(item, excerpt));
+  if (Array.isArray(value)) return value.some((item) => containsStandaloneEvidence(item, excerpt, letter));
   if (value && typeof value === "object") {
-    return Object.values(value).some((item) => containsStandaloneEvidence(item, excerpt));
+    return Object.values(value).some((item) => containsStandaloneEvidence(item, excerpt, letter));
   }
   return false;
 }
@@ -551,7 +559,7 @@ function validateClaimEvidence(
         applicantEvidence.push({
           excerpt,
           contexts: sourceTexts.flatMap((sourceText) => evidenceContexts(sourceText, excerpt)),
-          standalone: containsStandaloneEvidence(resolved, citation.excerpt) ||
+          standalone: containsStandaloneEvidence(resolved, citation.excerpt, options.coverLetterGrammar === true) ||
             (options.coverLetterGrammar === true && sourceSentences(resolved).some((sentence) => standaloneKey(sentence) === standaloneKey(citation.excerpt))),
           eligible: referenceCanSupportApplicantClaim(citation.ref),
           yearRanges: sourceYearRanges(citation.ref, resolved, citation.excerpt),
