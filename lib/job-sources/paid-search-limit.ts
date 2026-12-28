@@ -9,25 +9,29 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 type PaidSearchType = (typeof paidSearchSourceTypes)[number];
 
 /**
- * TheirStack charges a credit for every job it returns, so one search is clamped to this many jobs.
- * With the search limits below, that bounds what a day can cost.
+ * TheirStack charges a credit for every job it returns, so one search is clamped to this many jobs:
+ * 25 for Sync, Test and discovery runs, and up to 50 for the daily search, which asks for
+ * THEIRSTACK_JOBS_PER_SEARCH (lib/job-sources/daily-search.ts). With the search limits below, that
+ * bounds what a day can cost.
  */
 export const THEIRSTACK_MAX_JOBS_PER_SEARCH = 25;
+export const THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH = 50;
 
 /**
  * How many paid searches a day can make, for one person and for everyone together, counted on
- * Pacific days. Every paid search counts: the daily search on first visit, the Find jobs button,
- * Sync on a job source and its Test button. Each can be set lower or higher with its environment
+ * Pacific days. Every paid search counts: the daily search (up to three a day: the first visit, then
+ * a changed job list), Sync on a job source and its Test button. One daily search is one TheirStack
+ * search and up to three Google Jobs searches, so the per-person limits leave one spare for Sync or Test. Each can be set lower or higher with its environment
  * setting, and 0 turns that source's paid searches off.
  */
 const dailyLimits: Record<PaidSearchType, { perPerson: [string, number]; total: [string, number] }> = {
   THEIRSTACK: {
     perPerson: ["THEIRSTACK_DAILY_SEARCHES_PER_PERSON", 4],
-    total: ["THEIRSTACK_DAILY_SEARCHES_TOTAL", 40]
+    total: ["THEIRSTACK_DAILY_SEARCHES_TOTAL", 100]
   },
   SERPAPI: {
-    perPerson: ["SERPAPI_DAILY_SEARCHES_PER_PERSON", 6],
-    total: ["SERPAPI_DAILY_SEARCHES_TOTAL", 100]
+    perPerson: ["SERPAPI_DAILY_SEARCHES_PER_PERSON", 10],
+    total: ["SERPAPI_DAILY_SEARCHES_TOTAL", 300]
   }
 };
 

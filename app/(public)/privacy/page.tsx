@@ -113,7 +113,7 @@ export default function PrivacyPage() {
         <li>Anthropic: what each AI task needs, if we use Claude for that task during testing (see What goes to AI).</li>
         <li>Vercel: everything you use in Apply Pilot passes through it, because it hosts the app and stores your uploaded files. Like any web host, it sees technical details such as your IP address, and its logs clear within {LEGAL_DETAILS.backupRetention}.</li>
         <li>Neon: everything Apply Pilot stores about you, because it hosts our database. Its backups clear within {LEGAL_DETAILS.backupRetention}.</li>
-        <li>USAJOBS, TheirStack and SerpApi: the job titles and place you search for, so they can find new jobs. This happens when you press Find jobs, or sync or test a job source. Apply Pilot also searches them on its own with the titles and place you saved: TheirStack and SerpApi once a day, the first time you open Apply Pilot that day, and USAJOBS every few hours. They don&apos;t get your name or email.</li>
+        <li>USAJOBS, TheirStack and SerpApi: the job titles and place you search for, so they can find new jobs. This happens when you save the jobs you&apos;re looking for (TheirStack and SerpApi only if your list changed), or sync or test a job source. Apply Pilot also searches them on its own with the titles and place you saved: TheirStack and SerpApi the first time you open Apply Pilot each day and again when you change that list, up to three times a day, and USAJOBS every few hours. They don&apos;t get your name or email.</li>
         <li>Employers and the sites that run their forms, when you submit an application.</li>
       </ul>
       <p>

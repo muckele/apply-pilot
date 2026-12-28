@@ -133,7 +133,7 @@ const STEP_DEFINITIONS: readonly OnboardingStepDefinition[] = [
   {
     id: "first-matches",
     title: "See your first matches",
-    description: "Run discovery, or import a job you found yourself, to bring your first jobs into Apply Pilot.",
+    description: "Save the jobs you're looking for and Apply Pilot finds matches, or import a job you found yourself.",
     href: "/jobs",
     actionLabel: "Find jobs",
     isComplete: (signals) => hasPositiveCount(signals.jobPostingCount)

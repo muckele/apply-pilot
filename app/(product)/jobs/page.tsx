@@ -124,6 +124,8 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   const initialDiscoveryPreferences = resolveInitialJobDiscoveryPreferences({ savedPreference, profile });
   // Most relevant ranks titles that match the user's target searches (or preferred roles) above other unscored jobs.
   const feed = await getFeed(userId, filters, initialDiscoveryPreferences.targetSearches);
+  // With no jobs to look for, nothing is searched each day, so ask for them first.
+  const needsJobList = !initialDiscoveryPreferences.targetSearches.length;
   const filtered = feedHref(filters) !== "/jobs";
   const selected = feed.selected;
   const summary = `${feed.visible.length} ${feed.visible.length === 1 ? "job" : "jobs"} · ${feed.scoredCount} scored`;
@@ -135,11 +137,11 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
           <h1 className="job-title">Jobs for you</h1>
           <p className="job-card-copy">Openings from employers&apos; own job boards. Fit percentages are Apply Pilot&apos;s estimates from your résumé, not employer scores.</p>
         </div>
-        <details className="feed-add" open={!feed.visible.length && !filtered ? true : undefined}>
+        <details className="feed-add" open={needsJobList || (!feed.visible.length && !filtered) ? true : undefined}>
           <summary className="job-button"><Plus size={16} aria-hidden="true" />Add jobs</summary>
           <div className="feed-add-panels">
             <Panel tone="branded">
-              <PanelHeader title="Find jobs automatically" description="Search allowed sources and import matches. Nothing is applied for you." tone="branded" />
+              <PanelHeader title="Jobs you're looking for" description="Apply Pilot finds new matching jobs for you each day, and again when you change this list. Nothing is applied for you." tone="branded" />
               <div className="p-5">
                 <AutomatedJobDiscoveryPanel key={userId} initialPreferences={initialDiscoveryPreferences} tone="branded" />
               </div>
@@ -194,7 +196,9 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
               <p className="job-card-copy">
                 {filtered
                   ? "Try fewer filters or a broader search."
-                  : "Use Add jobs to find openings on employers' job boards, or paste in a job you found."}
+                  : needsJobList
+                    ? "Add the jobs you're looking for under Add jobs, and Apply Pilot finds new matching ones for you each day. You can also paste in a job you found."
+                    : "Apply Pilot is looking for jobs that match your list. They show up here, or paste in a job you found."}
               </p>
               {filtered ? <Link href="/jobs" className="job-button">Clear filters</Link> : null}
             </div>

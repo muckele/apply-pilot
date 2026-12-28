@@ -43,14 +43,14 @@ test("a signed-in page view on the live site leaves that person's daily search t
   const [task, ...others] = await openPage(t, { VERCEL_ENV: "production", THEIRSTACK_API_KEY: "synthetic-theirstack-key" });
   assert.equal(others.length, 0);
 
-  const claimsRead: string[] = [];
-  stub(t, prisma.rateLimitBucket, "findUnique", async ({ where }: { where: { key: string } }) => {
-    claimsRead.push(where.key);
-    return { key: where.key }; // Already searched today, so nothing more happens.
+  const claimsRead: string[][] = [];
+  stub(t, prisma.rateLimitBucket, "findMany", async ({ where }: { where: { key: { in: string[] } } }) => {
+    claimsRead.push(where.key.in);
+    return [{ key: where.key.in[0], count: 3 }]; // Today's three searches are used, so nothing more happens.
   });
   await task();
   assert.equal(claimsRead.length, 1);
-  assert.match(claimsRead[0], /^daily-job-search:\d{4}-\d{2}-\d{2}:user-1$/);
+  assert.match(claimsRead[0][0], /^daily-job-search:\d{4}-\d{2}-\d{2}:user-1$/);
 });
 
 test("previews, a build run on a laptop, and development never search, so they can't spend credits", async (t) => {

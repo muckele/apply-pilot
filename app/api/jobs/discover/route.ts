@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { runAutomatedJobDiscovery } from "@/lib/job-sources/discovery";
+import { startDailyJobSearch } from "@/lib/page-context";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -35,11 +36,15 @@ export async function POST(request: NextRequest) {
       }
     });
 
+    // The free job boards search now. TheirStack and Google Jobs charge per search, so they go
+    // through the daily search, which searches again only when this list changed, three times a day at most.
     const result = await runAutomatedJobDiscovery({
       userId,
       ...input,
-      queries: targetSearches
+      queries: targetSearches,
+      includePaid: false
     });
+    const paidSearchStarted = startDailyJobSearch(userId);
 
     if (result.imported) {
       await prisma.task.create({
@@ -64,7 +69,7 @@ export async function POST(request: NextRequest) {
       }
     });
 
-    return NextResponse.json(result);
+    return NextResponse.json({ ...result, paidSearchStarted });
   } catch (error) {
     return apiErrorResponse(error);
   }

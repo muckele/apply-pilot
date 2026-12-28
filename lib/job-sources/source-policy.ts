@@ -33,6 +33,8 @@ export type SourceRunOptions = {
   query?: string | null;
   queries?: string[];
   discoveredSince?: Date;
+  excludeJobIds?: number[];
+  dailySearch?: boolean;
   fresh?: boolean;
 };
 
@@ -80,6 +82,8 @@ export function buildCriteriaFromSource(source: JobSource, options: SourceRunOpt
     query,
     queries: options.queries,
     discoveredSince: options.discoveredSince,
+    excludeJobIds: options.excludeJobIds,
+    dailySearch: options.dailySearch,
     fresh: options.fresh,
     company: boardToken ?? source.name,
     boardToken,

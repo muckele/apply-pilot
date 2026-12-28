@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { AlertTriangle, Bot, CheckCircle2, ExternalLink, Loader2, Search } from "lucide-react";
+import { AlertTriangle, Bot, CheckCircle2, ExternalLink, Loader2, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
 
 import { PrimaryButton, SecondaryButton, StatusBadge, type UiTone } from "@/components/ui";
@@ -39,8 +39,13 @@ type DiscoveryResult = {
     allowedPath: string;
     policyUrl: string;
   }>;
+  /** True when the daily search was started (the live site only). It searches only if the list changed. */
+  paidSearchStarted?: boolean;
   error?: string;
 };
+
+/** Long enough for the background search of TheirStack and Google Jobs to save its jobs. */
+const paidSearchWaitMs = 60_000;
 
 export function AutomatedJobDiscoveryPanel({
   initialPreferences,
@@ -52,12 +57,15 @@ export function AutomatedJobDiscoveryPanel({
   const router = useRouter();
   const [queryText, setQueryText] = useState(initialPreferences.targetSearches.join(", "));
   const [location, setLocation] = useState(initialPreferences.location);
-  const [limitPerQueryText, setLimitPerQueryText] = useState(String(initialPreferences.limitPerQuery));
   const [remoteOnly, setRemoteOnly] = useState(initialPreferences.remoteOnly);
   const [scoreImported, setScoreImported] = useState(initialPreferences.scoreImported);
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<DiscoveryResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+  }, []);
 
   async function runDiscovery(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -71,13 +79,7 @@ export function AutomatedJobDiscoveryPanel({
     ];
 
     if (!queries.length) {
-      setFormError("Enter at least one target search before running automated discovery.");
-      return;
-    }
-
-    const limitPerQuery = Number(limitPerQueryText);
-    if (!Number.isInteger(limitPerQuery) || limitPerQuery < 1 || limitPerQuery > 25) {
-      setFormError("Per search must be a whole number between 1 and 25.");
+      setFormError("Add at least one job you're looking for, like Office Manager.");
       return;
     }
 
@@ -93,7 +95,7 @@ export function AutomatedJobDiscoveryPanel({
         location,
         remoteOnly,
         scoreImported,
-        limitPerQuery,
+        limitPerQuery: initialPreferences.limitPerQuery,
         maxJobsToScore: 6
       })
     });
@@ -103,6 +105,10 @@ export function AutomatedJobDiscoveryPanel({
     setPending(false);
     if (response.ok) {
       router.refresh();
+      if (json.paidSearchStarted) {
+        if (refreshTimer.current) clearTimeout(refreshTimer.current);
+        refreshTimer.current = setTimeout(() => router.refresh(), paidSearchWaitMs);
+      }
     }
   }
 
@@ -110,7 +116,8 @@ export function AutomatedJobDiscoveryPanel({
     <div className="space-y-5">
       <form onSubmit={runDiscovery} className={`space-y-4 ${tone === "branded" ? "product-form" : ""}`}>
         <label className="block text-sm font-medium text-slate-700">
-          Target searches
+          Jobs you&apos;re looking for
+          <span className="mt-0.5 block text-xs font-normal text-slate-500">Separate them with commas. Apply Pilot finds new matching jobs each day.</span>
           <textarea
             name="queries"
             value={queryText}
@@ -119,29 +126,15 @@ export function AutomatedJobDiscoveryPanel({
             className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
           />
         </label>
-        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_120px]">
-          <label className="text-sm font-medium text-slate-700">
-            Location
-            <input
-              name="location"
-              value={location}
-              onChange={(event) => setLocation(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            />
-          </label>
-          <label className="text-sm font-medium text-slate-700">
-            Per search
-            <input
-              name="limitPerQuery"
-              type="number"
-              min={1}
-              max={25}
-              value={limitPerQueryText}
-              onChange={(event) => setLimitPerQueryText(event.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
-            />
-          </label>
-        </div>
+        <label className="block text-sm font-medium text-slate-700">
+          Location
+          <input
+            name="location"
+            value={location}
+            onChange={(event) => setLocation(event.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm"
+          />
+        </label>
         <div className={`grid gap-2 text-sm ${tone === "branded" ? "product-themed-copy" : "text-slate-700"}`}>
           <label className="inline-flex items-center gap-2">
             <input
@@ -165,8 +158,8 @@ export function AutomatedJobDiscoveryPanel({
           </label>
         </div>
         <PrimaryButton type="submit" disabled={pending} className="w-full gap-2" tone={tone}>
-          {pending ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Search size={16} aria-hidden="true" />}
-          Run automated discovery
+          {pending ? <Loader2 size={16} className="animate-spin" aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}
+          Save my job list
         </PrimaryButton>
       </form>
 
@@ -183,10 +176,12 @@ export function AutomatedJobDiscoveryPanel({
           <div className={`rounded-lg border p-4 ${tone === "branded" ? "product-callout-success" : "border-emerald-200 bg-emerald-50"}`}>
             <div className={`flex items-center gap-2 text-sm font-semibold ${tone === "branded" ? "" : "text-emerald-900"}`}>
               <CheckCircle2 size={16} aria-hidden="true" />
-              {result.imported} jobs imported or updated
+              Saved. {result.imported} jobs added or updated from the free job boards.
             </div>
             <p className={`mt-1 text-xs leading-5 ${tone === "branded" ? "" : "text-emerald-800"}`}>
-              Searched {result.queries.length} target terms {result.location ? `around ${result.location}` : "without a location restriction"}.
+              {result.paidSearchStarted
+                ? "If your list changed, TheirStack and Google Jobs are searched too (up to three times a day), and their jobs show up here in about a minute."
+                : "TheirStack and Google Jobs are searched once a day, and again when you change this list (up to three times a day)."}
             </p>
           </div>
 
