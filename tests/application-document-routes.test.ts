@@ -1,3 +1,6 @@
+// Exact costs below use the December 2026 Gemini price; see the helper.
+import "./gemini-december-price-clock";
+
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { after, test, type TestContext } from "node:test";

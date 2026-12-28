@@ -1,3 +1,10 @@
+// These tests set GEMINI_FAST_MODEL to gemini-3.8-flash and expect its December 2026 price;
+// see the helper. At the January 2027 price, resume parsing on that model is refused
+// (worst case about 19.8 cents, above the 15-cent per-request cap). The default model,
+// gemini-3.5-flash-lite, is unaffected. resume-parse-provider.test.ts keeps that refusal
+// covered on a January clock.
+import "./gemini-december-price-clock";
+
 import assert from "node:assert/strict";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { access, readFile } from "node:fs/promises";
