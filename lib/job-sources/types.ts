@@ -2,6 +2,12 @@ import type { JobSourceType } from "@prisma/client";
 
 export type JobSearchCriteria = {
   query?: string;
+  /** Several job titles in one search, for a provider that takes them (TheirStack). Wins over query. */
+  queries?: string[];
+  /** Only postings the provider found since then, so it doesn't charge for the same ones again (TheirStack). */
+  discoveredSince?: Date;
+  /** Ask the provider again rather than reuse a saved answer, which can be days old (paid sources). */
+  fresh?: boolean;
   location?: string;
   remote?: boolean;
   company?: string;

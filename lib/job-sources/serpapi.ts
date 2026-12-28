@@ -5,6 +5,7 @@ import {
   detectTechStack,
   htmlToText,
   parseSalaryRange,
+  providerFetchOptions,
   splitRequirementText
 } from "@/lib/job-sources/utils";
 
@@ -113,7 +114,7 @@ export class SerpApiProvider implements JobSourceProvider {
 
     const response = await fetch(`https://serpapi.com/search?${params.toString()}`, {
       headers: { Accept: "application/json" },
-      next: { revalidate: 900 }
+      ...providerFetchOptions(criteria.fresh)
     });
 
     if (!response.ok) {

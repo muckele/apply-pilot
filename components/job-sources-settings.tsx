@@ -238,7 +238,8 @@ export function JobSourcesSettings({ initialSources }: { initialSources: JobSour
           <div className="border-b border-slate-200 px-5 py-4">
             <h2 className="text-sm font-semibold text-slate-950">Configured sources</h2>
             <p className="mt-1 text-xs text-slate-500">
-              Manual sync is allowed here. Scheduled sync only runs for enabled sources.
+              Manual sync is allowed here. Scheduled sync only runs for enabled sources. TheirStack and Google Jobs
+              search once a day instead, when you first open the app. Disable one to stop it.
             </p>
           </div>
           <div className="divide-y divide-slate-100">

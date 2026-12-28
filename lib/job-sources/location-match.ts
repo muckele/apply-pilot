@@ -95,6 +95,18 @@ function cityOf(location: string) {
   return parts[0];
 }
 
+function usStateCode(state = "") {
+  const upper = state.toUpperCase();
+  return usStates[upper] ? upper : stateCodeByName.get(normalizeText(state));
+}
+
+/** "Austin, Texas, United States" as "Austin, TX" and "Austin, texas": listings write either. Other places are unchanged. */
+export function usLocationForms(location: string) {
+  const [city, state] = location.split(",").map((part) => part.trim());
+  const code = usStateCode(state?.replaceAll(".", ""));
+  return code ? [`${city}, ${code}`, `${city}, ${usStates[code]}`] : [location];
+}
+
 export function locationPreferenceMatch(
   jobLocation: string | null | undefined,
   preferredLocations: readonly string[]

@@ -22,7 +22,11 @@ import {
 } from "@/lib/job-sources/ingestion";
 import { evaluateForImport, normalizedJobKey, readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
 import { scoreJobRelevance } from "@/lib/job-sources/relevance";
-import { assertSourceCanSync, buildCriteriaFromSource } from "@/lib/job-sources/source-policy";
+import {
+  assertSourceCanSync,
+  buildCriteriaFromSource,
+  type paidSearchSourceTypes
+} from "@/lib/job-sources/source-policy";
 import type { DiscoverySourceReport, JobSearchCriteria, NormalizedJob, RawJob } from "@/lib/job-sources/types";
 import { runJobMatch } from "@/lib/jobs";
 import { prisma } from "@/lib/prisma";
@@ -262,11 +266,26 @@ async function getOrCreateJobSource({
   });
 }
 
+const paidSearchSources = {
+  THEIRSTACK: {
+    name: "TheirStack API",
+    notes: "Automated broad job discovery from TheirStack's licensed jobs API."
+  },
+  SERPAPI: {
+    name: "SerpApi Google Jobs",
+    notes: "Automated broad job discovery from SerpApi's Google Jobs API."
+  }
+} satisfies Record<(typeof paidSearchSourceTypes)[number], { name: string; notes: string }>;
+
+export function getOrCreatePaidSearchSource(userId: string, type: (typeof paidSearchSourceTypes)[number]) {
+  return getOrCreateJobSource({ userId, type, ...paidSearchSources[type] });
+}
+
 async function importRawJobs({
   userId,
   source,
   rawJobs,
-  query,
+  queries,
   remoteOnly,
   profile,
   index
@@ -274,7 +293,7 @@ async function importRawJobs({
   userId: string;
   source: JobSource;
   rawJobs: RawJob[];
-  query?: string;
+  queries: string[];
   remoteOnly?: boolean;
   profile: Awaited<ReturnType<typeof prisma.userProfile.findUnique>>;
   index: RunDedupeIndex;
@@ -298,7 +317,7 @@ async function importRawJobs({
       continue;
     }
 
-    const evaluation = evaluateForImport({ job, profile, queries: query ? [query] : [], remoteOnly });
+    const evaluation = evaluateForImport({ job, profile, queries, remoteOnly });
     if (evaluation.relevance) {
       bestRelevanceScore = Math.max(bestRelevanceScore, evaluation.relevance.score);
     }
@@ -338,7 +357,15 @@ async function runProviderSearch({
   const provider = getJobSourceProvider(source.type);
   const rawJobs = await provider.searchJobs(criteria);
 
-  return importRawJobs({ userId, source, rawJobs, query: criteria.query, remoteOnly: criteria.remote, profile, index });
+  return importRawJobs({
+    userId,
+    source,
+    rawJobs,
+    queries: criteria.queries ?? (criteria.query ? [criteria.query] : []),
+    remoteOnly: criteria.remote,
+    profile,
+    index
+  });
 }
 
 export async function importJobsFromSource({
@@ -676,12 +703,7 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
   }
 
   if (process.env.THEIRSTACK_API_KEY) {
-    const theirStackSource = await getOrCreateJobSource({
-      userId: options.userId,
-      name: "TheirStack API",
-      type: "THEIRSTACK",
-      notes: "Automated broad job discovery from TheirStack's licensed jobs API."
-    });
+    const theirStackSource = await getOrCreatePaidSearchSource(options.userId, "THEIRSTACK");
 
     for (const query of queries) {
       try {
@@ -735,12 +757,7 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
       readPositiveIntegerEnv("SERPAPI_MAX_QUERIES_PER_RUN", 3)
     );
     const serpApiQueries = queries.slice(0, serpApiMaxQueries);
-    const serpApiSource = await getOrCreateJobSource({
-      userId: options.userId,
-      name: "SerpApi Google Jobs",
-      type: "SERPAPI",
-      notes: "Automated broad job discovery from SerpApi's Google Jobs API."
-    });
+    const serpApiSource = await getOrCreatePaidSearchSource(options.userId, "SERPAPI");
 
     for (const query of serpApiQueries) {
       try {

@@ -19,11 +19,21 @@ const queryDrivenSourceTypes = new Set<JobSource["type"]>([
   "USAJOBS"
 ]);
 
+/**
+ * Sources that charge for every search or result. They run when a person visits (lib/job-sources/
+ * daily-search.ts) or presses a button, never from the daily cron, so nothing is spent on people
+ * who aren't using the app.
+ */
+export const paidSearchSourceTypes = ["THEIRSTACK", "SERPAPI"] as const satisfies ReadonlyArray<JobSource["type"]>;
+
 export type SourceRunOptions = {
   limit?: number;
   location?: string | null;
   remoteOnly?: boolean;
   query?: string | null;
+  queries?: string[];
+  discoveredSince?: Date;
+  fresh?: boolean;
 };
 
 export function sourceRequiresUserReview(sourceType: JobSource["type"]) {
@@ -62,10 +72,15 @@ export function buildCriteriaFromSource(source: JobSource, options: SourceRunOpt
   // query" field). Never its name: the sources discovery creates are named after the provider
   // ("TheirStack API", "SerpApi Google Jobs"), which is not a job title. With neither set, the query
   // stays empty and runJobSourceSync searches the person's saved job titles instead.
-  const query = options.query?.trim() || (queryDrivenSourceTypes.has(source.type) ? boardToken : undefined);
+  const query = options.queries
+    ? undefined
+    : options.query?.trim() || (queryDrivenSourceTypes.has(source.type) ? boardToken : undefined);
 
   return {
     query,
+    queries: options.queries,
+    discoveredSince: options.discoveredSince,
+    fresh: options.fresh,
     company: boardToken ?? source.name,
     boardToken,
     url: baseUrl,
