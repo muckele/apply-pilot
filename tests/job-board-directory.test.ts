@@ -90,6 +90,10 @@ test("preferences are derived from the profile and saved discovery settings", ()
   assert.equal(preferences.remote, true, "a Remote preferred location asks for remote boards");
   assert.equal(preferences.remoteOnly, false);
 
+  assert.equal(directoryPreferencesFrom({ profile: null, location: "Work from home" }).remote, true);
+  assert.equal(directoryPreferencesFrom({ profile: null, location: "Austin, TX" }).remote, false);
+  assert.equal(directoryPreferencesFrom({ profile: null, location: "No WFH" }).remote, false);
+
   const remoteOnly = directoryPreferencesFrom({ profile: null, location: "", remoteOnly: true });
   assert.equal(remoteOnly.remote, true);
   assert.equal(remoteOnly.remoteOnly, true);

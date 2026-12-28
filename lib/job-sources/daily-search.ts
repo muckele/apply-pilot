@@ -5,12 +5,11 @@ import { getOrCreatePaidSearchSource } from "@/lib/job-sources/discovery";
 import { resolveDiscoveryQueries } from "@/lib/job-sources/discovery-preferences";
 import { preferredLocationsFromProfile } from "@/lib/job-sources/location-match";
 import { readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
-import { isRemoteLikeText } from "@/lib/job-sources/remote";
+import { isRemoteLikeText, placeSaysRemote, withoutRefusedRemote } from "@/lib/job-sources/remote";
 import { runJobSourceSync } from "@/lib/job-sources/source-management";
 import { paidSearchSourceTypes } from "@/lib/job-sources/source-policy";
 import { METRICS_TIME_ZONE } from "@/lib/metrics/weeks";
 import { captureException, logger } from "@/lib/monitoring/logger";
-import { normalizeText } from "@/lib/normalize";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
@@ -97,15 +96,16 @@ async function searchSource(
 
 /** Where to look, and whether only remote jobs count, from the saved search and the profile together. */
 function placeAndRemote(preference: JobDiscoveryPreference | null, profile: UserProfile | null) {
-  const saysRemote = (place: string) => normalizeText(place).includes("remote");
-  // The first one that says anything decides, so "Remote" isn't overruled by a home city. "Hybrid"
-  // and "United States" say nothing about where to look.
-  const place = [preference?.location ?? "", ...(profile?.preferredLocations ?? []), profile?.location ?? ""].find(
-    (value) =>
-      saysRemote(value) ||
-      (preferredLocationsFromProfile({ preferredLocations: [value] }).length > 0 && !isRemoteLikeText(value))
-  );
-  const remotePlace = place !== undefined && saysRemote(place);
+  // The first one that says anything decides, so "Remote" isn't overruled by a home city. "Hybrid",
+  // "Not remote" and "United States" say nothing about where to look.
+  const place = [preference?.location ?? "", ...(profile?.preferredLocations ?? []), profile?.location ?? ""]
+    .map(withoutRefusedRemote)
+    .find(
+      (value) =>
+        placeSaysRemote(value) ||
+        (preferredLocationsFromProfile({ preferredLocations: [value] }).length > 0 && !isRemoteLikeText(value))
+    );
+  const remotePlace = place !== undefined && placeSaysRemote(place);
   return {
     location: remotePlace ? undefined : place?.trim(),
     // The import drops jobs that aren't remote for someone whose profile says remote, so don't pay for them.

@@ -6,7 +6,7 @@ export type JobSearchCriteria = {
   queries?: string[];
   /** Only postings the provider found since then, so it doesn't charge for the same ones again (TheirStack). */
   discoveredSince?: Date;
-  /** Ask the provider again rather than reuse a saved answer, which can be days old (paid sources). */
+  /** Ask the provider again rather than reuse a saved answer, which can be up to an hour old (paid sources). */
   fresh?: boolean;
   location?: string;
   remote?: boolean;

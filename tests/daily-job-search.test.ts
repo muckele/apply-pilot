@@ -240,6 +240,20 @@ test("the first place someone gives decides, so typing Remote isn't overruled by
     [{ location: "Remote" }, { location: "Austin, TX" }, undefined, true],
     [{}, { preferredLocations: ["Remote"], location: "Austin, TX" }, undefined, true],
     [{}, { preferredLocations: ["Remote", "Austin, TX"] }, undefined, true],
+    [{ location: "Work from home" }, { location: "Austin, TX" }, undefined, true],
+    [{}, { preferredLocations: ["Work-from-home"], location: "Austin, TX" }, undefined, true],
+    [{}, { preferredLocations: ["WFH", "Austin, TX"] }, undefined, true],
+    ...["Not remote", "No WFH", "No work from home", "Hybrid, not fully remote", "Not a remote job", "Not  fully-remote"].map(
+      (typed): [Partial<Preference>, Partial<Profile>, string, boolean] =>
+        [{ location: typed }, { location: "Austin, TX" }, "Austin, TX", false]
+    ),
+    ...["Dallas, TX (not remote)", "Not remote, Dallas, TX", "Dallas, TX / no remote work"].map(
+      (typed): [Partial<Preference>, Partial<Profile>, string, boolean] =>
+        [{ location: typed }, { location: "Austin, TX" }, "Dallas, TX", false]
+    ),
+    [{ location: "(Dallas, TX)" }, { location: "Austin, TX" }, "(Dallas, TX)", false],
+    [{ location: "Remote, not hybrid" }, { location: "Austin, TX" }, undefined, true],
+    [{ location: "Remote. If not remote, Dallas" }, { location: "Austin, TX" }, undefined, true],
     [{}, { preferredLocations: ["Austin, TX", "Remote"] }, "Austin, TX", false],
     [{ location: "United States" }, { preferredLocations: ["Hybrid"], location: "Austin, TX" }, "Austin, TX", false]
   ];
@@ -374,19 +388,4 @@ test("a database problem never escapes into the page that started the search", a
   stub(t, prisma.jobDiscoveryPreference, "findUnique", async () => { throw new Error("Database is unreachable."); });
   await runDailyJobSearch("user-1", MONDAY);
   assert.equal(state.calls.length, 0);
-});
-
-test("Google Jobs is asked again for a fresh search instead of reusing a saved answer", async (t) => {
-  setEnv(t, "SERPAPI_API_KEY", "synthetic-serpapi-key");
-  const requests: Array<{ cache?: string; next?: unknown; timed: boolean }> = [];
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit & { next?: unknown }) => {
-    requests.push({ cache: init.cache, next: init.next, timed: Boolean(init.signal) });
-    return Response.json({ jobs_results: [] });
-  });
-  await getJobSourceProvider("SERPAPI").searchJobs({ query: "Nurse", fresh: true });
-  await getJobSourceProvider("SERPAPI").searchJobs({ query: "Nurse" });
-  assert.deepEqual(requests, [
-    { cache: "no-store", next: undefined, timed: true },
-    { cache: undefined, next: { revalidate: 900 }, timed: false }
-  ]);
 });

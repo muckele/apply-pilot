@@ -175,10 +175,21 @@ export function pickFirstText(...values: Array<unknown>) {
   return "";
 }
 
+const hourSeconds = 60 * 60;
+
 /**
- * Fetch options for a paid provider. Fresh means a new answer, within 30 seconds. Otherwise Next may
- * give back a saved answer, which it refreshes in the background once it is 15 minutes old.
+ * Asks a paid provider, and gives up after 30 seconds. Fresh always asks. Otherwise the same search
+ * again within the same clock hour gets its saved answer, so a second press isn't paid for twice.
+ *
+ * Next saves answers by address, and hands back an expired one, even days old, while it fetches the
+ * next. So the hour goes in the address, after the #, which is never sent to the provider.
  */
-export function providerFetchOptions(fresh: boolean | undefined): RequestInit {
-  return fresh ? { cache: "no-store", signal: AbortSignal.timeout(30_000) } : { next: { revalidate: 900 } };
+export function fetchPaidProvider(url: string, init: RequestInit, fresh = false) {
+  const signal = AbortSignal.timeout(30_000);
+  if (fresh) {
+    return fetch(url, { ...init, signal, cache: "no-store" });
+  }
+
+  const hour = Math.floor(Date.now() / (hourSeconds * 1000));
+  return fetch(`${url}#${hour}`, { ...init, signal, next: { revalidate: hourSeconds } });
 }

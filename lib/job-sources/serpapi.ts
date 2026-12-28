@@ -3,11 +3,12 @@ import { isRemoteLikeText } from "@/lib/job-sources/remote";
 import {
   assertNotProhibitedHost,
   detectTechStack,
+  fetchPaidProvider,
   htmlToText,
   parseSalaryRange,
-  providerFetchOptions,
   splitRequirementText
 } from "@/lib/job-sources/utils";
+import { normalizeText } from "@/lib/normalize";
 
 type SerpApiApplyOption = {
   title?: string;
@@ -59,8 +60,16 @@ function dateFromPostedAt(postedAt?: string) {
   return date;
 }
 
+/** Google's own remote mark. Sometimes it is only in the list of labels. */
+function isMarkedRemote(job: SerpApiJob) {
+  return (
+    job.detected_extensions?.work_from_home === true ||
+    (job.extensions ?? []).some((label) => normalizeText(label) === "work from home")
+  );
+}
+
 function isRemoteJob(job: SerpApiJob) {
-  if (job.detected_extensions?.work_from_home === true) {
+  if (isMarkedRemote(job)) {
     return true;
   }
 
@@ -100,10 +109,12 @@ export class SerpApiProvider implements JobSourceProvider {
       throw new Error("SerpApi sync requires SERPAPI_API_KEY.");
     }
 
+    const query = criteria.query ?? "jobs";
     const params = new URLSearchParams({
       engine: "google_jobs",
       api_key: apiKey,
-      q: criteria.query ?? "jobs",
+      // Google Jobs has no remote setting any more; its own Remote filter adds the word to the search.
+      q: criteria.remote && !/\bremote\b/i.test(query) ? `${query} remote` : query,
       gl: "us",
       hl: "en"
     });
@@ -112,10 +123,11 @@ export class SerpApiProvider implements JobSourceProvider {
       params.set("location", criteria.location);
     }
 
-    const response = await fetch(`https://serpapi.com/search?${params.toString()}`, {
-      headers: { Accept: "application/json" },
-      ...providerFetchOptions(criteria.fresh)
-    });
+    const response = await fetchPaidProvider(
+      `https://serpapi.com/search?${params.toString()}`,
+      { headers: { Accept: "application/json" } },
+      criteria.fresh
+    );
 
     if (!response.ok) {
       throw new Error(`SerpApi returned ${response.status}.`);
@@ -166,7 +178,7 @@ export class SerpApiProvider implements JobSourceProvider {
       title: job.title ?? "Google Jobs posting",
       company: job.company_name ?? "Company not listed",
       location: job.location,
-      remoteStatus: job.detected_extensions?.work_from_home ? "Remote" : undefined,
+      remoteStatus: isMarkedRemote(job) ? "Remote" : undefined,
       salaryMin: salary.salaryMin,
       salaryMax: salary.salaryMax,
       datePosted: dateFromPostedAt(job.detected_extensions?.posted_at),

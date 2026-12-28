@@ -22,6 +22,7 @@ import {
 } from "@/lib/job-sources/ingestion";
 import { evaluateForImport, normalizedJobKey, readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
 import { scoreJobRelevance } from "@/lib/job-sources/relevance";
+import { placeSaysRemote, withoutRefusedRemote } from "@/lib/job-sources/remote";
 import {
   assertSourceCanSync,
   buildCriteriaFromSource,
@@ -526,6 +527,10 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
   const limitPerQuery = options.limitPerQuery ?? savedPreference?.limitPerQuery ?? 8;
   const remoteOnly = options.remoteOnly ?? savedPreference?.remoteOnly ?? false;
   const scoreImported = options.scoreImported ?? savedPreference?.scoreImported ?? false;
+  // "Remote" typed as the place isn't a city the paid sources can look in.
+  const paidSearchPlace = placeSaysRemote(location)
+    ? { remote: true }
+    : { location: withoutRefusedRemote(location), remote: remoteOnly };
 
   // Employer ATS boards run first so their postings (fresh, with the real apply URL) win the
   // cross-source dedupe against aggregator copies of the same job.
@@ -712,8 +717,7 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
           source: theirStackSource,
           criteria: {
             query,
-            location,
-            remote: remoteOnly,
+            ...paidSearchPlace,
             limit: limitPerQuery
           },
           profile,
@@ -766,8 +770,7 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
           source: serpApiSource,
           criteria: {
             query,
-            location,
-            remote: remoteOnly,
+            ...paidSearchPlace,
             limit: Math.min(limitPerQuery, 10)
           },
           profile,
