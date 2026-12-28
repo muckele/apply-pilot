@@ -50,6 +50,11 @@ export type AutomatedDiscoveryOptions = {
   limitPerQuery?: number;
   scoreImported?: boolean;
   maxJobsToScore?: number;
+  /**
+   * False leaves out TheirStack and Google Jobs, which charge per search. The jobs page's saved list
+   * does: its paid searches go through the once-a-day search (lib/job-sources/daily-search.ts).
+   */
+  includePaid?: boolean;
   /** Overrides the reviewed seed directory (tests). */
   boardDirectory?: readonly JobBoardDirectoryEntry[];
   maxBoards?: number;
@@ -70,6 +75,8 @@ type ProviderSearchResult = {
   duplicates: number;
   closed?: number;
   bestRelevanceScore: number;
+  /** TheirStack's own ids for every posting the search returned, kept or not, so it isn't paid for twice. */
+  providerJobIds?: number[];
 };
 
 const defaultMaxJobsToScore = 8;
@@ -371,7 +378,7 @@ async function runProviderSearch({
   }
   const rawJobs = await provider.searchJobs(criteria);
 
-  return importRawJobs({
+  const result = await importRawJobs({
     userId,
     source,
     rawJobs,
@@ -380,6 +387,9 @@ async function runProviderSearch({
     profile,
     index
   });
+  if (source.type !== "THEIRSTACK") return result;
+  const providerJobIds = rawJobs.map((job) => job.id).filter((id): id is number => Number.isSafeInteger(id));
+  return { ...result, providerJobIds };
 }
 
 export async function importJobsFromSource({
@@ -720,125 +730,137 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
     });
   }
 
-  if (process.env.THEIRSTACK_API_KEY) {
-    const theirStackSource = await getOrCreatePaidSearchSource(options.userId, "THEIRSTACK");
+  if (options.includePaid ?? true) {
+    if (process.env.THEIRSTACK_API_KEY) {
+      const theirStackSource = await getOrCreatePaidSearchSource(options.userId, "THEIRSTACK");
 
-    for (const query of queries) {
-      try {
-        const jobs = await runProviderSearch({
-          userId: options.userId,
-          source: theirStackSource,
-          criteria: {
-            query,
-            ...paidSearchPlace,
-            limit: limitPerQuery
-          },
-          profile,
-          index
-        });
+      for (const query of queries) {
+        try {
+          const jobs = await runProviderSearch({
+            userId: options.userId,
+            source: theirStackSource,
+            criteria: {
+              query,
+              ...paidSearchPlace,
+              limit: limitPerQuery
+            },
+            profile,
+            index
+          });
 
-        trackImportedJobs(tracker, jobs);
-        reports.push({
-          name: `TheirStack: ${query}`,
-          type: "THEIRSTACK",
-          status: "imported",
-          imported: jobs.imported.length,
-          skipped: jobs.skipped,
-          ...freshnessFields(jobs),
-          bestRelevanceScore: jobs.bestRelevanceScore,
-          details: reportDetails("Pulled through TheirStack's licensed jobs API. This may consume provider credits.", jobs)
-        });
-      } catch (error) {
-        if (error instanceof PaidSearchLimitError) {
-          // The rest would be refused the same way, so stop and say why once.
-          reports.push({ name: `TheirStack: ${query}`, type: "THEIRSTACK", status: "skipped", imported: 0, details: error.message });
-          break;
+          trackImportedJobs(tracker, jobs);
+          reports.push({
+            name: `TheirStack: ${query}`,
+            type: "THEIRSTACK",
+            status: "imported",
+            imported: jobs.imported.length,
+            skipped: jobs.skipped,
+            ...freshnessFields(jobs),
+            bestRelevanceScore: jobs.bestRelevanceScore,
+            details: reportDetails("Pulled through TheirStack's licensed jobs API. This may consume provider credits.", jobs)
+          });
+        } catch (error) {
+          if (error instanceof PaidSearchLimitError) {
+            // The rest would be refused the same way, so stop and say why once.
+            reports.push({ name: `TheirStack: ${query}`, type: "THEIRSTACK", status: "skipped", imported: 0, details: error.message });
+            break;
+          }
+          reports.push({
+            name: `TheirStack: ${query}`,
+            type: "THEIRSTACK",
+            status: "error",
+            imported: 0,
+            details: error instanceof Error ? error.message : "TheirStack sync failed."
+          });
         }
-        reports.push({
-          name: `TheirStack: ${query}`,
-          type: "THEIRSTACK",
-          status: "error",
-          imported: 0,
-          details: error instanceof Error ? error.message : "TheirStack sync failed."
-        });
       }
-    }
-  } else {
-    reports.push({
-      name: "TheirStack API",
-      type: "THEIRSTACK",
-      status: "skipped",
-      imported: 0,
-      details: "Set THEIRSTACK_API_KEY to enable broader multi-site job discovery through a licensed API."
-    });
-  }
-
-  if (process.env.SERPAPI_API_KEY) {
-    const serpApiMaxQueries = Math.min(
-      queries.length,
-      readPositiveIntegerEnv("SERPAPI_MAX_QUERIES_PER_RUN", 3)
-    );
-    const serpApiQueries = queries.slice(0, serpApiMaxQueries);
-    const serpApiSource = await getOrCreatePaidSearchSource(options.userId, "SERPAPI");
-
-    for (const query of serpApiQueries) {
-      try {
-        const jobs = await runProviderSearch({
-          userId: options.userId,
-          source: serpApiSource,
-          criteria: {
-            query,
-            ...paidSearchPlace,
-            limit: Math.min(limitPerQuery, 10)
-          },
-          profile,
-          index
-        });
-
-        trackImportedJobs(tracker, jobs);
-        reports.push({
-          name: `SerpApi Google Jobs: ${query}`,
-          type: "SERPAPI",
-          status: "imported",
-          imported: jobs.imported.length,
-          skipped: jobs.skipped,
-          ...freshnessFields(jobs),
-          bestRelevanceScore: jobs.bestRelevanceScore,
-          details: reportDetails("Pulled through SerpApi's Google Jobs API. This may consume provider credits.", jobs)
-        });
-      } catch (error) {
-        if (error instanceof PaidSearchLimitError) {
-          // The rest would be refused the same way, so stop and say why once.
-          reports.push({ name: `SerpApi Google Jobs: ${query}`, type: "SERPAPI", status: "skipped", imported: 0, details: error.message });
-          break;
-        }
-        reports.push({
-          name: `SerpApi Google Jobs: ${query}`,
-          type: "SERPAPI",
-          status: "error",
-          imported: 0,
-          details: error instanceof Error ? error.message : "SerpApi sync failed."
-        });
-      }
+    } else {
+      reports.push({
+        name: "TheirStack API",
+        type: "THEIRSTACK",
+        status: "skipped",
+        imported: 0,
+        details: "Set THEIRSTACK_API_KEY to enable broader multi-site job discovery through a licensed API."
+      });
     }
 
-    if (queries.length > serpApiQueries.length) {
+    if (process.env.SERPAPI_API_KEY) {
+      const serpApiMaxQueries = Math.min(
+        queries.length,
+        readPositiveIntegerEnv("SERPAPI_MAX_QUERIES_PER_RUN", 3)
+      );
+      const serpApiQueries = queries.slice(0, serpApiMaxQueries);
+      const serpApiSource = await getOrCreatePaidSearchSource(options.userId, "SERPAPI");
+
+      for (const query of serpApiQueries) {
+        try {
+          const jobs = await runProviderSearch({
+            userId: options.userId,
+            source: serpApiSource,
+            criteria: {
+              query,
+              ...paidSearchPlace,
+              limit: Math.min(limitPerQuery, 10)
+            },
+            profile,
+            index
+          });
+
+          trackImportedJobs(tracker, jobs);
+          reports.push({
+            name: `SerpApi Google Jobs: ${query}`,
+            type: "SERPAPI",
+            status: "imported",
+            imported: jobs.imported.length,
+            skipped: jobs.skipped,
+            ...freshnessFields(jobs),
+            bestRelevanceScore: jobs.bestRelevanceScore,
+            details: reportDetails("Pulled through SerpApi's Google Jobs API. This may consume provider credits.", jobs)
+          });
+        } catch (error) {
+          if (error instanceof PaidSearchLimitError) {
+            // The rest would be refused the same way, so stop and say why once.
+            reports.push({ name: `SerpApi Google Jobs: ${query}`, type: "SERPAPI", status: "skipped", imported: 0, details: error.message });
+            break;
+          }
+          reports.push({
+            name: `SerpApi Google Jobs: ${query}`,
+            type: "SERPAPI",
+            status: "error",
+            imported: 0,
+            details: error instanceof Error ? error.message : "SerpApi sync failed."
+          });
+        }
+      }
+
+      if (queries.length > serpApiQueries.length) {
+        reports.push({
+          name: "SerpApi Google Jobs",
+          type: "SERPAPI",
+          status: "skipped",
+          imported: 0,
+          details: `Skipped ${queries.length - serpApiQueries.length} SerpApi searches because SERPAPI_MAX_QUERIES_PER_RUN is ${serpApiMaxQueries}.`
+        });
+      }
+    } else {
       reports.push({
         name: "SerpApi Google Jobs",
         type: "SERPAPI",
         status: "skipped",
         imported: 0,
-        details: `Skipped ${queries.length - serpApiQueries.length} SerpApi searches because SERPAPI_MAX_QUERIES_PER_RUN is ${serpApiMaxQueries}.`
+        details: "Set SERPAPI_API_KEY to enable Google Jobs discovery through SerpApi."
       });
     }
   } else {
-    reports.push({
-      name: "SerpApi Google Jobs",
-      type: "SERPAPI",
-      status: "skipped",
-      imported: 0,
-      details: "Set SERPAPI_API_KEY to enable Google Jobs discovery through SerpApi."
-    });
+    for (const [name, type] of [["TheirStack API", "THEIRSTACK"], ["SerpApi Google Jobs", "SERPAPI"]] as const) {
+      reports.push({
+        name,
+        type,
+        status: "skipped",
+        imported: 0,
+        details: "Searched by the daily job search instead, at most three times a day."
+      });
+    }
   }
 
   const configuredSources = await prisma.jobSource.findMany({

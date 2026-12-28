@@ -6,17 +6,20 @@ import { agreeNextPath, hasAcceptedCurrentTerms } from "@/lib/terms-acceptance";
 import { UnauthorizedError, requireUserId } from "@/lib/user-context";
 
 /**
- * The first page a signed-in person opens each day starts that day's paid job search. It runs after
- * the page is sent, so nobody waits for it, and later page views stop at its once-a-day check.
+ * The first page a signed-in person opens each day starts that day's paid job search, and saving a
+ * changed job list starts another (up to three a day, lib/job-sources/daily-search.ts). It runs after
+ * the response is sent, so nobody waits for it, and later page views stop at its daily check.
  * Only the live site does this: a preview, a laptop or a test run must not spend search credits.
+ * True when a search may have started.
  */
-function searchOnFirstVisitOfTheDay(userId: string) {
-  if (process.env.VERCEL_ENV !== "production") return;
+export function startDailyJobSearch(userId: string) {
+  if (process.env.VERCEL_ENV !== "production") return false;
   after(async () => {
     // Loaded here so pages don't carry the job search code.
     const { runDailyJobSearch } = await import("@/lib/job-sources/daily-search");
     await runDailyJobSearch(userId);
   });
+  return true;
 }
 
 export async function requirePageUserId() {
@@ -38,6 +41,6 @@ export async function requirePageUserId() {
     redirect(requested ? `/agree?next=${encodeURIComponent(agreeNextPath(requested))}` : "/agree");
   }
 
-  searchOnFirstVisitOfTheDay(userId);
+  startDailyJobSearch(userId);
   return userId;
 }

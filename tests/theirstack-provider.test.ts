@@ -39,6 +39,12 @@ test("discoveredSince asks only for jobs found since then", async (t) => {
   assert.equal(body.discovered_at_gte, "2027-01-04T20:00:00.000Z");
 });
 
+test("jobs TheirStack already sent are left out, so they aren't charged for again", async (t) => {
+  const body = await requestBody(t, { query: "Nurse", excludeJobIds: [101, 102] });
+  assert.deepEqual(body.job_id_not, [101, 102]);
+  assert.equal("job_id_not" in (await requestBody(t, { query: "Nurse", excludeJobIds: [] })), false);
+});
+
 test("titles with nothing to search for make no request, which would return paid jobs of any kind", async (t) => {
   assert.deepEqual(await requestBody(t, { queries: [",", " "] }), {});
 });

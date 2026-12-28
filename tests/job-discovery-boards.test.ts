@@ -189,6 +189,18 @@ test("remote work typed as the place is searched as remote jobs, never as a city
   }
 });
 
+test("saving the job list searches the free boards only; TheirStack and Google Jobs wait for the daily search", async (t) => {
+  setup(t);
+  setEnv(t, { THEIRSTACK_API_KEY: "synthetic-key", SERPAPI_API_KEY: "synthetic-key" });
+  stub(t, prisma, "$queryRaw", async () => { throw new Error("A paid search was counted."); });
+  for (const type of ["THEIRSTACK", "SERPAPI"] as const) {
+    stub(t, getJobSourceProvider(type), "searchJobs", async () => { throw new Error(`${type} was asked.`); });
+  }
+  const result = await runAutomatedJobDiscovery({ userId: "user-1", queries: ["Solutions Engineer"], boardDirectory: [], includePaid: false });
+  const paid = result.reports.filter((report) => report.type === "THEIRSTACK" || report.type === "SERPAPI");
+  assert.deepEqual(paid.map((report) => report.status), ["skipped", "skipped"]);
+});
+
 test("configured-source sync no longer re-fetches board types that board discovery already covered", async (t) => {
   const state = setup(t);
 

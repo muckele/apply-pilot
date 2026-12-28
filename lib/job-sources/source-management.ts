@@ -224,7 +224,8 @@ export async function runJobSourceSync({
             unchanged: results.flatMap((run) => run.unchanged),
             skipped: results.reduce((total, run) => total + run.skipped, 0),
             duplicates: results.reduce((total, run) => total + run.duplicates, 0),
-            bestRelevanceScore: Math.max(...results.map((run) => run.bestRelevanceScore))
+            bestRelevanceScore: Math.max(...results.map((run) => run.bestRelevanceScore)),
+            providerJobIds: results.flatMap((run) => run.providerJobIds ?? [])
           };
     const aiSettings = await getOrCreateAiSettings(userId);
     const scoring = await scoreTopImportedJobs({

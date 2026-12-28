@@ -3,7 +3,12 @@ import { prisma } from "@/lib/prisma";
 
 const cleanupSampleRate = 0.01;
 
-export async function checkRateLimit(key: string, limit = 30, windowMs = 60_000) {
+export async function checkRateLimit(key: string, limit = 30, windowMs = 60_000): Promise<void> {
+  await countRateLimit(key, limit, windowMs);
+}
+
+/** checkRateLimit that also says how many times the key has been used in this window, this one included. */
+export async function countRateLimit(key: string, limit = 30, windowMs = 60_000) {
   const now = Date.now();
   const nowDate = new Date(now);
   const resetAt = new Date(now + windowMs);
@@ -28,6 +33,7 @@ export async function checkRateLimit(key: string, limit = 30, windowMs = 60_000)
   }
 
   await maybeCleanupExpiredBuckets(now);
+  return bucket.count;
 }
 
 async function maybeCleanupExpiredBuckets(now: number) {

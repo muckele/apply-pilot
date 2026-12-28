@@ -101,13 +101,13 @@ function setup(t: TestContext, env: Record<string, string | undefined> = {}) {
 
 const SIXTEEN_TITLES = Array.from({ length: 16 }, (_, index) => `Engineer ${index + 1}`);
 
-test("the defaults are 4 TheirStack and 6 Google Jobs searches a person a day", (t) => {
+test("the defaults fit three daily searches a person, one spare each, for about 30 people", (t) => {
   setup(t);
-  assert.deepEqual(paidSearchDailyLimits("THEIRSTACK"), { perPerson: 4, total: 40 });
-  assert.deepEqual(paidSearchDailyLimits("SERPAPI"), { perPerson: 6, total: 100 });
+  assert.deepEqual(paidSearchDailyLimits("THEIRSTACK"), { perPerson: 4, total: 100 });
+  assert.deepEqual(paidSearchDailyLimits("SERPAPI"), { perPerson: 10, total: 300 });
 });
 
-test("pressing Find jobs again and again stops at the day's limit, and says why once", async (t) => {
+test("a discovery run with the paid sources, again and again, stops at the day's limit, and says why once", async (t) => {
   const state = setup(t);
   const runs = [];
   for (let press = 0; press < 4; press += 1) {
@@ -115,17 +115,19 @@ test("pressing Find jobs again and again stops at the day's limit, and says why 
   }
 
   assert.equal(state.count("THEIRSTACK"), 4, "16 titles a press used to mean 16 paid searches a press");
-  assert.equal(state.count("SERPAPI"), 6);
+  assert.equal(state.count("SERPAPI"), 10);
   const limited = runs[0].reports.filter((report) => report.type === "THEIRSTACK" && report.status === "skipped");
   assert.equal(limited.length, 1);
   assert.match(limited[0].details ?? "", /today's 4 TheirStack searches/);
   assert.ok(runs[0].reports.every((report) => report.status !== "error"), "the limit is not shown as an error");
 });
 
-test("TheirStack is never asked for more than 25 jobs in one search", async (t) => {
+test("TheirStack is never asked for more than 50 jobs in one search, and Sync asks for 25", async (t) => {
   const state = setup(t);
-  await runJobSourceSync({ userId: "user-1", source: { ...source("THEIRSTACK"), boardToken: "Engineer" }, options: { limit: 100 } });
-  assert.equal(state.calls[0].criteria.limit, 25);
+  const theirStack = { ...source("THEIRSTACK"), boardToken: "Engineer" };
+  await runJobSourceSync({ userId: "user-1", source: theirStack, options: { limit: 100 } });
+  await runJobSourceSync({ userId: "user-1", source: theirStack });
+  assert.deepEqual(state.calls.map((call) => call.criteria.limit), [50, 25]);
 });
 
 test("Sync and Test on a paid job source count against the same limit", async (t) => {

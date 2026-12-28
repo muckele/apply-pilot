@@ -4,7 +4,7 @@ import type { AISettings, JobSource, JobSourceType } from "@prisma/client";
 
 import { getJobSourceProvider } from "@/lib/job-sources";
 import { DAILY_JOB_SEARCH_ACTION, runDailyJobSearch } from "@/lib/job-sources/daily-search";
-import type { JobSearchCriteria } from "@/lib/job-sources/types";
+import type { JobSearchCriteria, RawJob } from "@/lib/job-sources/types";
 import { prisma } from "@/lib/prisma";
 
 function stub(t: TestContext, owner: object, name: string, replacement: unknown) {
@@ -46,6 +46,8 @@ function setup(
     SERPAPI_API_KEY: "synthetic-serpapi-key",
     SERPAPI_MAX_QUERIES_PER_RUN: undefined,
     JOB_SEARCH_DAILY_PEOPLE_LIMIT: undefined,
+    JOB_SEARCH_DAILY_SEARCHES_PER_PERSON: undefined,
+    THEIRSTACK_JOBS_PER_SEARCH: undefined,
     // These tests run many days in one real day; tests/paid-search-limit.test.ts covers the limits.
     THEIRSTACK_DAILY_SEARCHES_PER_PERSON: "1000",
     SERPAPI_DAILY_SEARCHES_PER_PERSON: "1000",
@@ -60,6 +62,9 @@ function setup(
   const audits: Audit[] = [];
   const calls: Array<{ type: JobSourceType; criteria: JobSearchCriteria }> = [];
   const failing = new Set<JobSourceType>();
+  // What each provider returns; nothing unless a test says so.
+  const respond: { jobs: (type: JobSourceType, criteria: JobSearchCriteria) => RawJob[] } = { jobs: () => [] };
+  const saved: Array<{ title: string; company: string }> = [];
   const sources = (options.sources ?? []).map((source, index) => makeSource({ id: `own-${index}`, ...source }));
 
   function makeSource(values: Partial<JobSource> & { type: JobSourceType }): JobSource {
@@ -86,7 +91,7 @@ function setup(
     stub(t, getJobSourceProvider(type), "searchJobs", async (criteria: JobSearchCriteria) => {
       calls.push({ type, criteria });
       if (failing.has(type)) throw new Error("Provider is down.");
-      return [];
+      return respond.jobs(type, criteria);
     });
   }
   stub(t, prisma, "$queryRaw", async (_sql: TemplateStringsArray, key: string, resetAt: Date) => {
@@ -98,6 +103,13 @@ function setup(
   stub(t, prisma.rateLimitBucket, "findUnique", async ({ where }: { where: { key: string } }) =>
     buckets.has(where.key) ? { key: where.key } : null
   );
+  stub(t, prisma.rateLimitBucket, "findMany", async ({ where }: { where: { key: { in: string[] } } }) =>
+    where.key.in.filter((key) => buckets.has(key)).map((key) => ({ key, count: buckets.get(key) }))
+  );
+  stub(t, prisma.jobPosting, "upsert", async ({ create }: { create: { title: string; company: string } }) => {
+    saved.push({ title: create.title, company: create.company });
+    return { id: `posting-${saved.length}`, ...create };
+  });
   stub(t, prisma.rateLimitBucket, "deleteMany", async () => ({ count: 0 }));
   stub(t, prisma.jobDiscoveryPreference, "findUnique", async () =>
     options.preference === null ? null : { targetSearches: TITLES, location: "", remoteOnly: false, ...options.preference }
@@ -140,7 +152,7 @@ function setup(
   } satisfies AISettings));
 
   const searches = (type: JobSourceType) => calls.filter((call) => call.type === type).map((call) => call.criteria);
-  return { audits, buckets, claimedUntil, calls, failing, searches, sources, options };
+  return { audits, buckets, claimedUntil, calls, failing, respond, saved, searches, sources, options };
 }
 
 test("the first visit of the day searches TheirStack and Google Jobs", async (t) => {
@@ -151,11 +163,20 @@ test("the first visit of the day searches TheirStack and Google Jobs", async (t)
   assert.equal(moreTheirStack.length, 0);
   assert.deepEqual(theirStack.queries, TITLES);
   assert.equal(theirStack.location, "Example City, CA");
-  assert.equal(theirStack.limit, 15);
+  assert.equal(theirStack.limit, 30);
   assert.ok(state.calls.every((call) => call.criteria.fresh), "yesterday's cached answer is never reused");
   assert.equal(state.searches("SERPAPI").length, 3);
   assert.ok(state.searches("SERPAPI").every((criteria) => criteria.location === "Example City, CA"));
   assert.deepEqual(state.audits.map((audit) => audit.action), [DAILY_JOB_SEARCH_ACTION, DAILY_JOB_SEARCH_ACTION]);
+});
+
+test("THEIRSTACK_JOBS_PER_SEARCH sets how many TheirStack jobs a search asks for, up to 50", async (t) => {
+  const state = setup(t);
+  setEnv(t, "THEIRSTACK_JOBS_PER_SEARCH", "45");
+  await runDailyJobSearch("user-1", MONDAY);
+  setEnv(t, "THEIRSTACK_JOBS_PER_SEARCH", "500");
+  await runDailyJobSearch("user-1", TUESDAY);
+  assert.deepEqual(state.searches("THEIRSTACK").map((criteria) => criteria.limit), [45, 50]);
 });
 
 test("later visits the same day search nothing, even at the same moment", async (t) => {
@@ -171,7 +192,8 @@ test("the day's claim outlasts the day, so clean-up can't let a second search th
   const state = setup(t);
   await runDailyJobSearch("user-1", MONDAY);
   const dailyClaims = [...state.claimedUntil].filter(([key]) => key.startsWith("daily-job-search:"));
-  assert.equal(dailyClaims.length, 2);
+  // This job list, this person's searches today, and the day's places.
+  assert.equal(dailyClaims.length, 3);
   for (const [, resetAt] of dailyClaims) {
     assert.ok(resetAt.getTime() - Date.now() > 25 * 60 * 60_000);
   }
@@ -195,6 +217,100 @@ test("TheirStack is asked only for jobs found since the last search, so repeats 
   const [first, second] = state.searches("THEIRSTACK");
   assert.equal(first.discoveredSince, undefined);
   assert.equal(second.discoveredSince?.toISOString(), MONDAY.toISOString());
+});
+
+test("a changed job list searches again the same day, up to three searches, then shows the saved jobs", async (t) => {
+  const state = setup(t);
+  await runDailyJobSearch("user-1", MONDAY);
+  for (const titles of [["Office Manager"], ["Office Manager"], ["Nurse"], ["Data Analyst"], TITLES]) {
+    state.options.preference = { targetSearches: titles };
+    await runDailyJobSearch("user-1", MONDAY);
+  }
+  // Monday: the first visit, Office Manager, Nurse. Data Analyst waits, and the first list was already searched.
+  assert.deepEqual(state.searches("THEIRSTACK").map((criteria) => criteria.queries), [TITLES, ["Office Manager"], ["Nurse"]]);
+  assert.equal(state.searches("SERPAPI").length, 3 + 1 + 1);
+
+  await runDailyJobSearch("user-1", TUESDAY);
+  assert.equal(state.searches("THEIRSTACK").length, 4);
+});
+
+test("a new place or remote choice counts as a changed list, and so does a source's own search", async (t) => {
+  const state = setup(t);
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { location: "Example City, CA" };
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { location: "Example City, CA", remoteOnly: true };
+  await runDailyJobSearch("user-1", MONDAY);
+  assert.deepEqual(
+    state.searches("THEIRSTACK").map((criteria) => [criteria.location, criteria.remote]),
+    [[undefined, false], ["Example City, CA", false], ["Example City, CA", true]]
+  );
+});
+
+test("JOB_SEARCH_DAILY_SEARCHES_PER_PERSON=1 keeps it to once a day whatever changes", async (t) => {
+  const state = setup(t);
+  setEnv(t, "JOB_SEARCH_DAILY_SEARCHES_PER_PERSON", "1");
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { targetSearches: ["Office Manager"] };
+  await runDailyJobSearch("user-1", MONDAY);
+  assert.equal(state.searches("THEIRSTACK").length, 1);
+});
+
+test("someone refused by the day's people limit isn't let in by changing their list", async (t) => {
+  const state = setup(t);
+  setEnv(t, "JOB_SEARCH_DAILY_PEOPLE_LIMIT", "1");
+  stub(t, prisma.jobSource, "findMany", async () => []);
+  await runDailyJobSearch("user-2", MONDAY);
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { targetSearches: ["Office Manager"] };
+  await runDailyJobSearch("user-1", MONDAY);
+  assert.equal(state.searches("THEIRSTACK").length, 1);
+});
+
+test("a person's second and third searches don't take more of the day's places", async (t) => {
+  const state = setup(t);
+  setEnv(t, "JOB_SEARCH_DAILY_PEOPLE_LIMIT", "2");
+  stub(t, prisma.jobSource, "findMany", async () => []);
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { targetSearches: ["Office Manager"] };
+  await runDailyJobSearch("user-1", MONDAY);
+  await runDailyJobSearch("user-2", MONDAY);
+  assert.equal(state.searches("THEIRSTACK").length, 3);
+});
+
+test("TheirStack is never asked again for jobs it already sent this person, even after the list changes", async (t) => {
+  const state = setup(t);
+  let next = 1;
+  // Jobs that don't match the titles are thrown away, but TheirStack has charged for them all the same.
+  state.respond.jobs = (type) =>
+    type === "THEIRSTACK" ? [0, 1].map(() => ({ id: next++, job_title: "Pastry Chef", company: "Example Bakery" })) : [];
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { targetSearches: ["Office Manager"] };
+  await runDailyJobSearch("user-1", MONDAY);
+  await runDailyJobSearch("user-1", TUESDAY);
+
+  const [first, second, third] = state.searches("THEIRSTACK");
+  assert.equal(first.excludeJobIds, undefined);
+  assert.deepEqual(second.excludeJobIds, [1, 2]);
+  assert.equal(second.discoveredSince, undefined, "a changed list looks back further, but still skips what was sent");
+  assert.deepEqual(new Set(third.excludeJobIds), new Set([1, 2, 3, 4]));
+  assert.equal(third.discoveredSince?.toISOString(), MONDAY.toISOString());
+  assert.equal(state.saved.length, 0);
+});
+
+test("only jobs that match the person's titles are saved, and Google Jobs isn't sent TheirStack's ids", async (t) => {
+  const state = setup(t, { preference: { targetSearches: ["Office Manager"] } });
+  const posted = new Date().toISOString();
+  state.respond.jobs = (type) =>
+    type === "THEIRSTACK"
+      ? [
+          { id: 7, job_title: "Office Manager", company: "Example Dental", url: "https://jobs.example.com/office-manager", description: "We are hiring an Office Manager to run our front office. You will manage scheduling, vendors, billing, office operations and a team of four, and work with customers every day.", date_posted: posted },
+          { id: 8, job_title: "Forward Deployed Engineer", company: "Example Defense", url: "https://jobs.example.com/fde", description: "Write software.", date_posted: posted }
+        ]
+      : [];
+  await runDailyJobSearch("user-1", MONDAY);
+  assert.deepEqual(state.saved.map((job) => job.title), ["Office Manager"]);
+  assert.ok(state.searches("SERPAPI").every((criteria) => criteria.excludeJobIds === undefined));
 });
 
 test("changed titles or city start a full TheirStack search again", async (t) => {

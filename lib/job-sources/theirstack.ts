@@ -56,6 +56,10 @@ export class TheirStackProvider implements JobSourceProvider {
     if (criteria.discoveredSince) {
       body.discovered_at_gte = criteria.discoveredSince.toISOString();
     }
+    if (criteria.excludeJobIds?.length) {
+      // TheirStack charges for every posting it returns, even one it sent before.
+      body.job_id_not = criteria.excludeJobIds;
+    }
     if (criteria.remote) {
       body.remote = true;
     } else if (criteria.location) {
