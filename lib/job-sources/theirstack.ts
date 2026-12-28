@@ -1,6 +1,6 @@
 import { usLocationForms } from "@/lib/job-sources/location-match";
 import type { JobSourceProvider, JobSearchCriteria, NormalizedJob, RawJob } from "@/lib/job-sources/types";
-import { detectTechStack, htmlToText, providerFetchOptions, splitRequirementText } from "@/lib/job-sources/utils";
+import { detectTechStack, fetchPaidProvider, htmlToText, splitRequirementText } from "@/lib/job-sources/utils";
 
 type TheirStackJob = {
   id?: number;
@@ -65,15 +65,18 @@ export class TheirStackProvider implements JobSourceProvider {
       );
     }
 
-    const response = await fetch("https://api.theirstack.com/v1/jobs/search", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
+    const response = await fetchPaidProvider(
+      "https://api.theirstack.com/v1/jobs/search",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(body)
       },
-      body: JSON.stringify(body),
-      ...providerFetchOptions(criteria.fresh)
-    });
+      criteria.fresh
+    );
 
     if (!response.ok) {
       throw new Error(`TheirStack returned ${response.status}.`);

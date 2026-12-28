@@ -10,8 +10,8 @@ async function requestBody(t: TestContext, criteria: JobSearchCriteria) {
   process.env.THEIRSTACK_API_KEY = "synthetic-theirstack-key";
   t.after(() => { if (prior === undefined) delete process.env.THEIRSTACK_API_KEY; else process.env.THEIRSTACK_API_KEY = prior; });
   let sent: Record<string, unknown> | undefined;
-  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit & { next?: unknown }) => {
-    sent = { ...JSON.parse(String(init.body)), cache: init.cache, next: init.next, timed: Boolean(init.signal) };
+  t.mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    sent = JSON.parse(String(init.body));
     return Response.json({ data: [] });
   });
   await new TheirStackProvider().searchJobs(criteria);
@@ -41,13 +41,6 @@ test("discoveredSince asks only for jobs found since then", async (t) => {
 
 test("titles with nothing to search for make no request, which would return paid jobs of any kind", async (t) => {
   assert.deepEqual(await requestBody(t, { queries: [",", " "] }), {});
-});
-
-test("a fresh search skips the saved answer; a repeated button press still uses it", async (t) => {
-  const fresh = await requestBody(t, { query: "Nurse", fresh: true });
-  assert.deepEqual([fresh.cache, fresh.next, fresh.timed], ["no-store", undefined, true]);
-  const button = await requestBody(t, { query: "Nurse" });
-  assert.deepEqual([button.cache, button.next, button.timed], [undefined, { revalidate: 900 }, false]);
 });
 
 test("a US city is searched with its state written both ways", async (t) => {

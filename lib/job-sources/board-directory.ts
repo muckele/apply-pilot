@@ -3,6 +3,7 @@ import { z } from "zod";
 import directoryData from "@/data/job-board-directory.json";
 import { boardAtsTypes, isValidBoardToken, type BoardAts } from "@/lib/job-sources/board-url";
 import { locationPreferenceMatch, preferredLocationsFromProfile } from "@/lib/job-sources/location-match";
+import { placeSaysRemote } from "@/lib/job-sources/remote";
 import { normalizeText } from "@/lib/normalize";
 
 /**
@@ -170,7 +171,7 @@ export function directoryPreferencesFrom({
   remoteOnly?: boolean;
 }): DirectoryPreferences {
   const allLocations = uniqueTrimmed([location, ...(profile?.preferredLocations ?? []), profile?.location]);
-  const wantsRemoteLocation = allLocations.some((value) => normalizeText(value).includes("remote"));
+  const wantsRemoteLocation = allLocations.some(placeSaysRemote);
   const placeLocations = new Set(
     preferredLocationsFromProfile({ preferredLocations: allLocations }).map((value) => value.toLowerCase())
   );

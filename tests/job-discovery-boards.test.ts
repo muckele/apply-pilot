@@ -4,6 +4,7 @@ import type { AISettings, JobPosting, JobSource, UserProfile } from "@prisma/cli
 
 import { getJobSourceProvider } from "@/lib/job-sources";
 import { runAutomatedJobDiscovery, runScheduledBoardDiscovery } from "@/lib/job-sources/discovery";
+import type { JobSearchCriteria } from "@/lib/job-sources/types";
 import { normalizeText, normalizeUrl } from "@/lib/normalize";
 import { prisma } from "@/lib/prisma";
 
@@ -154,6 +155,31 @@ test("followed boards run first and an aggregator copy of the same job is droppe
   assert.equal(result.reports[0].name, "Acme (Greenhouse)", "boards are reported first");
   assert.equal(result.reports.find((report) => report.type === "REMOTIVE")?.duplicates, 1);
   assert.equal(result.duplicates, 1);
+});
+
+test("remote work typed as the place is searched as remote jobs, never as a city, in the paid sources", async (t) => {
+  setup(t);
+  setEnv(t, { THEIRSTACK_API_KEY: "synthetic-key", SERPAPI_API_KEY: "synthetic-key" });
+  const asked: Array<[string | undefined, boolean | undefined]> = [];
+  for (const type of ["THEIRSTACK", "SERPAPI"] as const) {
+    stub(t, getJobSourceProvider(type), "searchJobs", async ({ location, remote }: JobSearchCriteria) => {
+      asked.push([location, remote]);
+      return [];
+    });
+  }
+
+  for (const [typed, remoteOnly, ...expected] of [
+    ["Remote", false, undefined, true],
+    ["Work from home", false, undefined, true],
+    ["Austin, TX - no WFH", false, "Austin, TX", false],
+    ["Not remote", false, "", false],
+    ["Austin, TX", false, "Austin, TX", false],
+    ["Austin, TX", true, "Austin, TX", true]
+  ] as const) {
+    asked.length = 0;
+    await runAutomatedJobDiscovery({ userId: "user-1", queries: ["Solutions Engineer"], location: typed, remoteOnly, boardDirectory: [] });
+    assert.deepEqual(asked, [expected, expected], `${typed}, remote only ${remoteOnly}`);
+  }
 });
 
 test("configured-source sync no longer re-fetches board types that board discovery already covered", async (t) => {
