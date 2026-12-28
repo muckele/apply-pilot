@@ -35,6 +35,7 @@ import {
   type VaultRow
 } from "@/lib/sign-up/vault";
 import { normalizeText } from "@/lib/normalize";
+import { hasAcceptedCurrentTerms, recordTermsAcceptance } from "@/lib/terms-acceptance";
 
 /**
  * Loads and saves the sign-up's answers in the stores Apply Pilot already has: the profile, the
@@ -45,7 +46,7 @@ import { normalizeText } from "@/lib/normalize";
 
 type Db = Prisma.TransactionClient | typeof prisma;
 
-export const TERMS_ACCEPTED_ACTION = "sign-up.terms-accepted";
+export { TERMS_ACCEPTED_ACTION } from "@/lib/terms-acceptance";
 
 export type ResumeSummary = {
   title: string;
@@ -122,7 +123,7 @@ export async function loadSignUpState(userId: string, now: Date = new Date()): P
     vaultRows(prisma, userId),
     loadApplicationDetails(userId),
     getMasterResumeDetail(userId),
-    prisma.auditLog.findFirst({ where: { userId, action: TERMS_ACCEPTED_ACTION }, select: { id: true } })
+    hasAcceptedCurrentTerms(userId)
   ]);
 
   const answers: SignUpAnswers = {};
@@ -217,13 +218,8 @@ async function saveProfileFields(
   return true;
 }
 
-async function saveTerms(userId: string): Promise<Changed> {
-  const existing = await prisma.auditLog.findFirst({ where: { userId, action: TERMS_ACCEPTED_ACTION }, select: { id: true } });
-  if (existing) return { changed: false };
-  await prisma.auditLog.create({
-    data: { userId, action: TERMS_ACCEPTED_ACTION, resource: "User", resourceId: userId, metadata: { source: "sign-up" } }
-  });
-  return { changed: true };
+function saveTerms(userId: string): Promise<Changed> {
+  return recordTermsAcceptance(userId, "sign-up");
 }
 
 function auditSave(db: Db, userId: string, screen: string, resource: string, metadata: Record<string, number> = {}) {

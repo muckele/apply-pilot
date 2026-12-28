@@ -1033,3 +1033,6 @@
   .signup-actions { margin-top: 24px; }
   .signup-actions .public-button { padding-inline: 20px; }
 }
+
+.agree-form { display: grid; gap: 18px; margin: 24px 0 16px; }
+.agree-form .public-button { justify-self: start; }

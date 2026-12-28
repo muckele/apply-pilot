@@ -56,8 +56,8 @@ test("denied and unavailable auth states are safe and disclose no deployment con
   const unavailableHtml = await renderPublicAuthPage("login", "unavailable");
   const rendered = `${deniedHtml}${unavailableHtml}`;
 
-  assert.match(deniedHtml, /Access not available\./);
-  assert.match(deniedHtml, /This Google account is not approved for this deployment\./);
+  assert.match(deniedHtml, /This Google account isn.+?t on the invite list\./);
+  assert.match(deniedHtml, /Apply Pilot is invite-only while we test it\./);
   assert.match(deniedHtml, /Sign out/);
   assert.match(unavailableHtml, /Google sign-in is temporarily unavailable\./);
   assert.doesNotMatch(
@@ -87,4 +87,29 @@ test("signup and login keep the allowlist check; login redirects approved sessio
     googleButtonSource,
     /await signIn\("google", \{ redirectTo: signInRedirectPath\(callbackUrl\) \}\);/
   );
+});
+
+test("a Google account that isn't invited comes back to our sign-in page, which says so and lets them try another", async () => {
+  const { PublicAuthPage, signInErrorFromParam } = await import("@/components/public-auth/public-auth-page");
+  const render = (error: unknown) =>
+    renderToStaticMarkup(
+      React.createElement(PublicAuthPage, {
+        mode: "login",
+        authState: "available",
+        googleAction: React.createElement("button", null, "Continue with Google"),
+        signInError: signInErrorFromParam(error)
+      })
+    );
+
+  const notInvited = render("AccessDenied");
+  assert.match(notInvited, /This Google account isn.+?t on the invite list\./);
+  assert.match(notInvited, /Continue with Google/);
+  assert.doesNotMatch(notInvited, /AUTH_ALLOWED_EMAILS|allowlist/i);
+
+  assert.match(render("OAuthCallbackError"), /Sign-in didn.+?t finish\./);
+  assert.doesNotMatch(render(undefined), /invite list|Sign-in didn/);
+  assert.doesNotMatch(render(["AccessDenied"]), /invite list|Sign-in didn/);
+
+  const { authConfig } = await import("@/lib/auth");
+  assert.equal(authConfig.pages?.error, "/login", "Auth.js's own error page would show instead");
 });

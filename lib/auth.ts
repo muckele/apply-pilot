@@ -24,6 +24,11 @@ export const authConfig = {
   session: {
     strategy: "database"
   },
+  // A refused or failed Google sign-in comes back to our own sign-in page, which says why
+  // (?error=AccessDenied means the account isn't on the invite list), not Auth.js's default page.
+  pages: {
+    error: "/login"
+  },
   callbacks: {
     signIn({ profile }) {
       return isEmailAllowedForAuth(profile?.email);

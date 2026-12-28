@@ -1,7 +1,7 @@
 import { BriefcaseBusiness, MapPin, ShieldCheck } from "lucide-react";
 import Link from "next/link";
 
-import { AccessDeniedNotice } from "@/components/public-auth/access-denied-notice";
+import { AccessDeniedNotice, SignInFailedNotice } from "@/components/public-auth/access-denied-notice";
 import { AuthRunway } from "@/components/public-auth/auth-runway";
 import { PublicBrand } from "@/components/public-brand";
 
@@ -14,7 +14,23 @@ type PublicAuthPageProps = {
   // the Apply Pilot browser window opens signed out. Google refuses to sign in there, so the
   // page then leads with the code and keeps Google as a secondary choice.
   codeSignIn?: React.ReactNode;
+  // Why the last Google sign-in came back without a session (the error Auth.js adds to /login).
+  signInError?: SignInError;
 };
+
+export type SignInError = "not-invited" | "failed";
+
+/** Auth.js's error name from /login?error=..., in the page's terms. Anything unknown is a failure. */
+export function signInErrorFromParam(value: unknown): SignInError | undefined {
+  if (typeof value !== "string" || !value) return undefined;
+  return value === "AccessDenied" ? "not-invited" : "failed";
+}
+
+function SignInErrorNotice({ error }: { error?: SignInError }) {
+  if (error === "not-invited") return <AccessDeniedNotice />;
+  if (error === "failed") return <SignInFailedNotice />;
+  return null;
+}
 
 const copy = {
   signup: {
@@ -66,7 +82,8 @@ function CodeFirstAuthPage({
   authState,
   googleAction,
   deniedAction,
-  codeSignIn
+  codeSignIn,
+  signInError
 }: Omit<PublicAuthPageProps, "mode">) {
   return (
     <div className="public-auth-page public-auth-login public-auth-code-first">
@@ -88,16 +105,24 @@ function CodeFirstAuthPage({
               <GoogleAccessNote />
             </details>
           </div>
-          {authState === "denied" ? <AccessDeniedNotice action={deniedAction} /> : null}
+          {authState === "denied" ? <AccessDeniedNotice action={deniedAction} /> : <SignInErrorNotice error={signInError} />}
         </section>
       </main>
     </div>
   );
 }
 
-export function PublicAuthPage({ mode, authState, googleAction, deniedAction, codeSignIn }: PublicAuthPageProps) {
+export function PublicAuthPage({ mode, authState, googleAction, deniedAction, codeSignIn, signInError }: PublicAuthPageProps) {
   if (mode === "login" && codeSignIn) {
-    return <CodeFirstAuthPage authState={authState} googleAction={googleAction} deniedAction={deniedAction} codeSignIn={codeSignIn} />;
+    return (
+      <CodeFirstAuthPage
+        authState={authState}
+        googleAction={googleAction}
+        deniedAction={deniedAction}
+        codeSignIn={codeSignIn}
+        signInError={signInError}
+      />
+    );
   }
 
   const content = copy[mode];
@@ -124,7 +149,7 @@ export function PublicAuthPage({ mode, authState, googleAction, deniedAction, co
             <div className="public-auth-alternate"><span>{content.prompt}</span> <Link href={content.linkHref}>{content.linkLabel}</Link></div>
             <GoogleAccessNote />
           </div>
-          {authState === "denied" ? <AccessDeniedNotice action={deniedAction} /> : null}
+          {authState === "denied" ? <AccessDeniedNotice action={deniedAction} /> : <SignInErrorNotice error={signInError} />}
         </section>
       </main>
     </div>

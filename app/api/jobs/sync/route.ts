@@ -4,7 +4,8 @@ import { z } from "zod";
 import { runJobSourceSync } from "@/lib/job-sources/source-management";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireAgreedUserId } from "@/lib/terms-acceptance";
+import { apiErrorResponse } from "@/lib/user-context";
 import { prisma } from "@/lib/prisma";
 
 const syncSchema = z.object({
@@ -14,7 +15,7 @@ const syncSchema = z.object({
 
 export async function POST(request: NextRequest) {
   try {
-    const userId = await requireUserId();
+    const userId = await requireAgreedUserId();
     await checkRateLimit(`job-sync:${userId}`, 6, 60_000);
     const input = syncSchema.parse(await request.json());
     const source = await prisma.jobSource.findFirstOrThrow({

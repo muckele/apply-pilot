@@ -1,0 +1,95 @@
+import type { JobSource } from "@prisma/client";
+
+import { PublicApiError } from "@/lib/api-errors";
+import { paidSearchSourceTypes } from "@/lib/job-sources/source-policy";
+import { METRICS_TIME_ZONE } from "@/lib/metrics/weeks";
+import { logger } from "@/lib/monitoring/logger";
+import { checkRateLimit } from "@/lib/security/rate-limit";
+
+type PaidSearchType = (typeof paidSearchSourceTypes)[number];
+
+/**
+ * TheirStack charges a credit for every job it returns, so one search is clamped to this many jobs.
+ * With the search limits below, that bounds what a day can cost.
+ */
+export const THEIRSTACK_MAX_JOBS_PER_SEARCH = 25;
+
+/**
+ * How many paid searches a day can make, for one person and for everyone together, counted on
+ * Pacific days. Every paid search counts: the daily search on first visit, the Find jobs button,
+ * Sync on a job source and its Test button. Each can be set lower or higher with its environment
+ * setting, and 0 turns that source's paid searches off.
+ */
+const dailyLimits: Record<PaidSearchType, { perPerson: [string, number]; total: [string, number] }> = {
+  THEIRSTACK: {
+    perPerson: ["THEIRSTACK_DAILY_SEARCHES_PER_PERSON", 4],
+    total: ["THEIRSTACK_DAILY_SEARCHES_TOTAL", 40]
+  },
+  SERPAPI: {
+    perPerson: ["SERPAPI_DAILY_SEARCHES_PER_PERSON", 6],
+    total: ["SERPAPI_DAILY_SEARCHES_TOTAL", 100]
+  }
+};
+
+/** Longer than any day, so a day's count is never cleaned up before the day ends. */
+const countMs = 48 * 60 * 60_000;
+const dayFormat = new Intl.DateTimeFormat("en-CA", { timeZone: METRICS_TIME_ZONE });
+
+const providerNames: Record<PaidSearchType, string> = { THEIRSTACK: "TheirStack", SERPAPI: "Google Jobs (SerpApi)" };
+
+export class PaidSearchLimitError extends PublicApiError {
+  constructor(message: string) {
+    super(message, 429);
+    this.name = "PaidSearchLimitError";
+  }
+}
+
+export function isPaidSearchType(type: JobSource["type"]): type is PaidSearchType {
+  return (paidSearchSourceTypes as readonly string[]).includes(type);
+}
+
+/** A whole number from the environment, 0 included; anything else falls back. */
+function readLimit([name, fallback]: [string, number]) {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 0 ? value : fallback;
+}
+
+export function paidSearchDailyLimits(type: PaidSearchType) {
+  return { perPerson: readLimit(dailyLimits[type].perPerson), total: readLimit(dailyLimits[type].total) };
+}
+
+async function within(key: string, limit: number) {
+  try {
+    await checkRateLimit(key, limit, countMs);
+    return true;
+  } catch (error) {
+    if (error instanceof PublicApiError) return false;
+    throw error;
+  }
+}
+
+/**
+ * Counts one paid search against today's limits, or throws PaidSearchLimitError when either is
+ * used up. Call it right before the provider is asked, so nothing is spent past the limit.
+ */
+export async function claimPaidSearch(userId: string, type: PaidSearchType, now = new Date()) {
+  const { perPerson, total } = paidSearchDailyLimits(type);
+  const day = dayFormat.format(now);
+  const name = providerNames[type];
+
+  if (!(await within(`paid-search:${type}:${day}:${userId}`, perPerson))) {
+    throw new PaidSearchLimitError(
+      perPerson === 0
+        ? `${name} searches are turned off.`
+        : `You've used today's ${perPerson} ${name} searches. They start again tomorrow. Free sources still run.`
+    );
+  }
+  if (!(await within(`paid-search:${type}:${day}`, total))) {
+    logger.warn("paid_search.daily_total_reached", { type, total });
+    throw new PaidSearchLimitError(
+      `Apply Pilot has used today's ${name} searches for everyone. They start again tomorrow. Free sources still run.`
+    );
+  }
+}

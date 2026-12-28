@@ -50,6 +50,16 @@ function isPublicPath(pathname: string) {
   );
 }
 
+export const REQUESTED_PATH_HEADER = "x-apply-pilot-path";
+
+// Pages that send someone to /agree first (lib/page-context.ts) read this to bring them back after.
+// It is always set here, from the URL itself, so a header the browser sent is replaced.
+function nextWithRequestedPath(request: NextRequest) {
+  const headers = new Headers(request.headers);
+  headers.set(REQUESTED_PATH_HEADER, request.nextUrl.pathname + request.nextUrl.search);
+  return NextResponse.next({ request: { headers } });
+}
+
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
@@ -63,11 +73,11 @@ export function proxy(request: NextRequest) {
   }
 
   if (process.env.NODE_ENV !== "production" && process.env.ALLOW_DEMO_USER === "true") {
-    return NextResponse.next();
+    return nextWithRequestedPath(request);
   }
 
   if (hasSessionCookie(request) || hasExtensionBearerToken(request)) {
-    return NextResponse.next();
+    return nextWithRequestedPath(request);
   }
 
   if (pathname.startsWith("/api/")) {

@@ -57,6 +57,9 @@ function setup(
   setEnv(t, "AI_ENABLED", "false");
   setEnv(t, "AI_MOCK_MODE", "false");
   const searched: Array<string | undefined> = [];
+  // The paid sources' daily limit (tests/paid-search-limit.test.ts) counts in memory here.
+  stub(t, prisma, "$queryRaw", async () => [{ count: 1 }]);
+  stub(t, prisma.rateLimitBucket, "deleteMany", async () => ({ count: 0 }));
   const sourceUpdates: Array<Record<string, unknown>> = [];
   stub(t, getJobSourceProvider(type), "searchJobs", async (criteria: JobSearchCriteria) => {
     searched.push(criteria.query);

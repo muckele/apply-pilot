@@ -45,7 +45,12 @@ function setup(
     THEIRSTACK_API_KEY: "synthetic-theirstack-key",
     SERPAPI_API_KEY: "synthetic-serpapi-key",
     SERPAPI_MAX_QUERIES_PER_RUN: undefined,
-    JOB_SEARCH_DAILY_PEOPLE_LIMIT: undefined
+    JOB_SEARCH_DAILY_PEOPLE_LIMIT: undefined,
+    // These tests run many days in one real day; tests/paid-search-limit.test.ts covers the limits.
+    THEIRSTACK_DAILY_SEARCHES_PER_PERSON: "1000",
+    SERPAPI_DAILY_SEARCHES_PER_PERSON: "1000",
+    THEIRSTACK_DAILY_SEARCHES_TOTAL: "1000",
+    SERPAPI_DAILY_SEARCHES_TOTAL: "1000"
   })) {
     setEnv(t, name, value);
   }
@@ -165,8 +170,9 @@ test("later visits the same day search nothing, even at the same moment", async 
 test("the day's claim outlasts the day, so clean-up can't let a second search through", async (t) => {
   const state = setup(t);
   await runDailyJobSearch("user-1", MONDAY);
-  assert.equal(state.claimedUntil.size, 2);
-  for (const resetAt of state.claimedUntil.values()) {
+  const dailyClaims = [...state.claimedUntil].filter(([key]) => key.startsWith("daily-job-search:"));
+  assert.equal(dailyClaims.length, 2);
+  for (const [, resetAt] of dailyClaims) {
     assert.ok(resetAt.getTime() - Date.now() > 25 * 60 * 60_000);
   }
 });

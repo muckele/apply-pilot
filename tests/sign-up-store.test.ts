@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 
 import { PublicApiError } from "@/lib/api-errors";
+import { LEGAL_DETAILS } from "@/lib/legal-details";
 import { normalizeText } from "@/lib/normalize";
 import { prisma } from "@/lib/prisma";
 import { loadSignUpState, saveSignUpScreen } from "@/lib/sign-up/store";
@@ -117,6 +118,7 @@ test("the terms tick is recorded once, with its date, as a consent record", asyn
   const audit = first.writes().find((call) => call.model === "auditLog")?.args as { data: Record<string, unknown> };
   assert.equal(audit.data.userId, "user-1");
   assert.equal(audit.data.action, "sign-up.terms-accepted");
+  assert.deepEqual(audit.data.metadata, { source: "sign-up", termsVersion: LEGAL_DETAILS.effectiveDate });
 });
 
 test("an existing terms record is not written again", async (t) => {

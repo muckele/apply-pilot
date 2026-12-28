@@ -20,6 +20,12 @@ import {
   persistCandidates,
   type RunDedupeIndex
 } from "@/lib/job-sources/ingestion";
+import {
+  PaidSearchLimitError,
+  THEIRSTACK_MAX_JOBS_PER_SEARCH,
+  claimPaidSearch,
+  isPaidSearchType
+} from "@/lib/job-sources/paid-search-limit";
 import { evaluateForImport, normalizedJobKey, readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
 import { scoreJobRelevance } from "@/lib/job-sources/relevance";
 import { placeSaysRemote, withoutRefusedRemote } from "@/lib/job-sources/remote";
@@ -356,6 +362,13 @@ async function runProviderSearch({
   index: RunDedupeIndex;
 }) {
   const provider = getJobSourceProvider(source.type);
+  // Every paid search, whichever button or visit starts it, counts against today's limits first.
+  if (isPaidSearchType(source.type)) {
+    await claimPaidSearch(userId, source.type);
+    if (source.type === "THEIRSTACK") {
+      criteria = { ...criteria, limit: Math.min(criteria.limit ?? THEIRSTACK_MAX_JOBS_PER_SEARCH, THEIRSTACK_MAX_JOBS_PER_SEARCH) };
+    }
+  }
   const rawJobs = await provider.searchJobs(criteria);
 
   return importRawJobs({
@@ -736,6 +749,11 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
           details: reportDetails("Pulled through TheirStack's licensed jobs API. This may consume provider credits.", jobs)
         });
       } catch (error) {
+        if (error instanceof PaidSearchLimitError) {
+          // The rest would be refused the same way, so stop and say why once.
+          reports.push({ name: `TheirStack: ${query}`, type: "THEIRSTACK", status: "skipped", imported: 0, details: error.message });
+          break;
+        }
         reports.push({
           name: `TheirStack: ${query}`,
           type: "THEIRSTACK",
@@ -789,6 +807,11 @@ export async function runAutomatedJobDiscovery(options: AutomatedDiscoveryOption
           details: reportDetails("Pulled through SerpApi's Google Jobs API. This may consume provider credits.", jobs)
         });
       } catch (error) {
+        if (error instanceof PaidSearchLimitError) {
+          // The rest would be refused the same way, so stop and say why once.
+          reports.push({ name: `SerpApi Google Jobs: ${query}`, type: "SERPAPI", status: "skipped", imported: 0, details: error.message });
+          break;
+        }
         reports.push({
           name: `SerpApi Google Jobs: ${query}`,
           type: "SERPAPI",
