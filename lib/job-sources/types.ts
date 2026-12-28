@@ -8,6 +8,8 @@ export type JobSearchCriteria = {
   discoveredSince?: Date;
   /** The provider's own ids for postings already returned to this person, so it doesn't send and charge for them again (TheirStack). */
   excludeJobIds?: number[];
+  /** The daily search, which may ask TheirStack for up to THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH jobs. */
+  dailySearch?: boolean;
   /** Ask the provider again rather than reuse a saved answer, which can be up to an hour old (paid sources). */
   fresh?: boolean;
   location?: string;

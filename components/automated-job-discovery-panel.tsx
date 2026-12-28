@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, Bot, CheckCircle2, ExternalLink, Loader2, Save } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -39,7 +39,7 @@ type DiscoveryResult = {
     allowedPath: string;
     policyUrl: string;
   }>;
-  /** True when TheirStack and Google Jobs were asked too, in the background (the live site only). */
+  /** True when the daily search was started (the live site only). It searches only if the list changed. */
   paidSearchStarted?: boolean;
   error?: string;
 };
@@ -62,6 +62,10 @@ export function AutomatedJobDiscoveryPanel({
   const [pending, setPending] = useState(false);
   const [result, setResult] = useState<DiscoveryResult | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+  }, []);
 
   async function runDiscovery(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -101,7 +105,10 @@ export function AutomatedJobDiscoveryPanel({
     setPending(false);
     if (response.ok) {
       router.refresh();
-      if (json.paidSearchStarted) setTimeout(() => router.refresh(), paidSearchWaitMs);
+      if (json.paidSearchStarted) {
+        if (refreshTimer.current) clearTimeout(refreshTimer.current);
+        refreshTimer.current = setTimeout(() => router.refresh(), paidSearchWaitMs);
+      }
     }
   }
 
@@ -173,7 +180,7 @@ export function AutomatedJobDiscoveryPanel({
             </div>
             <p className={`mt-1 text-xs leading-5 ${tone === "branded" ? "" : "text-emerald-800"}`}>
               {result.paidSearchStarted
-                ? "TheirStack and Google Jobs are being searched too. Their jobs show up here in about a minute."
+                ? "If your list changed, TheirStack and Google Jobs are searched too (up to three times a day), and their jobs show up here in about a minute."
                 : "TheirStack and Google Jobs are searched once a day, and again when you change this list (up to three times a day)."}
             </p>
           </div>

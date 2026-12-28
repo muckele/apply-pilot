@@ -4,7 +4,7 @@ import type { JobDiscoveryPreference, JobSource, UserProfile } from "@prisma/cli
 
 import { PublicApiError } from "@/lib/api-errors";
 import { getOrCreatePaidSearchSource } from "@/lib/job-sources/discovery";
-import { PaidSearchLimitError, THEIRSTACK_MAX_JOBS_PER_SEARCH } from "@/lib/job-sources/paid-search-limit";
+import { PaidSearchLimitError, THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH } from "@/lib/job-sources/paid-search-limit";
 import { resolveDiscoveryQueries } from "@/lib/job-sources/discovery-preferences";
 import { preferredLocationsFromProfile } from "@/lib/job-sources/location-match";
 import { readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
@@ -21,10 +21,10 @@ export const DAILY_JOB_SEARCH_ACTION = "job.discovery.daily";
 
 /**
  * TheirStack charges a credit for every job it returns. THEIRSTACK_JOBS_PER_SEARCH, 30 when unset,
- * at most THEIRSTACK_MAX_JOBS_PER_SEARCH: more jobs to pick from, since people pass on some employers.
+ * at most THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH: more jobs to pick from, since people pass on some employers.
  */
 function theirStackJobsPerSearch() {
-  return Math.min(readPositiveIntegerEnv("THEIRSTACK_JOBS_PER_SEARCH", 30), THEIRSTACK_MAX_JOBS_PER_SEARCH);
+  return Math.min(readPositiveIntegerEnv("THEIRSTACK_JOBS_PER_SEARCH", 30), THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH);
 }
 /**
  * JOB_SEARCH_DAILY_SEARCHES_PER_PERSON, 3 when unset: the first visit of the day, then a new search
@@ -89,6 +89,7 @@ async function searchSource(
       location,
       remoteOnly,
       fresh: true,
+      dailySearch: true,
       limit: google ? googleTitles.length * googleJobsPerSearch : theirStackJobsPerSearch(),
       // The same search again only needs what is new. A changed search starts from the beginning.
       discoveredSince: !google && last.scope === scope && last.searchedAt ? new Date(last.searchedAt) : undefined,
@@ -142,10 +143,10 @@ function dailyPeopleLimit() {
   return Number.isFinite(limit) ? limit : 40;
 }
 
-/** Short and stable: the same jobs, place and remote choice always give the same key. */
+/** Short and stable: the same jobs (in any order or case), place and remote choice give the same key. */
 function scopeHash(searches: Array<{ type: string; titles: string[] }>, place: { location?: string; remoteOnly: boolean }) {
   const scope = JSON.stringify([
-    searches.map(({ type, titles }) => [type, [...titles].sort()]),
+    searches.map(({ type, titles }) => [type, [...new Set(titles.map((title) => title.trim().toLowerCase()))].sort()]),
     place.location ?? "",
     place.remoteOnly
   ]);
@@ -205,13 +206,23 @@ export async function runDailyJobSearch(userId: string, now = new Date()) {
 
     const run = await claim(personKey, perPerson);
     if (!run) return;
-    // A person takes one of the day's places on their first search, and keeps it for the others.
-    if (run === 1 && !(await claim(`daily-job-search:${day}`, peopleLimit))) {
-      await claim(refusedKey, 1);
-      logger.warn("daily_job_search.people_limit_reached", { peopleLimit });
+    // A person takes one of the day's places on their first search and keeps it for the others. A
+    // later search goes ahead only once that place is recorded, so a refusal, a database error, or a
+    // second list saved at the same moment can't search without one.
+    const admittedKey = `${personKey}:admitted`;
+    if (run === 1) {
+      if (!(await claim(`daily-job-search:${day}`, peopleLimit))) {
+        await claim(refusedKey, 1);
+        logger.warn("daily_job_search.people_limit_reached", { peopleLimit });
+        return;
+      }
+      await claim(admittedKey, 1);
+    } else if (!(await prisma.rateLimitBucket.findUnique({ where: { key: admittedKey }, select: { key: true } }))) {
       return;
     }
 
+    // From here this list's search is used for the day even if a provider fails: nothing is retried
+    // until tomorrow, so a failing provider can't be paid again and again.
     for (const { type, source, titles } of searches) {
       try {
         await searchSource(source ?? (await getOrCreatePaidSearchSource(userId, type)), { titles, ...place }, now);

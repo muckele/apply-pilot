@@ -9,11 +9,13 @@ import { checkRateLimit } from "@/lib/security/rate-limit";
 type PaidSearchType = (typeof paidSearchSourceTypes)[number];
 
 /**
- * TheirStack charges a credit for every job it returns, so one search is clamped to this many jobs.
- * With the search limits below, that bounds what a day can cost. The daily search asks for
- * THEIRSTACK_JOBS_PER_SEARCH (lib/job-sources/daily-search.ts); Sync and Test ask for 25 at most.
+ * TheirStack charges a credit for every job it returns, so one search is clamped to this many jobs:
+ * 25 for Sync, Test and discovery runs, and up to 50 for the daily search, which asks for
+ * THEIRSTACK_JOBS_PER_SEARCH (lib/job-sources/daily-search.ts). With the search limits below, that
+ * bounds what a day can cost.
  */
-export const THEIRSTACK_MAX_JOBS_PER_SEARCH = 50;
+export const THEIRSTACK_MAX_JOBS_PER_SEARCH = 25;
+export const THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH = 50;
 
 /**
  * How many paid searches a day can make, for one person and for everyone together, counted on

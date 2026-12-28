@@ -164,6 +164,7 @@ test("the first visit of the day searches TheirStack and Google Jobs", async (t)
   assert.deepEqual(theirStack.queries, TITLES);
   assert.equal(theirStack.location, "Example City, CA");
   assert.equal(theirStack.limit, 30);
+  assert.equal(theirStack.dailySearch, true);
   assert.ok(state.calls.every((call) => call.criteria.fresh), "yesterday's cached answer is never reused");
   assert.equal(state.searches("SERPAPI").length, 3);
   assert.ok(state.searches("SERPAPI").every((criteria) => criteria.location === "Example City, CA"));
@@ -192,8 +193,8 @@ test("the day's claim outlasts the day, so clean-up can't let a second search th
   const state = setup(t);
   await runDailyJobSearch("user-1", MONDAY);
   const dailyClaims = [...state.claimedUntil].filter(([key]) => key.startsWith("daily-job-search:"));
-  // This job list, this person's searches today, and the day's places.
-  assert.equal(dailyClaims.length, 3);
+  // This job list, this person's searches today, the day's places, and this person's place.
+  assert.equal(dailyClaims.length, 4);
   for (const [, resetAt] of dailyClaims) {
     assert.ok(resetAt.getTime() - Date.now() > 25 * 60 * 60_000);
   }
@@ -263,6 +264,27 @@ test("someone refused by the day's people limit isn't let in by changing their l
   await runDailyJobSearch("user-2", MONDAY);
   await runDailyJobSearch("user-1", MONDAY);
   state.options.preference = { targetSearches: ["Office Manager"] };
+  await runDailyJobSearch("user-1", MONDAY);
+  assert.equal(state.searches("THEIRSTACK").length, 1);
+});
+
+test("a later list can't search without the day's place, even if the first search's check failed", async (t) => {
+  const state = setup(t);
+  const queryRaw = prisma.$queryRaw;
+  stub(t, prisma, "$queryRaw", async (sql: TemplateStringsArray, key: string, ...rest: unknown[]) => {
+    if (key.match(/^daily-job-search:\d{4}-\d{2}-\d{2}$/)) throw new Error("Database is unreachable.");
+    return (queryRaw as unknown as (...args: unknown[]) => unknown)(sql, key, ...rest);
+  });
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { targetSearches: ["Office Manager"] };
+  await runDailyJobSearch("user-1", MONDAY);
+  assert.equal(state.calls.length, 0);
+});
+
+test("the same titles in another order or case aren't a changed list", async (t) => {
+  const state = setup(t);
+  await runDailyJobSearch("user-1", MONDAY);
+  state.options.preference = { targetSearches: [...TITLES].reverse().map((title) => ` ${title.toLowerCase()}`) };
   await runDailyJobSearch("user-1", MONDAY);
   assert.equal(state.searches("THEIRSTACK").length, 1);
 });

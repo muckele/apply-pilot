@@ -22,6 +22,7 @@ import {
 } from "@/lib/job-sources/ingestion";
 import {
   PaidSearchLimitError,
+  THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH,
   THEIRSTACK_MAX_JOBS_PER_SEARCH,
   claimPaidSearch,
   isPaidSearchType
@@ -373,7 +374,8 @@ async function runProviderSearch({
   if (isPaidSearchType(source.type)) {
     await claimPaidSearch(userId, source.type);
     if (source.type === "THEIRSTACK") {
-      criteria = { ...criteria, limit: Math.min(criteria.limit ?? THEIRSTACK_MAX_JOBS_PER_SEARCH, THEIRSTACK_MAX_JOBS_PER_SEARCH) };
+      const cap = criteria.dailySearch ? THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH : THEIRSTACK_MAX_JOBS_PER_SEARCH;
+      criteria = { ...criteria, limit: Math.min(criteria.limit ?? cap, cap) };
     }
   }
   const rawJobs = await provider.searchJobs(criteria);
