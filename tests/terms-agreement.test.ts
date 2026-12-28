@@ -37,13 +37,18 @@ async function asDemoUser(t: TestContext) {
   return loaded;
 }
 
-/** Runs a server action as a request, and says where its redirect() was sending the person. */
-async function redirectOf(action: () => Promise<unknown>) {
+/** Runs code the way a request would, so Next's headers() and redirect() work. */
+async function inRequest<T>(action: () => Promise<T>) {
   const { workAsyncStorage } = await import("next/dist/server/app-render/work-async-storage.external.js");
   const { workUnitAsyncStorage } = await import("next/dist/server/app-render/work-unit-async-storage.external.js");
+  return workAsyncStorage.run({ route: "/agree" } as never, () =>
+    workUnitAsyncStorage.run({ type: "request", phase: "action", headers: new Headers(), cookies: {} } as never, action));
+}
+
+/** Runs a server action as a request, and says where its redirect() was sending the person. */
+async function redirectOf(action: () => Promise<unknown>) {
   try {
-    await workAsyncStorage.run({ route: "/agree" } as never, () =>
-      workUnitAsyncStorage.run({ type: "request", phase: "action", headers: new Headers(), cookies: {} } as never, action));
+    await inRequest(action);
   } catch (error) {
     if (!(error as { digest?: string }).digest) throw error;
     return String((error as { digest?: string }).digest).split(";")[2];
@@ -63,8 +68,13 @@ test("Continue without the box ticked records nothing and asks again", async (t)
   stub(t, prisma.auditLog, "findFirst", async () => null);
   stub(t, prisma.auditLog, "create", async (args: unknown) => { writes.push(args); return {}; });
 
-  assert.equal(await redirectOf(() => agreeToTerms(form({}))), "/agree?missing=1");
-  assert.equal(await redirectOf(() => agreeToTerms(form({ agree: "on" }))), "/agree?missing=1");
+  assert.equal(await redirectOf(() => agreeToTerms(form({}))), "/agree?missing=1&next=%2Fdashboard");
+  assert.equal(await redirectOf(() => agreeToTerms(form({ agree: "on" }))), "/agree?missing=1&next=%2Fdashboard");
+  assert.equal(
+    await redirectOf(() => agreeToTerms(form({ next: "/application-runs/run-1/browser" }))),
+    "/agree?missing=1&next=%2Fapplication-runs%2Frun-1%2Fbrowser",
+    "the page they were going to is kept"
+  );
   assert.equal(writes.length, 0);
 });
 
@@ -79,6 +89,48 @@ test("ticking the box records this version of the terms and opens the app", asyn
   assert.equal(writes[0].data.userId, "user-1");
   assert.equal(writes[0].data.action, "sign-up.terms-accepted");
   assert.deepEqual(writes[0].data.metadata, { source: "agree-page", termsVersion: LEGAL_DETAILS.effectiveDate });
+});
+
+test("after agreeing, the person goes back to the app page that sent them, never off the site", async (t) => {
+  const { prisma, agreeToTerms } = await asDemoUser(t);
+  stub(t, prisma.auditLog, "findFirst", async () => null);
+  stub(t, prisma.auditLog, "create", async () => ({}));
+  const goes = (next: string) => redirectOf(() => agreeToTerms(form({ agree: "yes", next })));
+
+  assert.equal(await goes("/application-runs/run-1/browser"), "/application-runs/run-1/browser");
+  assert.equal(await goes("/jobs?tab=new"), "/jobs?tab=new");
+  assert.equal(await goes("https://evil.example/x"), "/dashboard");
+  assert.equal(await goes("//evil.example"), "/dashboard");
+  assert.equal(await goes("/agree?next=%2Fjobs"), "/dashboard", "never back to /agree");
+});
+
+test("the paid search routes refuse someone who hasn't agreed to the current terms", async (t) => {
+  const { prisma } = await asDemoUser(t);
+  const { requireAgreedUserId, TERMS_NOT_ACCEPTED_MESSAGE } = await import("@/lib/terms-acceptance");
+  stub(t, prisma.auditLog, "findFirst", async () => null);
+  await assert.rejects(inRequest(requireAgreedUserId), (error: { status?: number; message?: string }) =>
+    error.status === 403 && error.message === TERMS_NOT_ACCEPTED_MESSAGE);
+  stub(t, prisma.auditLog, "findFirst", async () => ({ id: "row-1" }));
+  assert.equal(await inRequest(requireAgreedUserId), "user-1");
+
+  for (const route of [
+    "app/api/jobs/discover/route.ts",
+    "app/api/jobs/sync/route.ts",
+    "app/api/job-sources/[id]/sync/route.ts",
+    "app/api/job-sources/[id]/test/route.ts"
+  ]) {
+    const source = readFileSync(route, "utf8");
+    assert.match(source, /await requireAgreedUserId\(\)/, route);
+    assert.doesNotMatch(source, /requireUserId/, route);
+  }
+});
+
+test("the proxy tells app pages which page was asked for, so /agree can return there", () => {
+  const proxy = readFileSync("proxy.ts", "utf8");
+  assert.match(proxy, /headers\.set\(REQUESTED_PATH_HEADER, request\.nextUrl\.pathname \+ request\.nextUrl\.search\)/);
+  const guard = readFileSync("lib/page-context.ts", "utf8");
+  assert.match(guard, /get\("x-apply-pilot-path"\)/);
+  assert.match(proxy, /REQUESTED_PATH_HEADER = "x-apply-pilot-path"/);
 });
 
 test("the agree page needs the box ticked and uses the same words as the sign-up box", () => {

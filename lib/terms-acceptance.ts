@@ -1,5 +1,8 @@
+import { PublicApiError } from "@/lib/api-errors";
 import { LEGAL_DETAILS } from "@/lib/legal-details";
 import { prisma } from "@/lib/prisma";
+import { signInRedirectPath } from "@/lib/sign-in-redirect";
+import { requireUserId } from "@/lib/user-context";
 
 export const TERMS_ACCEPTED_ACTION = "sign-up.terms-accepted";
 
@@ -34,4 +37,20 @@ export async function recordTermsAcceptance(userId: string, source: TermsAccepta
     }
   });
   return { changed: true };
+}
+
+/** Where /agree sends someone after they agree: the app page that sent them there, or the dashboard. */
+export function agreeNextPath(value: unknown) {
+  const path = signInRedirectPath(value);
+  return /^\/agree(?:[/?#]|$)/.test(path) ? "/dashboard" : path;
+}
+
+export const TERMS_NOT_ACCEPTED_MESSAGE =
+  "Please agree to Apply Pilot's terms first. Open Apply Pilot and it will ask you.";
+
+/** For API routes that spend money or act for the person: the same terms gate the pages have. */
+export async function requireAgreedUserId() {
+  const userId = await requireUserId();
+  if (!(await hasAcceptedCurrentTerms(userId))) throw new PublicApiError(TERMS_NOT_ACCEPTED_MESSAGE, 403);
+  return userId;
 }

@@ -4,12 +4,13 @@ import { runAutomatedJobDiscovery } from "@/lib/job-sources/discovery";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireAgreedUserId } from "@/lib/terms-acceptance";
+import { apiErrorResponse } from "@/lib/user-context";
 import { automatedJobDiscoverySchema } from "@/lib/validators";
 
 export async function POST(request: NextRequest) {
   try {
-    const userId = await requireUserId();
+    const userId = await requireAgreedUserId();
     await checkRateLimit(`job-discovery:${userId}`, 4, 60_000);
 
     const input = automatedJobDiscoverySchema.parse(await request.json());

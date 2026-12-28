@@ -2,6 +2,7 @@ import type { JobDiscoveryPreference, JobSource, UserProfile } from "@prisma/cli
 
 import { PublicApiError } from "@/lib/api-errors";
 import { getOrCreatePaidSearchSource } from "@/lib/job-sources/discovery";
+import { PaidSearchLimitError } from "@/lib/job-sources/paid-search-limit";
 import { resolveDiscoveryQueries } from "@/lib/job-sources/discovery-preferences";
 import { preferredLocationsFromProfile } from "@/lib/job-sources/location-match";
 import { readPositiveIntegerEnv } from "@/lib/job-sources/prefilter";
@@ -169,6 +170,11 @@ export async function runDailyJobSearch(userId: string, now = new Date()) {
           now
         );
       } catch (error) {
+        // Today's paid searches are used up (lib/job-sources/paid-search-limit.ts): nothing broke.
+        if (error instanceof PaidSearchLimitError) {
+          logger.info("daily_job_search.paid_limit_reached", { type, userId });
+          continue;
+        }
         captureException(error, { source: "daily-job-search", type, userId });
       }
     }

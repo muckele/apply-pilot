@@ -5,7 +5,7 @@ import { PublicTextPage } from "@/components/public-text-page";
 import { SignOutButton } from "@/components/sign-out-button";
 import { auth, signOut } from "@/lib/auth";
 import { LEGAL_DETAILS } from "@/lib/legal-details";
-import { hasAcceptedCurrentTerms } from "@/lib/terms-acceptance";
+import { agreeNextPath, hasAcceptedCurrentTerms } from "@/lib/terms-acceptance";
 import { UnauthorizedError, requireUserId } from "@/lib/user-context";
 
 import { agreeToTerms } from "./actions";
@@ -31,9 +31,11 @@ export default async function AgreePage({
     if (error instanceof UnauthorizedError) redirect("/login?callbackUrl=%2Fagree");
     throw error;
   }
-  if (await hasAcceptedCurrentTerms(userId)) redirect("/dashboard");
+  const params = await searchParams;
+  const next = agreeNextPath(params.next);
+  if (await hasAcceptedCurrentTerms(userId)) redirect(next);
 
-  const missing = (await searchParams).missing === "1";
+  const missing = params.missing === "1";
   const email = (await auth())?.user?.email;
 
   return (
@@ -43,6 +45,7 @@ export default async function AgreePage({
         agree to them to use Apply Pilot{email ? ` as ${email}` : ""}.
       </p>
       <form action={agreeToTerms} className="agree-form">
+        <input type="hidden" name="next" value={next} />
         <label className="signup-check">
           <input type="checkbox" name="agree" value="yes" required />
           <span>

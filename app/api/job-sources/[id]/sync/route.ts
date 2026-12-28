@@ -4,7 +4,8 @@ import { runJobSourceSync } from "@/lib/job-sources/source-management";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
-import { apiErrorResponse, requireUserId } from "@/lib/user-context";
+import { requireAgreedUserId } from "@/lib/terms-acceptance";
+import { apiErrorResponse } from "@/lib/user-context";
 import { jobSourceSyncSchema } from "@/lib/validators";
 
 type Params = {
@@ -13,7 +14,7 @@ type Params = {
 
 export async function POST(request: NextRequest, { params }: Params) {
   try {
-    const userId = await requireUserId();
+    const userId = await requireAgreedUserId();
     const { id } = await params;
     await checkRateLimit(`job-sources:sync:${userId}`, 10, 60_000);
     const input = jobSourceSyncSchema.parse(await request.json().catch(() => ({})));
