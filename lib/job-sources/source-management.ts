@@ -136,12 +136,15 @@ export async function runJobSourceSync({
   userId,
   source,
   options = {},
+  searches: givenSearches,
   profile,
   scoringStopReason
 }: {
   userId: string;
   source: JobSource;
   options?: SourceRunOptions;
+  /** The exact searches to make, instead of the ones resolveSourceSearches picks. */
+  searches?: Array<Pick<SourceRunOptions, "query" | "queries">>;
   profile?: UserProfile | null;
   scoringStopReason?: DiscoveryScoringStopReason | null;
 }) {
@@ -151,7 +154,8 @@ export async function runJobSourceSync({
 
   try {
     const syncProfile = profile ?? (await prisma.userProfile.findUnique({ where: { userId } }));
-    const searches = await resolveSourceSearches(source, options, syncProfile);
+    const searches: Array<Pick<SourceRunOptions, "query" | "queries">> =
+      givenSearches ?? (await resolveSourceSearches(source, options, syncProfile)).map((query) => ({ query }));
 
     if (searches.length === 0) {
       // Searching the provider's own name would spend paid searches on unrelated jobs, so search
@@ -184,13 +188,13 @@ export async function runJobSourceSync({
     const index = createRunDedupeIndex();
     const results = [];
     const failures: Array<{ query: string | undefined; error: unknown }> = [];
-    for (const query of searches) {
+    for (const search of searches) {
       try {
         results.push(
           await importJobsFromSource({
             userId,
             source,
-            criteria: buildCriteriaFromSource(source, { ...options, query, limit: limitPerSearch }),
+            criteria: buildCriteriaFromSource(source, { ...options, ...search, limit: limitPerSearch }),
             profile: syncProfile,
             index
           })
@@ -199,7 +203,7 @@ export async function runJobSourceSync({
         if (searches.length === 1) {
           throw error;
         }
-        failures.push({ query, error });
+        failures.push({ query: search.query ?? search.queries?.join(", "), error });
       }
     }
     if (results.length === 0) {

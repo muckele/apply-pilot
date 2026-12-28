@@ -1,5 +1,6 @@
+import { usLocationForms } from "@/lib/job-sources/location-match";
 import type { JobSourceProvider, JobSearchCriteria, NormalizedJob, RawJob } from "@/lib/job-sources/types";
-import { detectTechStack, htmlToText, splitRequirementText } from "@/lib/job-sources/utils";
+import { detectTechStack, htmlToText, providerFetchOptions, splitRequirementText } from "@/lib/job-sources/utils";
 
 type TheirStackJob = {
   id?: number;
@@ -44,13 +45,24 @@ export class TheirStackProvider implements JobSourceProvider {
       company_type: "direct_employer"
     };
 
-    if (criteria.query) {
-      body.job_title_or = [criteria.query];
+    const queries = criteria.queries ?? (criteria.query ? [criteria.query] : []);
+    if (queries.length) {
+      // TheirStack matches a title's words in any order, and refuses the whole request over a comma.
+      const titles = queries.map((title) => title.replace(/\s*,\s*/g, " ").trim()).filter(Boolean);
+      // Without a title it would return, and charge for, jobs of any kind.
+      if (!titles.length) return [];
+      body.job_title_or = titles;
+    }
+    if (criteria.discoveredSince) {
+      body.discovered_at_gte = criteria.discoveredSince.toISOString();
     }
     if (criteria.remote) {
       body.remote = true;
     } else if (criteria.location) {
-      body.job_location_pattern_or = [criteria.location];
+      // These are patterns, so a "." or "(" in the place is escaped to stand for itself.
+      body.job_location_pattern_or = usLocationForms(criteria.location).map((place) =>
+        place.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+      );
     }
 
     const response = await fetch("https://api.theirstack.com/v1/jobs/search", {
@@ -60,7 +72,7 @@ export class TheirStackProvider implements JobSourceProvider {
         "Content-Type": "application/json"
       },
       body: JSON.stringify(body),
-      next: { revalidate: 900 }
+      ...providerFetchOptions(criteria.fresh)
     });
 
     if (!response.ok) {

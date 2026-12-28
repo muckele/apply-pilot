@@ -234,14 +234,14 @@ test("the cron runs preference discovery over boards for each allowed user, shar
   );
 });
 
-test("the cron's per-source phase skips manual and compliance-gated source types", async (t) => {
+test("the cron's per-source phase skips manual, compliance-gated and paid source types", async (t) => {
   const state = setup(t);
 
   await runCron();
 
   assert.equal(state.perSourceQueries.length, 1);
   const typeFilter = state.perSourceQueries[0].type as { notIn: string[] };
-  assert.deepEqual([...typeFilter.notIn].sort(), ["ADZUNA", "MANUAL", "REMOTIVE"]);
+  assert.deepEqual([...typeFilter.notIn].sort(), ["ADZUNA", "MANUAL", "REMOTIVE", "SERPAPI", "THEIRSTACK"]);
 });
 
 test("a user removed from the allowlist is skipped by the preference phase", async (t) => {

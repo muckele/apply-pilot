@@ -10,6 +10,7 @@ import {
   type DiscoveryScoringSummary
 } from "@/lib/job-sources/discovery";
 import { runJobSourceSync } from "@/lib/job-sources/source-management";
+import { paidSearchSourceTypes } from "@/lib/job-sources/source-policy";
 import { getAllowedAuthEmails, isEmailAllowedForAuth, requiresEmailAllowlist } from "@/lib/auth-access";
 import { captureException, logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
@@ -181,7 +182,8 @@ async function runCron(request: NextRequest) {
   const sources = await prisma.jobSource.findMany({
     where: {
       syncEnabled: true,
-      type: { notIn: ["MANUAL", ...complianceDisabledSourceTypes()] },
+      // Paid searches wait for the person to visit: lib/job-sources/daily-search.ts.
+      type: { notIn: ["MANUAL", ...paidSearchSourceTypes, ...complianceDisabledSourceTypes()] },
       ...privateUserFilter,
       AND: [
         {

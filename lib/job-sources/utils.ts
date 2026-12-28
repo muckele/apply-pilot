@@ -174,3 +174,11 @@ export function pickFirstText(...values: Array<unknown>) {
 
   return "";
 }
+
+/**
+ * Fetch options for a paid provider. Fresh means a new answer, within 30 seconds. Otherwise Next may
+ * give back a saved answer, which it refreshes in the background once it is 15 minutes old.
+ */
+export function providerFetchOptions(fresh: boolean | undefined): RequestInit {
+  return fresh ? { cache: "no-store", signal: AbortSignal.timeout(30_000) } : { next: { revalidate: 900 } };
+}

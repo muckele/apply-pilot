@@ -285,3 +285,26 @@ test("a posting found by two searches is imported once", async (t) => {
   assert.equal(upserts, 1);
   assert.equal(result.imported.length + result.unchanged.length, 1);
 });
+
+test("a manual run still drops postings that don't match its title", async (t) => {
+  setup(t, "THEIRSTACK", { targetSearches: [] });
+  stub(t, getJobSourceProvider("THEIRSTACK"), "searchJobs", async () => [{
+    job_title: "Solutions Engineer",
+    url: "https://jobs.example.com/acme/solutions-engineer",
+    company: "Acme",
+    location: "Remote",
+    remote: true,
+    description: "Technical discovery, demos, API integrations and SaaS onboarding."
+  }]);
+  let upserts = 0;
+  stub(t, prisma.jobPosting, "upsert", async ({ create }: { create: Record<string, unknown> }) => {
+    upserts += 1;
+    return { id: `job-${upserts}`, userId: "user-1", ...create };
+  });
+  const run = (query: string) =>
+    runJobSourceSync({ userId: "user-1", source: makeSource("THEIRSTACK", "TheirStack API"), profile: null, options: { query } });
+
+  assert.equal((await run("veterinary receptionist")).skipped, 1);
+  assert.equal(upserts, 0);
+  assert.equal((await run("solutions engineer")).imported.length, 1);
+});
