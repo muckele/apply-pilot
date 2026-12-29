@@ -24,6 +24,11 @@ import type { PreparationBlockingReason, PreparationErrorCategory } from "@/lib/
 import { SENT_TO_GEMINI } from "@/lib/apply-page/ai-data-copy";
 import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness";
 import type { ReadyLine } from "@/lib/apply-page/ready-list";
+import {
+  TESTER_APPLICATIONS_IN_PROGRESS,
+  TESTER_FEEDBACK_NEEDED,
+  TESTER_LIMIT_REACHED
+} from "@/lib/tester-limit/state";
 
 // Step 4 of the Apply page: the ready list, then one "Allow and prepare" that asks once in the page,
 // then creates the browser run if there isn't one, allows the employer's host and runs Prepare.
@@ -52,7 +57,17 @@ const CANCELED = "Canceled. Prepare didn't run and nothing was charged.";
 const UNCONFIRMED = "Preparation wasn't confirmed. Refresh the page before trying again.";
 // Enable refusals that mean the page's view of the policy or run is out of date: the refreshed
 // page brings the ready-list line (Fill on, blocked host) or run state that carries the fix.
-const REFRESH_CODES: ReadonlySet<string> = new Set(["RUN_INVALID_STATE", "AUTOMATION_POLICY_MODE_REQUIRES_REVIEW", "RUN_HOST_BLOCKED"]);
+const REFRESH_CODES: ReadonlySet<string> = new Set([
+  "RUN_INVALID_STATE", "AUTOMATION_POLICY_MODE_REQUIRES_REVIEW", "RUN_HOST_BLOCKED",
+  // The tester limit (lib/tester-limit): the refreshed page shows its notice and the feedback link.
+  TESTER_FEEDBACK_NEEDED, TESTER_LIMIT_REACHED, TESTER_APPLICATIONS_IN_PROGRESS
+]);
+// The tester limit's refusals (403). They aren't sign-in problems, so they get their own words.
+const TESTER_LIMIT_COPY: Readonly<Record<string, string>> = {
+  [TESTER_FEEDBACK_NEEDED]: "You've used your first test applications. Answer the quick questions on the Feedback page to unlock more, then try again.",
+  [TESTER_LIMIT_REACHED]: "You've finished your test applications, so no new application was started. Thank you for testing!",
+  [TESTER_APPLICATIONS_IN_PROGRESS]: "Finish or cancel an application you've already started before starting another one."
+};
 // Prepare refusals that report an outcome the server committed (a block or a failure), as opposed
 // to refusals before Prepare ran (rate limit, stale attempt, server error).
 const REPORTED_AI_BLOCKS: ReadonlySet<string> = new Set([
@@ -97,6 +112,8 @@ function runStatus(run: PrepareStepRun | null): { text: string; fix: ReadyFix | 
 }
 
 function runFailureText(error: unknown) {
+  const code = error instanceof RunRequestError ? error.code : null;
+  if (code !== null && TESTER_LIMIT_COPY[code]) return TESTER_LIMIT_COPY[code];
   const kind = error instanceof RunRequestError ? error.kind : "uncertain";
   switch (kind) {
     case "storage":

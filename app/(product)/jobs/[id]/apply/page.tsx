@@ -2,6 +2,7 @@ import { headers } from "next/headers";
 import { notFound } from "next/navigation";
 
 import { ApplyPage } from "@/components/apply-page/apply-page";
+import { TesterLimitNotice } from "@/components/tester-limit/tester-limit-notice";
 import { ButtonLink, PageHeader } from "@/components/ui";
 import { loadApplyKitView } from "@/lib/apply-kit/apply-kit-view";
 import { isDocumentGenerationAvailable } from "@/lib/apply-kit/generation-availability";
@@ -13,6 +14,7 @@ import { applyGoHref } from "@/lib/browser-extension/apply-ticket";
 import { loadJobDetail } from "@/lib/jobs/job-detail";
 import { requirePageUserId } from "@/lib/page-context";
 import { prisma } from "@/lib/prisma";
+import { loadTesterLimitState } from "@/lib/tester-limit/service";
 
 async function companionAppOrigin(): Promise<string | null> {
   return resolveAppOrigin({ env: process.env, headers: await headers() });
@@ -31,9 +33,10 @@ export default async function ApplyJobPage({ params, searchParams }: Props) {
   // "Choose what I sent" on the job page's "Did you apply?" window (after a refused one-click Yes)
   // lands here with the full confirmation open.
   const answeredYes = (await searchParams).didYouApply === "yes";
-  const [detail, kit] = await Promise.all([
+  const [detail, kit, testerLimit] = await Promise.all([
     loadJobDetail(userId, id),
-    loadApplyKitView(prisma, { userId, jobId: id, aiGenerationAvailable: isDocumentGenerationAvailable() })
+    loadApplyKitView(prisma, { userId, jobId: id, aiGenerationAvailable: isDocumentGenerationAvailable() }),
+    loadTesterLimitState(userId)
   ]);
 
   if (!detail || !kit) {
@@ -50,6 +53,8 @@ export default async function ApplyJobPage({ params, searchParams }: Props) {
         description={`${kit.job.company}${kit.job.location ? ` · ${kit.job.location}` : ""} · Check your match, write your documents, then apply.`}
         action={<ButtonLink href={`/jobs/${kit.job.id}`} variant="secondary" tone="branded">Back to job</ButtonLink>}
       />
+      {/* New applications start here (Prepare), so the tester limit shows here too (lib/tester-limit). */}
+      <TesterLimitNotice state={testerLimit} />
       <ApplyPage
         detail={detail}
         kit={kit}

@@ -38,6 +38,7 @@ export default function PrivacyPage() {
         <li>Documents and drafts: résumés, cover letters and written answers made for a job.</li>
         <li>Interview practice: your notes, any transcript you paste, and any recording you choose to upload.</li>
         <li>Form records: the questions on each application form the extension read for you, the answers prepared for it, and which fields were filled.</li>
+        <li>Tester feedback: your answers to the feedback form while Apply Pilot is being tested, any final note you leave, and when you finished your test applications.</li>
         <li>Activity records: what was done in your account and when, how much AI you used, and when you agreed to the terms and which version.</li>
       </ul>
 

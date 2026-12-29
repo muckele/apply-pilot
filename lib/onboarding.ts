@@ -26,7 +26,7 @@
  *                        counts only when the job was actually applied to.
  */
 
-import type { ApplicationStatus } from "@prisma/client";
+import type { ApplicationStatus, Prisma } from "@prisma/client";
 
 import { applicationStatusOptions } from "@/lib/applications/pipeline";
 
@@ -37,6 +37,28 @@ const APPLICATION_STATUS_ORDER = applicationStatusOptions.map((option) => option
 export const ONBOARDING_APPLIED_STATUSES: readonly ApplicationStatus[] = Object.freeze(
   APPLICATION_STATUS_ORDER.slice(APPLICATION_STATUS_ORDER.indexOf("APPLIED")).filter((status) => status !== "ARCHIVED")
 );
+
+/**
+ * The one definition of "an application the user made": dateApplied set, or a status in
+ * ONBOARDING_APPLIED_STATUSES. The onboarding checklist counts with it. The tester limit
+ * (lib/tester-limit/service.ts) counts these too, and also applications with a run that reached
+ * preparing, so cancelling instead of confirming doesn't get around the limit.
+ */
+export function appliedApplicationWhere(userId: string): Prisma.ApplicationWhereInput {
+  return {
+    userId,
+    OR: [{ dateApplied: { not: null } }, { status: { in: [...ONBOARDING_APPLIED_STATUSES] } }]
+  };
+}
+
+/** The opposite of appliedApplicationWhere for the same user: not (yet) counted as applied. */
+export function notAppliedApplicationWhere(userId: string): Prisma.ApplicationWhereInput {
+  return {
+    userId,
+    dateApplied: null,
+    status: { notIn: [...ONBOARDING_APPLIED_STATUSES] }
+  };
+}
 
 export const ONBOARDING_STEP_IDS = [
   "master-resume",

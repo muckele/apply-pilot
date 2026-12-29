@@ -101,10 +101,10 @@ function setup(t: TestContext, env: Record<string, string | undefined> = {}) {
 
 const SIXTEEN_TITLES = Array.from({ length: 16 }, (_, index) => `Engineer ${index + 1}`);
 
-test("the defaults fit three daily searches a person, one spare each, for about 30 people", (t) => {
+test("the defaults keep a day to about $30: three daily searches for 21 people, or 16 with a spare each", (t) => {
   setup(t);
-  assert.deepEqual(paidSearchDailyLimits("THEIRSTACK"), { perPerson: 4, total: 100 });
-  assert.deepEqual(paidSearchDailyLimits("SERPAPI"), { perPerson: 10, total: 300 });
+  assert.deepEqual(paidSearchDailyLimits("THEIRSTACK"), { perPerson: 4, total: 65 });
+  assert.deepEqual(paidSearchDailyLimits("SERPAPI"), { perPerson: 10, total: 195 });
 });
 
 test("a discovery run with the paid sources, again and again, stops at the day's limit, and says why once", async (t) => {
@@ -122,13 +122,13 @@ test("a discovery run with the paid sources, again and again, stops at the day's
   assert.ok(runs[0].reports.every((report) => report.status !== "error"), "the limit is not shown as an error");
 });
 
-test("Sync never asks TheirStack for more than 25 jobs, and the daily search for more than 50", async (t) => {
+test("Sync never asks TheirStack for more than 25 jobs, and the daily search for more than 30", async (t) => {
   const state = setup(t);
   const theirStack = { ...source("THEIRSTACK"), boardToken: "Engineer" };
   await runJobSourceSync({ userId: "user-1", source: theirStack, options: { limit: 100 } });
   await runJobSourceSync({ userId: "user-1", source: theirStack });
   await runJobSourceSync({ userId: "user-1", source: theirStack, options: { limit: 100, dailySearch: true } });
-  assert.deepEqual(state.calls.map((call) => call.criteria.limit), [25, 25, 50]);
+  assert.deepEqual(state.calls.map((call) => call.criteria.limit), [25, 25, 30]);
 });
 
 test("Sync and Test on a paid job source count against the same limit", async (t) => {

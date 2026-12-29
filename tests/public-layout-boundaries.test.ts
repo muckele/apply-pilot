@@ -118,7 +118,8 @@ const apiRoutePaths = [
   "app/api/resumes/parse/route.ts",
   "app/api/sign-up/matches/route.ts",
   "app/api/sign-up/route.ts",
-  "app/api/tasks/[id]/route.ts"
+  "app/api/tasks/[id]/route.ts",
+  "app/api/tester-feedback/route.ts"
 ] as const;
 
 function absolutePath(relativePath: string) {
@@ -197,7 +198,7 @@ test("the complete current-main API inventory remains outside route groups", () 
   const actualRoutes = collectRouteHandlers("app/api").sort();
 
   assert.deepEqual(actualRoutes, [...apiRoutePaths].sort());
-  assert.equal(actualRoutes.length, 87);
+  assert.equal(actualRoutes.length, 88);
   assert.equal(actualRoutes.some((routePath) => routePath.includes("/(public)/")), false);
   assert.equal(actualRoutes.some((routePath) => routePath.includes("/(product)/")), false);
 });

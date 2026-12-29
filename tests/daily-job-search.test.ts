@@ -52,7 +52,9 @@ function setup(
     THEIRSTACK_DAILY_SEARCHES_PER_PERSON: "1000",
     SERPAPI_DAILY_SEARCHES_PER_PERSON: "1000",
     THEIRSTACK_DAILY_SEARCHES_TOTAL: "1000",
-    SERPAPI_DAILY_SEARCHES_TOTAL: "1000"
+    SERPAPI_DAILY_SEARCHES_TOTAL: "1000",
+    // The tester limit has its own tests (tests/tester-limit*.test.ts).
+    TESTER_LIMIT_ENABLED: "false"
   })) {
     setEnv(t, name, value);
   }
@@ -171,13 +173,13 @@ test("the first visit of the day searches TheirStack and Google Jobs", async (t)
   assert.deepEqual(state.audits.map((audit) => audit.action), [DAILY_JOB_SEARCH_ACTION, DAILY_JOB_SEARCH_ACTION]);
 });
 
-test("THEIRSTACK_JOBS_PER_SEARCH sets how many TheirStack jobs a search asks for, up to 50", async (t) => {
+test("THEIRSTACK_JOBS_PER_SEARCH sets how many TheirStack jobs a search asks for, up to 30, which holds the $30 day", async (t) => {
   const state = setup(t);
-  setEnv(t, "THEIRSTACK_JOBS_PER_SEARCH", "45");
+  setEnv(t, "THEIRSTACK_JOBS_PER_SEARCH", "20");
   await runDailyJobSearch("user-1", MONDAY);
   setEnv(t, "THEIRSTACK_JOBS_PER_SEARCH", "500");
   await runDailyJobSearch("user-1", TUESDAY);
-  assert.deepEqual(state.searches("THEIRSTACK").map((criteria) => criteria.limit), [45, 50]);
+  assert.deepEqual(state.searches("THEIRSTACK").map((criteria) => criteria.limit), [20, 30]);
 });
 
 test("later visits the same day search nothing, even at the same moment", async (t) => {

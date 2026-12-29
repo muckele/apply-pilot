@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 
 import {
-  ONBOARDING_APPLIED_STATUSES,
+  appliedApplicationWhere,
   buildOnboardingChecklist,
   hasOnboardingJobPreferences,
   isOnboardingProfileReviewed,
@@ -31,13 +31,7 @@ export async function loadOnboardingChecklist(userId: string): Promise<Onboardin
     prisma.userProfile.findUnique({ where: { userId }, select: ONBOARDING_PROFILE_SELECT }),
     prisma.jobDiscoveryPreference.findUnique({ where: { userId }, select: ONBOARDING_JOB_PREFERENCE_SELECT }),
     prisma.jobPosting.count({ where: { userId }, take: 1 }),
-    prisma.application.count({
-      where: {
-        userId,
-        OR: [{ dateApplied: { not: null } }, { status: { in: [...ONBOARDING_APPLIED_STATUSES] } }]
-      },
-      take: 1
-    })
+    prisma.application.count({ where: appliedApplicationWhere(userId), take: 1 })
   ]);
 
   return buildOnboardingChecklist({

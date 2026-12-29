@@ -15,6 +15,7 @@ import { getAllowedAuthEmails, isEmailAllowedForAuth, requiresEmailAllowlist } f
 import { captureException, logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
+import { isTesterSearchStopped, testerSearchQueueUserWhere } from "@/lib/tester-limit/service";
 import { cronJobDiscoverySchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,26 @@ const timeBudgetMessage = "Deferred to the next run: this cron run reached its t
 
 // Upper bound on users whose saved preferences run board discovery in one cron invocation.
 const maxPreferenceUsersPerRun = 25;
+
+const testerFinishedMessage = "Skipped: this tester finished their test applications, so their searches have stopped.";
+
+/**
+ * Whether a person's searches have stopped because they finished their test applications
+ * (lib/tester-limit). Asked at most once per person per cron run; a skip is not a failure.
+ */
+function createTesterSearchCheck() {
+  const stopped = new Map<string, Promise<boolean>>();
+  return (userId: string) => {
+    let answer = stopped.get(userId);
+    if (!answer) {
+      answer = isTesterSearchStopped(userId);
+      stopped.set(userId, answer);
+    }
+    return answer;
+  };
+}
+
+type TesterSearchCheck = ReturnType<typeof createTesterSearchCheck>;
 
 type PreferenceRunResult = {
   userId: string;
@@ -44,14 +65,15 @@ type PreferenceRunResult = {
  * boards synced here get a fresh lastSyncedAt, so the per-source phase below skips them.
  */
 async function runPreferenceBoardPhase(
-  privateUserFilter: Record<string, unknown>,
+  userFilters: Array<Record<string, unknown>>,
   scoringStopReasonsByUser: Map<string, DiscoveryScoringStopReason>,
-  deadline: number
+  deadline: number,
+  testerSearchStopped: TesterSearchCheck
 ) {
   // Least recently run first: each completed user's preference row is touched below, so users
   // deferred by the time budget lead the next run.
   const preferences = await prisma.jobDiscoveryPreference.findMany({
-    where: privateUserFilter,
+    where: { AND: userFilters },
     include: { user: { include: { profile: true } } },
     orderBy: [{ updatedAt: "asc" }, { userId: "asc" }],
     take: maxPreferenceUsersPerRun
@@ -76,6 +98,11 @@ async function runPreferenceBoardPhase(
     }
 
     try {
+      if (await testerSearchStopped(preference.userId)) {
+        results.push({ userId: preference.userId, status: "skipped", imported: 0, error: testerFinishedMessage });
+        continue;
+      }
+
       const result = await runScheduledBoardDiscovery({
         userId: preference.userId,
         profile: preference.user.profile,
@@ -174,18 +201,22 @@ async function runCron(request: NextRequest) {
   const runningLockMinutes = readPositiveIntEnv("CRON_RUNNING_LOCK_MINUTES", 30, 5, 240);
   const syncedBefore = new Date(Date.now() - minSourceIntervalMinutes * 60_000);
   const staleRunningBefore = new Date(Date.now() - runningLockMinutes * 60_000);
-  const privateUserFilter = requiresEmailAllowlist()
-    ? { user: { email: { in: getAllowedAuthEmails() } } }
-    : {};
+  const privateUserFilter = requiresEmailAllowlist() ? [{ user: { email: { in: getAllowedAuthEmails() } } }] : [];
+  // Testers recorded as finished are left out of both queues, or once enough of them finished
+  // they would fill every run's take and nobody else would be searched. Kept apart from the
+  // allowlist filter (both are on `user`) inside AND, so neither overwrites the other.
+  const testerQueueFilter = testerSearchQueueUserWhere();
+  const userFilters: Array<Record<string, unknown>> = [...privateUserFilter, ...(testerQueueFilter ? [{ user: testerQueueFilter }] : [])];
   const scoringStopReasonsByUser = new Map<string, DiscoveryScoringStopReason>();
-  const preferenceResults = await runPreferenceBoardPhase(privateUserFilter, scoringStopReasonsByUser, deadline);
+  const testerSearchStopped = createTesterSearchCheck();
+  const preferenceResults = await runPreferenceBoardPhase(userFilters, scoringStopReasonsByUser, deadline, testerSearchStopped);
   const sources = await prisma.jobSource.findMany({
     where: {
       syncEnabled: true,
       // Paid searches wait for the person to visit: lib/job-sources/daily-search.ts.
       type: { notIn: ["MANUAL", ...paidSearchSourceTypes, ...complianceDisabledSourceTypes()] },
-      ...privateUserFilter,
       AND: [
+        ...userFilters,
         {
           OR: [{ lastSyncedAt: null }, { lastSyncedAt: { lt: syncedBefore } }]
         },
@@ -249,6 +280,18 @@ async function runCron(request: NextRequest) {
     }
 
     try {
+      if (await testerSearchStopped(source.userId)) {
+        results.push({
+          sourceId: source.id,
+          sourceName: source.name,
+          userId: source.userId,
+          status: "skipped",
+          imported: 0,
+          error: testerFinishedMessage
+        });
+        continue;
+      }
+
       const result = await runJobSourceSync({
         userId: source.userId,
         source,
