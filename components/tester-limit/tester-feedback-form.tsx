@@ -9,8 +9,7 @@ import {
   TESTER_FEEDBACK_QUESTIONS,
   TESTER_FINAL_NOTE_LABEL,
   TESTER_TEXT_ANSWER_MAX,
-  type TesterFeedbackAnswers,
-  type TesterRatingQuestion
+  type TesterFeedbackAnswers
 } from "@/lib/tester-limit/questions";
 
 type Outcome = { kind: "saved" | "error"; text: string } | null;
@@ -30,25 +29,6 @@ async function send(body: unknown): Promise<string | null> {
   } catch {
     return "Your answers weren't confirmed as saved. Check your connection and try again.";
   }
-}
-
-function RatingField({ question, value }: { question: TesterRatingQuestion; value: number | undefined }) {
-  const options = Array.from({ length: question.max - question.min + 1 }, (_, index) => question.min + index);
-  return (
-    <fieldset className="space-y-2">
-      <legend className="text-sm font-medium">{question.label}</legend>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-xs product-themed-muted">{question.minLabel}</span>
-        {options.map((option) => (
-          <label key={option} className="inline-flex min-h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 text-sm">
-            <input type="radio" name={question.id} value={option} defaultChecked={value === option} required />
-            {option}
-          </label>
-        ))}
-        <span className="text-xs product-themed-muted">{question.maxLabel}</span>
-      </div>
-    </fieldset>
-  );
 }
 
 /** The tester feedback form, and for a finished tester the optional final note. */
@@ -72,11 +52,11 @@ export function TesterFeedbackForm({
     event.preventDefault();
     if (pending) return;
     const formData = new FormData(event.currentTarget);
-    const answers: Record<string, number | string> = {};
+    const answers: Record<string, string> = {};
     for (const question of TESTER_FEEDBACK_QUESTIONS) {
       const value = formData.get(question.id);
       if (typeof value !== "string" || !value.trim()) continue;
-      answers[question.id] = question.kind === "rating" ? Number(value) : value.trim();
+      answers[question.id] = value.trim();
     }
     setPending("feedback");
     setFeedbackOutcome(null);
@@ -106,20 +86,16 @@ export function TesterFeedbackForm({
   return (
     <div className="space-y-6">
       <form onSubmit={submitFeedback} className="product-form space-y-5" data-tester-feedback-form>
-        {TESTER_FEEDBACK_QUESTIONS.map((question) => question.kind === "rating" ? (
-          <RatingField
-            key={question.id}
-            question={question}
-            value={typeof initialAnswers?.[question.id] === "number" ? initialAnswers[question.id] as number : undefined}
-          />
-        ) : (
+        {TESTER_FEEDBACK_QUESTIONS.map((question) => (
           <label key={question.id} className="block text-sm font-medium">
-            {question.label} <span className="product-themed-muted">(optional)</span>
+            {question.label}
+            {question.required ? null : <> <span className="product-themed-muted">(optional)</span></>}
             <textarea
               name={question.id}
-              rows={3}
+              rows={question.required ? 3 : 5}
+              required={question.required}
               maxLength={TESTER_TEXT_ANSWER_MAX}
-              defaultValue={typeof initialAnswers?.[question.id] === "string" ? initialAnswers[question.id] as string : ""}
+              defaultValue={initialAnswers?.[question.id] ?? ""}
               className="mt-1 w-full rounded-lg border px-3 py-2"
             />
           </label>

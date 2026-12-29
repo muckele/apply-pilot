@@ -12,6 +12,7 @@
     "start": "next start",
     "browser:install": "playwright install chromium",
     "build:extension": "tsx scripts/build-browser-extension.ts",
+    "tester-feedback:export": "tsx scripts/export-tester-feedback.ts",
     "package:extension": "npm run build:extension && tsx scripts/package-browser-extension.ts",
     "application-browser": "tsx scripts/application-browser-companion.ts",
     "job-match:qualify:prepare": "tsx scripts/prepare-job-match-qualification.ts",

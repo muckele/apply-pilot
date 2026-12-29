@@ -6,81 +6,24 @@ import { z } from "zod";
  * question, and give a changed question a new id.
  */
 
-export type TesterRatingQuestion = {
-  id: string;
-  kind: "rating";
-  label: string;
-  min: number;
-  max: number;
-  minLabel: string;
-  maxLabel: string;
-  required: true;
-};
-
 export type TesterTextQuestion = {
   id: string;
   kind: "text";
   label: string;
-  required: false;
+  required: boolean;
 };
 
-export type TesterFeedbackQuestion = TesterRatingQuestion | TesterTextQuestion;
+export type TesterFeedbackQuestion = TesterTextQuestion;
 
 export const TESTER_TEXT_ANSWER_MAX = 2000;
 
+// Three open questions, then a free box for anything else. Mathew reads the answers himself
+// (see scripts/export-tester-feedback.ts), so every question is open-ended.
 export const TESTER_FEEDBACK_QUESTIONS: readonly TesterFeedbackQuestion[] = [
-  {
-    id: "setupEase",
-    kind: "rating",
-    label: "How easy was it to set up your profile and résumé?",
-    min: 1,
-    max: 5,
-    minLabel: "Very hard",
-    maxLabel: "Very easy",
-    required: true
-  },
-  {
-    id: "jobMatch",
-    kind: "rating",
-    label: "How well did the jobs on your list match what you're looking for?",
-    min: 1,
-    max: 5,
-    minLabel: "Not at all",
-    maxLabel: "Very well",
-    required: true
-  },
-  {
-    id: "timeSaved",
-    kind: "rating",
-    label: "How much time did the form filling save you, compared with applying by hand?",
-    min: 1,
-    max: 5,
-    minLabel: "None",
-    maxLabel: "A lot",
-    required: true
-  },
-  {
-    id: "problems",
-    kind: "text",
-    label: "Did anything break, look wrong or confuse you?",
-    required: false
-  },
-  {
-    id: "dailyUse",
-    kind: "text",
-    label: "What one thing would make you use Apply Pilot every day?",
-    required: false
-  },
-  {
-    id: "recommend",
-    kind: "rating",
-    label: "How likely are you to recommend Apply Pilot to a friend who's job hunting?",
-    min: 0,
-    max: 10,
-    minLabel: "Not likely",
-    maxLabel: "Very likely",
-    required: true
-  }
+  { id: "wouldPay", kind: "text", label: "How much would you pay a month for this, and why?", required: true },
+  { id: "inYourWay", kind: "text", label: "What got in your way?", required: true },
+  { id: "tellFriend", kind: "text", label: "Would you tell a friend who's job hunting about this?", required: true },
+  { id: "anythingElse", kind: "text", label: "Anything else you want to tell us? Write whatever you like.", required: false }
 ];
 
 export const TESTER_FINAL_NOTE_LABEL = "Anything else after your last 10 applications?";
@@ -92,17 +35,17 @@ const optionalText = z
   .optional()
   .transform((value) => value || undefined);
 
-/** The answers object, built from the list above: every rating required, every text optional. */
+const requiredText = z.string().trim().min(1, "Answer this question.").max(TESTER_TEXT_ANSWER_MAX);
+
+/** The answers object, built from the list above: required questions need text, the free box may be empty. */
 export const testerFeedbackAnswersSchema = z
   .object(Object.fromEntries(TESTER_FEEDBACK_QUESTIONS.map((question) => [
     question.id,
-    question.kind === "rating"
-      ? z.number().int().min(question.min).max(question.max)
-      : optionalText
+    question.required ? requiredText : optionalText
   ])) as Record<string, z.ZodTypeAny>)
   .strict();
 
-export type TesterFeedbackAnswers = Record<string, number | string | undefined>;
+export type TesterFeedbackAnswers = Record<string, string | undefined>;
 
 export const testerFeedbackBodySchema = z.discriminatedUnion("form", [
   z.object({ form: z.literal("feedback"), answers: testerFeedbackAnswersSchema }).strict(),

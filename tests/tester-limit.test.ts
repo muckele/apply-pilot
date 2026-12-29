@@ -365,27 +365,28 @@ test("POST /api/application-runs passes the parsed request to the tester check b
   assert.deepEqual(seen, [["user-1", { applicationId: APPLICATION_ID, idempotencyKey: "request-123" }]]);
 });
 
-const GOOD_ANSWERS = { setupEase: 4, jobMatch: 3, timeSaved: 5, problems: "  The résumé upload was slow.  ", recommend: 9 };
+const GOOD_ANSWERS = {
+  wouldPay: "About $20, because it saves me an hour a day.",
+  inYourWay: "  The résumé upload was slow.  ",
+  tellFriend: "Yes, my brother is looking."
+};
 
-test("the feedback form: ratings 1 to 3 and 6 are required and in range, text answers are optional", () => {
-  assert.deepEqual(TESTER_FEEDBACK_QUESTIONS.map((question) => [question.id, question.kind, question.required]), [
-    ["setupEase", "rating", true],
-    ["jobMatch", "rating", true],
-    ["timeSaved", "rating", true],
-    ["problems", "text", false],
-    ["dailyUse", "text", false],
-    ["recommend", "rating", true]
+test("the feedback form: three open questions are required, the free box is optional", () => {
+  assert.deepEqual(TESTER_FEEDBACK_QUESTIONS.map((question) => [question.id, question.label, question.required]), [
+    ["wouldPay", "How much would you pay a month for this, and why?", true],
+    ["inYourWay", "What got in your way?", true],
+    ["tellFriend", "Would you tell a friend who's job hunting about this?", true],
+    ["anythingElse", "Anything else you want to tell us? Write whatever you like.", false]
   ]);
   const parsed = testerFeedbackBodySchema.parse({ form: "feedback", answers: GOOD_ANSWERS });
-  assert.deepEqual(parsed, { form: "feedback", answers: { ...GOOD_ANSWERS, problems: "The résumé upload was slow." } });
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, recommend: undefined } }).success, false);
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, setupEase: 6 } }).success, false);
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, setupEase: 0 } }).success, false);
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, recommend: 0 } }).success, true);
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, recommend: 11 } }).success, false);
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, jobMatch: 2.5 } }).success, false);
+  assert.deepEqual(parsed, { form: "feedback", answers: { ...GOOD_ANSWERS, inYourWay: "The résumé upload was slow." } });
+  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, wouldPay: undefined } }).success, false);
+  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, tellFriend: "   " } }).success, false);
+  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, inYourWay: 5 } }).success, false);
+  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, anythingElse: "Love it." } }).success, true);
+  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, anythingElse: "  " } }).success, true);
   assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, extra: "x" } }).success, false);
-  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, problems: "x".repeat(2001) } }).success, false);
+  assert.equal(testerFeedbackBodySchema.safeParse({ form: "feedback", answers: { ...GOOD_ANSWERS, anythingElse: "x".repeat(2001) } }).success, false);
   assert.equal(testerFeedbackBodySchema.safeParse({ form: "final_note", finalNote: "   " }).success, false);
   assert.equal(testerFeedbackBodySchema.safeParse({ form: "final_note", finalNote: "Great tool." }).success, true);
 });
@@ -411,7 +412,7 @@ function feedbackHandlers(database: ReturnType<typeof fakeDatabase>, rateKeys: s
 test("POST /api/tester-feedback validates the answers and saves nothing when they're wrong", async () => {
   const database = fakeDatabase({ applied: 10 });
   const rateKeys: string[] = [];
-  const response = await feedbackHandlers(database, rateKeys).POST(feedbackRequest({ form: "feedback", answers: { ...GOOD_ANSWERS, timeSaved: 9 } }));
+  const response = await feedbackHandlers(database, rateKeys).POST(feedbackRequest({ form: "feedback", answers: { ...GOOD_ANSWERS, wouldPay: "" } }));
   assert.equal(response.status, 422);
   assert.deepEqual(rateKeys, ["tester-feedback:user-1"]);
   assert.deepEqual(database.writes, []);
@@ -426,7 +427,7 @@ test("POST /api/tester-feedback at 10 saves the answers and the first time sent,
   assert.equal(body.firstSubmission, true);
   const [write] = database.writes as Array<{ op: string; args: { create: Record<string, unknown> } }>;
   assert.equal(write.op, "upsert");
-  assert.equal((write.args.create.feedbackAnswers as Record<string, unknown>).problems, "The résumé upload was slow.");
+  assert.equal((write.args.create.feedbackAnswers as Record<string, unknown>).inYourWay, "The résumé upload was slow.");
   assert.equal(write.args.create.feedbackSubmittedAt, NOW);
   assert.equal(await startError(database), null, "the next application can start");
 
