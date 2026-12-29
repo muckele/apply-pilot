@@ -13,7 +13,7 @@ export type MetricWeek = {
   isCurrent: boolean;
 };
 
-type LocalDate = { year: number; month: number; day: number };
+export type LocalDate = { year: number; month: number; day: number };
 
 const dayMs = 86_400_000;
 const formatters = new Map<string, Intl.DateTimeFormat>();
@@ -57,15 +57,21 @@ function zoneOffsetMs(instant: Date, timeZone: string) {
   return localAsUtc - Math.floor(instant.getTime() / 1000) * 1000;
 }
 
-function localMidnight(date: LocalDate, timeZone: string) {
+export function localMidnight(date: LocalDate, timeZone: string) {
   const guess = Date.UTC(date.year, date.month - 1, date.day);
   const first = guess - zoneOffsetMs(new Date(guess), timeZone);
   return new Date(guess - zoneOffsetMs(new Date(first), timeZone));
 }
 
-function addLocalDays(date: LocalDate, days: number): LocalDate {
+export function addLocalDays(date: LocalDate, days: number): LocalDate {
   const shifted = new Date(Date.UTC(date.year, date.month - 1, date.day) + days * dayMs);
   return { year: shifted.getUTCFullYear(), month: shifted.getUTCMonth() + 1, day: shifted.getUTCDate() };
+}
+
+/** The calendar date an instant falls on in this zone. */
+export function localDateOf(instant: Date, timeZone = METRICS_TIME_ZONE): LocalDate {
+  const local = localParts(instant, timeZone);
+  return { year: local.year, month: local.month, day: local.day };
 }
 
 function mondayOf(instant: Date, timeZone: string): LocalDate {
@@ -75,7 +81,7 @@ function mondayOf(instant: Date, timeZone: string): LocalDate {
   return addLocalDays(date, -((weekday + 6) % 7));
 }
 
-function formatLocalDate(date: LocalDate) {
+export function formatLocalDate(date: LocalDate) {
   return `${date.year}-${String(date.month).padStart(2, "0")}-${String(date.day).padStart(2, "0")}`;
 }
 

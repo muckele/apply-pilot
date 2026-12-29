@@ -8,12 +8,20 @@
  *                              unset. At or above the limit, there is no feedback step.
  * - TESTER_LIMIT_EXEMPT_EMAILS comma-separated sign-in emails the limit never applies to
  *                              (case-insensitive), in the style of AUTH_ALLOWED_EMAILS.
+ * - TESTER_DEADLINE_DAYS       Pacific days a tester has from their start date to reach the
+ *                              limit, 14 when unset. The start date is TesterProgress.invitedAt if
+ *                              set, else User.createdAt (their first sign-in).
+ * - TESTER_NUDGES_ENABLED      "true" lets the daily cron record due nudges (TesterNudge rows,
+ *                              lib/tester-limit/nudges.ts). Off when unset. Nothing is ever sent.
+ * - TESTER_FREE_MONTH_OFFER    "true" adds the free-month line to the progress line, the
+ *                              thank-you screen and the nudges. Off when unset: not confirmed yet.
  */
 
 type TesterLimitEnv = Record<string, string | undefined>;
 
 export const DEFAULT_TESTER_APPLICATION_LIMIT = 20;
 export const DEFAULT_TESTER_FEEDBACK_AFTER = 10;
+export const DEFAULT_TESTER_DEADLINE_DAYS = 14;
 
 export type TesterLimitConfig = {
   enabled: boolean;
@@ -21,7 +29,17 @@ export type TesterLimitConfig = {
   limit: number;
   /** Applications before the feedback form, or null when there is no feedback step. */
   feedbackAfter: number | null;
+  /** Pacific days from the start date to reach the limit. */
+  deadlineDays: number;
+  /** Whether the daily cron records due nudges. */
+  nudgesEnabled: boolean;
+  /** Whether the free-month line is shown (not confirmed by the owner yet, so off by default). */
+  freeMonthOffer: boolean;
 };
+
+function isTrue(value: string | undefined) {
+  return value?.trim().toLowerCase() === "true";
+}
 
 function positiveInteger(value: string | undefined, fallback: number) {
   const parsed = Number(value?.trim() || fallback);
@@ -34,7 +52,10 @@ export function readTesterLimitConfig(env: TesterLimitEnv = process.env): Tester
   return {
     enabled: env.TESTER_LIMIT_ENABLED?.trim().toLowerCase() !== "false",
     limit,
-    feedbackAfter: feedbackAfter >= limit ? null : feedbackAfter
+    feedbackAfter: feedbackAfter >= limit ? null : feedbackAfter,
+    deadlineDays: positiveInteger(env.TESTER_DEADLINE_DAYS, DEFAULT_TESTER_DEADLINE_DAYS),
+    nudgesEnabled: isTrue(env.TESTER_NUDGES_ENABLED),
+    freeMonthOffer: isTrue(env.TESTER_FREE_MONTH_OFFER)
   };
 }
 

@@ -119,14 +119,16 @@ function fakeDatabase(options: {
 
 const ON = { TESTER_LIMIT_ENABLED: "true" };
 
+const EXTRAS = { deadlineDays: 14, nudgesEnabled: false, freeMonthOffer: false };
+
 test("settings: 20 applications and a feedback form after 10 by default; 'false' turns the limit off", () => {
-  assert.deepEqual(readTesterLimitConfig({}), { enabled: true, limit: 20, feedbackAfter: 10 });
+  assert.deepEqual(readTesterLimitConfig({}), { enabled: true, limit: 20, feedbackAfter: 10, ...EXTRAS });
   assert.equal(readTesterLimitConfig({ TESTER_LIMIT_ENABLED: "false" }).enabled, false);
   assert.equal(readTesterLimitConfig({ TESTER_LIMIT_ENABLED: " FALSE " }).enabled, false);
   assert.equal(readTesterLimitConfig({ TESTER_LIMIT_ENABLED: "true" }).enabled, true);
-  assert.deepEqual(readTesterLimitConfig({ TESTER_APPLICATION_LIMIT: "30", TESTER_FEEDBACK_AFTER: "5" }), { enabled: true, limit: 30, feedbackAfter: 5 });
+  assert.deepEqual(readTesterLimitConfig({ TESTER_APPLICATION_LIMIT: "30", TESTER_FEEDBACK_AFTER: "5" }), { enabled: true, limit: 30, feedbackAfter: 5, ...EXTRAS });
   // Nonsense falls back to the defaults.
-  assert.deepEqual(readTesterLimitConfig({ TESTER_APPLICATION_LIMIT: "-4", TESTER_FEEDBACK_AFTER: "ten" }), { enabled: true, limit: 20, feedbackAfter: 10 });
+  assert.deepEqual(readTesterLimitConfig({ TESTER_APPLICATION_LIMIT: "-4", TESTER_FEEDBACK_AFTER: "ten" }), { enabled: true, limit: 20, feedbackAfter: 10, ...EXTRAS });
 });
 
 test("a feedback step at or past the limit is skipped", () => {

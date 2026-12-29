@@ -9,6 +9,7 @@ import { JobMatchOmissionNotice, summarizeBoundedJobResults } from "@/components
 import { ManualJobImportForm } from "@/components/manual-job-import-form";
 import { TesterLimitNotice } from "@/components/tester-limit/tester-limit-notice";
 import { TesterThankYou } from "@/components/tester-limit/tester-thank-you";
+import { TesterTimeUp } from "@/components/tester-limit/tester-time-up";
 import { Panel, PanelHeader } from "@/components/ui";
 import { formatApplicationStatus } from "@/lib/applications/pipeline";
 import { resolveInitialJobDiscoveryPreferences } from "@/lib/job-sources/discovery-preferences";
@@ -119,6 +120,8 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
   // A tester who finished their test applications sees a thank-you instead of jobs (lib/tester-limit).
   const testerLimit = await loadTesterLimitState(userId);
   if (testerLimit.status === "finished") return <TesterThankYou state={testerLimit} />;
+  // One whose testing time is over before they finished sees a time's-up screen the same way.
+  if (testerLimit.status === "deadline_passed") return <TesterTimeUp state={testerLimit} />;
   const filters = parseFeedFilters(params);
   const [savedPreference, profile] = await Promise.all([
     prisma.jobDiscoveryPreference.findUnique({

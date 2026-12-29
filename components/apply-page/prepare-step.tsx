@@ -26,6 +26,7 @@ import { isPreparedAndUnfilled } from "@/lib/apply-page/prepared-run-currentness
 import type { ReadyLine } from "@/lib/apply-page/ready-list";
 import {
   TESTER_APPLICATIONS_IN_PROGRESS,
+  TESTER_DEADLINE_PASSED,
   TESTER_FEEDBACK_NEEDED,
   TESTER_LIMIT_REACHED
 } from "@/lib/tester-limit/state";
@@ -60,13 +61,14 @@ const UNCONFIRMED = "Preparation wasn't confirmed. Refresh the page before tryin
 const REFRESH_CODES: ReadonlySet<string> = new Set([
   "RUN_INVALID_STATE", "AUTOMATION_POLICY_MODE_REQUIRES_REVIEW", "RUN_HOST_BLOCKED",
   // The tester limit (lib/tester-limit): the refreshed page shows its notice and the feedback link.
-  TESTER_FEEDBACK_NEEDED, TESTER_LIMIT_REACHED, TESTER_APPLICATIONS_IN_PROGRESS
+  TESTER_FEEDBACK_NEEDED, TESTER_LIMIT_REACHED, TESTER_APPLICATIONS_IN_PROGRESS, TESTER_DEADLINE_PASSED
 ]);
 // The tester limit's refusals (403). They aren't sign-in problems, so they get their own words.
 const TESTER_LIMIT_COPY: Readonly<Record<string, string>> = {
   [TESTER_FEEDBACK_NEEDED]: "You've used your first test applications. Answer the quick questions on the Feedback page to unlock more, then try again.",
   [TESTER_LIMIT_REACHED]: "You've finished your test applications, so no new application was started. Thank you for testing!",
-  [TESTER_APPLICATIONS_IN_PROGRESS]: "Finish or cancel an application you've already started before starting another one."
+  [TESTER_APPLICATIONS_IN_PROGRESS]: "Finish or cancel an application you've already started before starting another one.",
+  [TESTER_DEADLINE_PASSED]: "Your testing time is over, so no new application was started. Thank you for testing!"
 };
 // Prepare refusals that report an outcome the server committed (a block or a failure), as opposed
 // to refusals before Prepare ran (rate limit, stale attempt, server error).

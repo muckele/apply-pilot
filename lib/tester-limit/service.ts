@@ -5,8 +5,11 @@ import { captureException } from "@/lib/monitoring/logger";
 import { appliedApplicationWhere, notAppliedApplicationWhere } from "@/lib/onboarding";
 import { prisma } from "@/lib/prisma";
 import { getTesterLimitExemptEmails, isTesterLimitExempt, readTesterLimitConfig } from "@/lib/tester-limit/config";
+import { pacificDayNumber, startOfPacificDay } from "@/lib/tester-limit/days";
+import { TESTER_DEADLINE_SEARCH_STOPPED_MESSAGE } from "@/lib/tester-limit/messages";
 import type { TesterFeedbackAnswers } from "@/lib/tester-limit/questions";
 import {
+  TESTER_DEADLINE_PASSED,
   TESTER_LIMIT_REACHED,
   TESTER_SEARCH_STOPPED_MESSAGE,
   resolveTesterLimitState,
@@ -20,9 +23,14 @@ import {
  * counts applications with testerCountedApplicationWhere: an application the person made
  * (appliedApplicationWhere, lib/onboarding.ts) or one with a run that reached preparing, so
  * cancelling a prepared application instead of confirming it still uses one up. The onboarding
- * checklist keeps appliedApplicationWhere alone. Nothing here writes on an ordinary page view:
- * the only write is the one-time finishedAt record, made the first time someone is seen at the
- * limit, and a failure there is reported, never shown to the person.
+ * checklist keeps appliedApplicationWhere alone. loadTesterLimitState writes nothing on an
+ * ordinary page view: its only write is the one-time finishedAt record, made the first time someone
+ * is seen at the limit, and a failure there is reported, never shown to the person. The page guard
+ * also records the last visit (recordTesterLastSeen), at most once an hour, on the same terms.
+ *
+ * The deadline: a tester has TESTER_DEADLINE_DAYS Pacific days from their start date
+ * (testerStartDate: invitedAt if set, else the first sign-in) to reach the limit; after that they
+ * are "deadline_passed" (lib/tester-limit/state.ts) and their searches and new applications stop.
  */
 
 type TesterLimitPrisma = Pick<PrismaClient, "user" | "application" | "applicationRun" | "testerProgress">;
@@ -40,6 +48,11 @@ export class TesterLimitError extends PublicApiError {
     super(message, 403, { code, ...details });
     this.code = code;
   }
+}
+
+/** The start date the deadline counts from: invitedAt if set, else User.createdAt (first sign-in). */
+export function testerStartDate(user: { createdAt?: Date | null; testerProgress?: { invitedAt?: Date | null } | null } | null | undefined) {
+  return user?.testerProgress?.invitedAt ?? user?.createdAt ?? null;
 }
 
 function isUniqueConstraintError(error: unknown) {
@@ -75,17 +88,54 @@ function countApplicationsInProgress(userId: string, client: Pick<PrismaClient, 
 }
 
 /**
- * For the background search queues (the cron): leaves out people recorded as finished, so they
- * don't hold the front of a queue run after run. Exempt emails stay in. Null when the limit is
- * off. Someone at the limit with no finishedAt yet stays in, and the per-person check records it.
+ * The first instant whose start date is still inside the deadline: a start before it means the
+ * deadline passed (the start's Pacific day is more than deadlineDays before today).
  */
-export function testerSearchQueueUserWhere(env: Record<string, string | undefined> = process.env): Prisma.UserWhereInput | null {
-  if (!readTesterLimitConfig(env).enabled) return null;
+export function testerDeadlineCutoff(now: Date, deadlineDays: number) {
+  return startOfPacificDay(pacificDayNumber(now) - deadlineDays);
+}
+
+/**
+ * Users still testing, as a query: not recorded as finished, and with a start date (invitedAt if
+ * set, else User.createdAt, as in testerStartDate) inside the deadline. Exempt emails aren't
+ * handled here.
+ */
+export function testerStillTestingUserWhere(now: Date, deadlineDays: number): Prisma.UserWhereInput {
+  const cutoff = testerDeadlineCutoff(now, deadlineDays);
+  return {
+    AND: [
+      { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }] },
+      {
+        OR: [
+          { testerProgress: { is: { invitedAt: { gte: cutoff } } } },
+          {
+            AND: [
+              { createdAt: { gte: cutoff } },
+              { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { invitedAt: null } } }] }
+            ]
+          }
+        ]
+      }
+    ]
+  };
+}
+
+/**
+ * For the background search queues (the cron): leaves out people recorded as finished and testers
+ * whose deadline passed (testerStillTestingUserWhere), so they don't hold the front of a queue run
+ * after run. Exempt emails stay in. Null when the limit is off. Someone at the limit with no
+ * finishedAt yet stays in, and the per-person check records it.
+ */
+export function testerSearchQueueUserWhere(
+  env: Record<string, string | undefined> = process.env,
+  now: Date = new Date()
+): Prisma.UserWhereInput | null {
+  const config = readTesterLimitConfig(env);
+  if (!config.enabled) return null;
   const exemptEmails = getTesterLimitExemptEmails(env);
   return {
     OR: [
-      { testerProgress: { is: null } },
-      { testerProgress: { is: { finishedAt: null } } },
+      testerStillTestingUserWhere(now, config.deadlineDays),
       ...(exemptEmails.length > 0 ? [{ email: { in: exemptEmails, mode: "insensitive" as const } }] : [])
     ]
   };
@@ -119,13 +169,20 @@ export async function loadTesterLimitState(
 
   const user = await client.user.findUnique({
     where: { id: userId },
-    select: { email: true, testerProgress: { select: { feedbackSubmittedAt: true, finishedAt: true } } }
+    select: {
+      email: true,
+      createdAt: true,
+      testerProgress: { select: { feedbackSubmittedAt: true, finishedAt: true, invitedAt: true } }
+    }
   });
   const progress = user?.testerProgress ?? null;
+  const now = (options.now ?? (() => new Date()))();
   const facts = {
     config,
     feedbackSubmittedAt: progress?.feedbackSubmittedAt ?? null,
-    finishedAt: progress?.finishedAt ?? null
+    finishedAt: progress?.finishedAt ?? null,
+    startedAt: testerStartDate(user),
+    now
   };
   if (isTesterLimitExempt(user?.email, env)) {
     return resolveTesterLimitState({ ...facts, exempt: true, applied: 0 });
@@ -138,7 +195,7 @@ export async function loadTesterLimitState(
   const state = resolveTesterLimitState({ ...facts, exempt: false, applied, inProgress });
   if (state.recordFinish) {
     try {
-      await recordTesterFinished(client, userId, (options.now ?? (() => new Date()))(), progress !== null);
+      await recordTesterFinished(client, userId, now, progress !== null);
     } catch (error) {
       // Pages and searches call this; a failed record must not fail them. The next visit tries again.
       captureException(error, { source: "tester-limit.record-finished", userId });
@@ -182,15 +239,21 @@ export async function assertTesterCanStartApplication(
   }
 }
 
-/** For search routes: a clear 403 once a tester is finished. */
+/** For search routes: a clear 403 once a tester is finished or their testing time is over. */
 export async function assertTesterCanSearch(userId: string, options: TesterLimitDependencies = {}) {
   const state = await loadTesterLimitState(userId, options);
   if (!state.canSearch) {
+    if (state.status === "deadline_passed") {
+      throw new TesterLimitError(TESTER_DEADLINE_PASSED, TESTER_DEADLINE_SEARCH_STOPPED_MESSAGE, { used: state.used, limit: state.limit });
+    }
     throw new TesterLimitError(TESTER_LIMIT_REACHED, TESTER_SEARCH_STOPPED_MESSAGE, { used: state.used, limit: state.limit });
   }
 }
 
-/** For background searches (the daily search, the cron): true when this person's searches have stopped. */
+/**
+ * For background searches (the daily search, the cron): true when this person's searches have
+ * stopped (finished, or the deadline passed).
+ */
 export async function isTesterSearchStopped(userId: string, options: TesterLimitDependencies = {}) {
   return !(await loadTesterLimitState(userId, options)).canSearch;
 }
@@ -201,7 +264,15 @@ export class TesterFeedbackNotOpenError extends PublicApiError {
   }
 }
 
-/** Saves the feedback form. Its first submission is what unlocks the rest of the applications. */
+/** True once the tester's testing is over: finished all of them, or the deadline passed. */
+export function isTesterTestingOver(state: Pick<TesterLimitState, "status">) {
+  return state.status === "finished" || state.status === "deadline_passed";
+}
+
+/**
+ * Saves the feedback form. Its first submission is what unlocks the rest of the applications. Once
+ * the testing is over (finished, or the deadline passed) the form is open whatever the count.
+ */
 export async function saveTesterFeedback(
   userId: string,
   answers: TesterFeedbackAnswers,
@@ -209,10 +280,11 @@ export async function saveTesterFeedback(
 ) {
   const client = options.prismaClient ?? prisma;
   const state = await loadTesterLimitState(userId, options);
-  if (state.limited && state.feedbackAfter === null && state.status !== "finished") {
+  const over = isTesterTestingOver(state);
+  if (state.limited && state.feedbackAfter === null && !over) {
     throw new TesterFeedbackNotOpenError(`The feedback form opens after your ${state.limit} test applications.`);
   }
-  if (state.limited && state.feedbackAfter !== null && state.used < state.feedbackAfter && state.status !== "finished") {
+  if (state.limited && state.feedbackAfter !== null && state.used < state.feedbackAfter && !over) {
     throw new TesterFeedbackNotOpenError(`The feedback form opens after your first ${state.feedbackAfter} test applications.`);
   }
 
@@ -232,11 +304,11 @@ export async function saveTesterFeedback(
   return { feedbackSubmittedAt: saved.feedbackSubmittedAt, firstSubmission: !existing?.feedbackSubmittedAt };
 }
 
-/** Saves the optional note a finished tester can leave after their last applications. */
+/** Saves the optional note a tester can leave once their testing is over (finished, or the deadline passed). */
 export async function saveTesterFinalNote(userId: string, finalNote: string, options: TesterLimitDependencies = {}) {
   const client = options.prismaClient ?? prisma;
   const state = await loadTesterLimitState(userId, options);
-  if (state.limited && state.status !== "finished") {
+  if (state.limited && !isTesterTestingOver(state)) {
     throw new TesterFeedbackNotOpenError(`This note opens after your ${state.limit} test applications.`);
   }
   await client.testerProgress.upsert({
@@ -254,4 +326,54 @@ export function readTesterFeedback(userId: string, client: Pick<PrismaClient, "t
     where: { userId },
     select: { feedbackAnswers: true, feedbackSubmittedAt: true, finalNote: true }
   });
+}
+
+/** Last visits are recorded at most this often per tester. */
+export const TESTER_LAST_SEEN_INTERVAL_MS = 60 * 60 * 1000;
+
+export type TesterLastSeenOutcome = "off" | "not_tester" | "recent" | "recorded" | "failed";
+
+/**
+ * Records when a signed-in tester last loaded a product page (TesterProgress.lastSeenAt), for the
+ * quiet nudges. Called by the page guard (lib/page-context.ts) on every product page, it reads one
+ * row and writes at most once an hour: only a row whose lastSeenAt is empty or older than an hour
+ * is updated, and a missing row is created (losing a race to a second request falls back to the
+ * update, as recordTesterFinished does). It never throws: a failure is reported and the page
+ * carries on.
+ */
+export async function recordTesterLastSeen(userId: string, options: TesterLimitDependencies = {}): Promise<TesterLastSeenOutcome> {
+  try {
+    const env = options.env ?? process.env;
+    if (!readTesterLimitConfig(env).enabled) return "off";
+    const client = options.prismaClient ?? prisma;
+    const user = await client.user.findUnique({
+      where: { id: userId },
+      select: { email: true, testerProgress: { select: { lastSeenAt: true } } }
+    });
+    if (!user || isTesterLimitExempt(user.email, env)) return "not_tester";
+
+    const now = (options.now ?? (() => new Date()))();
+    const staleBefore = new Date(now.getTime() - TESTER_LAST_SEEN_INTERVAL_MS);
+    const progress = user.testerProgress ?? null;
+    if (progress?.lastSeenAt && progress.lastSeenAt.getTime() > staleBefore.getTime()) return "recent";
+
+    const touch = () => client.testerProgress.updateMany({
+      where: { userId, OR: [{ lastSeenAt: null }, { lastSeenAt: { lt: staleBefore } }] },
+      data: { lastSeenAt: now }
+    });
+    if (progress) {
+      await touch();
+      return "recorded";
+    }
+    try {
+      await client.testerProgress.create({ data: { userId, lastSeenAt: now } });
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) throw error;
+      await touch();
+    }
+    return "recorded";
+  } catch (error) {
+    captureException(error, { source: "tester-limit.record-last-seen", userId });
+    return "failed";
+  }
 }

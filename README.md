@@ -78,6 +78,7 @@ Open `http://localhost:3000/dashboard`.
 - `AUTH_ALLOWED_EMAILS`: comma-separated Google account allowlist for private production access.
 - `AUTH_ALLOW_PUBLIC_SIGNUPS`: set `true` only if you intentionally want public Google signups.
 - `TESTER_LIMIT_ENABLED`, `TESTER_APPLICATION_LIMIT`, `TESTER_FEEDBACK_AFTER`, `TESTER_LIMIT_EXEMPT_EMAILS`: the tester limit (see Tester Limit below); on by default with 20 applications and a feedback form after 10.
+- `TESTER_DEADLINE_DAYS`, `TESTER_NUDGES_ENABLED`, `TESTER_FREE_MONTH_OFFER`: the tester deadline (14 Pacific days by default), recording due nudges in the daily cron (`"false"` by default), and the free-month line (`"false"` by default); see Tester Limit below.
 - `GMAIL_REDIRECT_URI`: usually `http://localhost:3000/api/gmail/callback`.
 - `GMAIL_SCOPES`: defaults to `https://www.googleapis.com/auth/gmail.readonly`.
 - `AI_ENABLED`, `AI_PROVIDER`, and `AI_MOCK_MODE`: explicit paid-AI runtime gate, provider selection, and test/local mock gate. Use `true`, `gemini` (or leave `AI_PROVIDER` unset), and `false` respectively for live Gemini flows. Gemini is the only AI provider; any other `AI_PROVIDER` value turns every AI feature off.
@@ -142,7 +143,17 @@ While Apply Pilot is being tested, every account except the emails in `TESTER_LI
 - The feedback form is three open questions and a free box, in `lib/tester-limit/questions.ts`. `npm run tester-feedback:export` prints every tester's answers at once as CSV (`-- --json` for JSON, `-- --without-contact` to leave out names and emails); it only reads the database and leaves out `TESTER_LIMIT_EXEMPT_EMAILS` accounts.
 - `TESTER_LIMIT_ENABLED="false"` turns the whole limit off; a `TESTER_FEEDBACK_AFTER` at or above the limit skips the form step.
 
-The `TesterProgress` table comes from `prisma/migrations/20261229120000_add_tester_progress`; apply it with the approved forward-only `prisma migrate deploy` before deploying this code.
+### Deadline and nudges
+
+- **Deadline.** A tester has `TESTER_DEADLINE_DAYS` (14) Pacific days from their start date to reach the limit. The start date is `TesterProgress.invitedAt` if set, else their first sign-in (`User.createdAt`); no invite date is stored by the app, so set one by hand with `npm run tester:invite-date -- --email person@example.com --date YYYY-MM-DD` (it prints the change; add `--apply` to save it). The start day is day 0 and day 14 is the last day ("with today left"); from the next Pacific midnight the deadline has passed. Days are counted in `METRICS_TIME_ZONE` (`lib/metrics/weeks.ts`).
+- **When it passes** before the limit, searches stop (the routes, the daily search and the cron, whose queues leave these testers out; exempt emails stay in) and new applications are refused with `TESTER_DEADLINE_PASSED` (403). The Jobs page shows a time's-up screen instead of jobs. Applications stay visible, and the feedback form and final note stay open whatever the count. `finishedAt` is not set: it means they finished all 20.
+- **Progress line.** The Jobs and Apply pages read "You've done 6 of 20 test applications, with 8 days left. Nice work." All tester wording, the nudges included, is in `lib/tester-limit/messages.ts`.
+- **Last visit.** The page guard (`lib/page-context.ts`) records `TesterProgress.lastSeenAt` when a tester opens a product page, at most once an hour; a failed write is reported and never fails the page.
+- **Nudges.** With `TESTER_NUDGES_ENABLED="true"`, the daily cron decides once a day which nudge each tester is due (`lib/tester-limit/nudges.ts`: one week in while under 10; 2 and then 5 full days away, counted from the last visit; at most one a day, and no quiet nudge within 2 days of another) and records it as a `TesterNudge` row. Nothing is sent: the app has no email service, and `TesterNudgeSender` is the seam for adding one later. `npm run tester:nudges` prints every unsent nudge with the person's email, first name and the full message so you can send it yourself; `-- --mark-sent --apply` marks the printed ones sent (its only write). Set `APP_BASE_URL` (or `AUTH_URL`) so the links are full addresses. The nudge phase runs after the searches and can't fail them; its summary is `testerNudges` in the cron's response.
+- **Free month.** "Finish all 20 and your first month is free when we launch." shows on the progress line, the thank-you screen and in the nudges only with `TESTER_FREE_MONTH_OFFER="true"`; it is off by default because the offer isn't confirmed.
+- Account export includes `invitedAt`, `lastSeenAt` and the tester's nudges; account deletion removes them.
+
+The `TesterProgress` table comes from `prisma/migrations/20261229120000_add_tester_progress`, and `invitedAt`, `lastSeenAt` and the `TesterNudge` table from `prisma/migrations/20261230120000_add_tester_deadline_nudges`; apply them with the approved forward-only `prisma migrate deploy` before deploying this code.
 
 ## Neon PostgreSQL Setup
 

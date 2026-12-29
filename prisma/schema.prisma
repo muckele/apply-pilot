@@ -290,6 +290,7 @@ model User {
   applicationExecutionTokens    ApplicationExecutionToken[]
 
   testerProgress TesterProgress?
+  testerNudges   TesterNudge[]
 }
 
 model UserProfile {
@@ -348,10 +349,37 @@ model TesterProgress {
   feedbackSubmittedAt DateTime?
   finalNote           String?
   finishedAt          DateTime?
+  /// Set by hand (npm run tester:invite-date): the deadline counts from here instead of User.createdAt.
+  invitedAt           DateTime?
+  /// The last time the tester loaded a product page, recorded at most once an hour.
+  lastSeenAt          DateTime?
   createdAt           DateTime  @default(now())
   updatedAt           DateTime  @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+/// A nudge the daily cron found due for a tester (lib/tester-limit/nudges.ts). Nothing sends it:
+/// npm run tester:nudges prints the unsent ones for the owner to send himself, and marks them sent.
+model TesterNudge {
+  id        String    @id @default(cuid())
+  userId    String
+  /// ONE_WEEK, QUIET_2_DAYS or QUIET_5_DAYS (TESTER_NUDGE_KINDS); a string so a new kind needs no migration.
+  kind      String
+  /// The Pacific date it was due, YYYY-MM-DD. One nudge per tester per day.
+  dueOn     String
+  /// For a quiet nudge: the lastSeenAt (or start date) the quiet stretch is counted from.
+  awayFrom  DateTime?
+  /// Makes each nudge once: "ONE_WEEK" once ever, "QUIET_2_DAYS:<awayFrom>" once per stretch.
+  dedupeKey String
+  createdAt DateTime  @default(now())
+  sentAt    DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@unique([userId, dueOn])
+  @@index([sentAt, createdAt])
 }
 
 model Resume {

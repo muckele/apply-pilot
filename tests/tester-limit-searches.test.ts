@@ -323,7 +323,11 @@ test("the cron skips a finished tester without failing the run, and still search
   assert.deepEqual(testerChecks.sort(), ["finished-user", "other-user"]);
 });
 
-type QueueUser = { email: string; testerProgress: { finishedAt: Date | null } | null };
+type QueueUser = {
+  email: string;
+  createdAt: Date;
+  testerProgress: { finishedAt: Date | null; invitedAt?: Date | null } | null;
+};
 
 /** The user filters the cron puts in a queue's AND, applied the way Postgres would. */
 function userFiltersIn(where: Record<string, unknown>) {
@@ -331,13 +335,28 @@ function userFiltersIn(where: Record<string, unknown>) {
   return conditions.filter((condition) => "user" in condition).map((condition) => condition.user as Record<string, unknown>);
 }
 
+function matchesDate(condition: unknown, value: Date | null) {
+  if (condition === null) return value === null;
+  if (condition && typeof condition === "object" && "gte" in condition) {
+    return value !== null && value.getTime() >= (condition as { gte: Date }).gte.getTime();
+  }
+  throw new Error(`Unexpected date filter: ${JSON.stringify(condition)}`);
+}
+
 function matchesUser(filter: Record<string, unknown>, user: QueueUser): boolean {
+  if (Array.isArray(filter.AND)) return (filter.AND as Array<Record<string, unknown>>).every((part) => matchesUser(part, user));
   if (Array.isArray(filter.OR)) return (filter.OR as Array<Record<string, unknown>>).some((part) => matchesUser(part, user));
   if ("testerProgress" in filter) {
     const is = (filter.testerProgress as { is: Record<string, unknown> | null }).is;
     if (is === null) return user.testerProgress === null;
-    return user.testerProgress !== null && "finishedAt" in is && is.finishedAt === null && user.testerProgress.finishedAt === null;
+    const progress = user.testerProgress;
+    if (progress === null) return false;
+    return Object.entries(is).every(([field, condition]) => {
+      if (field !== "finishedAt" && field !== "invitedAt") throw new Error(`Unexpected field: ${field}`);
+      return matchesDate(condition, progress[field] ?? null);
+    });
   }
+  if ("createdAt" in filter) return matchesDate(filter.createdAt, user.createdAt);
   if ("email" in filter) {
     const email = filter.email as { in: string[]; mode?: string };
     assert.equal(email.mode, "insensitive");
@@ -346,7 +365,7 @@ function matchesUser(filter: Record<string, unknown>, user: QueueUser): boolean 
   throw new Error(`Unexpected user filter: ${JSON.stringify(filter)}`);
 }
 
-test("finished testers leave the cron's queues, so they can't crowd out everyone else; exempt emails stay", async (t) => {
+test("finished and deadline-passed testers leave the cron's queues, so they can't crowd out everyone else; exempt emails stay", async (t) => {
   const { prisma, getJobSourceProvider, NextRequest } = await app();
   setEnv(t, {
     CRON_SECRET: "synthetic-cron-secret",
@@ -367,14 +386,22 @@ test("finished testers leave the cron's queues, so they can't crowd out everyone
   t.after(() => { globalThis.fetch = originalFetch; });
 
   const finishedAt = new Date("2026-12-20T00:00:00.000Z");
+  const dayMs = 86_400_000;
+  const recent = new Date(Date.now() - 2 * dayMs);
+  const longAgo = new Date(Date.now() - 40 * dayMs);
   const users = new Map<string, QueueUser>();
   const finished = Array.from({ length: 30 }, (_, index) => `finished-${String(index).padStart(2, "0")}`);
-  for (const id of finished) users.set(id, { email: `${id}@example.test`, testerProgress: { finishedAt } });
-  // The owner, exempt, finished a run of tests once; they still get searched.
-  users.set("owner", { email: "owner@example.test", testerProgress: { finishedAt } });
-  users.set("fresh-user", { email: "fresh-user@example.test", testerProgress: null });
-  users.set("feedback-user", { email: "feedback-user@example.test", testerProgress: { finishedAt: null } });
-  const queueOrder = [...finished, "owner", "fresh-user", "feedback-user"];
+  for (const id of finished) users.set(id, { email: `${id}@example.test`, createdAt: recent, testerProgress: { finishedAt } });
+  // Testers whose 14 days are over, counted from the first sign-in or from the invite date.
+  users.set("late-signup", { email: "late-signup@example.test", createdAt: longAgo, testerProgress: null });
+  users.set("late-invite", { email: "late-invite@example.test", createdAt: recent, testerProgress: { finishedAt: null, invitedAt: longAgo } });
+  // The owner, exempt, finished a run of tests once and signed up long ago; they still get searched.
+  users.set("owner", { email: "owner@example.test", createdAt: longAgo, testerProgress: { finishedAt } });
+  users.set("fresh-user", { email: "fresh-user@example.test", createdAt: recent, testerProgress: null });
+  users.set("feedback-user", { email: "feedback-user@example.test", createdAt: recent, testerProgress: { finishedAt: null } });
+  // Signed up long ago, but invited recently: the invite date wins, so they're still testing.
+  users.set("reinvited", { email: "reinvited@example.test", createdAt: longAgo, testerProgress: { finishedAt: null, invitedAt: recent } });
+  const queueOrder = [...finished, "late-signup", "late-invite", "owner", "fresh-user", "feedback-user", "reinvited"];
 
   const preferenceWheres: Array<Record<string, unknown>> = [];
   const sourceWheres: Array<Record<string, unknown>> = [];
@@ -449,39 +476,53 @@ test("finished testers leave the cron's queues, so they can't crowd out everyone
   assert.equal(result.failed, 0);
 
   // Both queues carry the same filter, inside AND, with nothing else on `user` at the top.
-  const expected = {
-    OR: [
-      { testerProgress: { is: null } },
-      { testerProgress: { is: { finishedAt: null } } },
-      { email: { in: ["owner@example.test"], mode: "insensitive" } }
-    ]
-  };
+  const { testerSearchQueueUserWhere, testerStillTestingUserWhere } = await import("@/lib/tester-limit/service");
+  const expected = testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "Owner@Example.test" });
+  assert.deepEqual(expected, {
+    OR: [testerStillTestingUserWhere(new Date(), 14), { email: { in: ["owner@example.test"], mode: "insensitive" } }]
+  });
   assert.deepEqual(preferenceWheres, [{ AND: [{ user: expected }] }]);
   assert.equal(sourceWheres.length, 1);
   assert.equal("user" in sourceWheres[0], false);
   assert.deepEqual(userFiltersIn(sourceWheres[0]), [expected]);
 
   // 30 finished testers are more than the preference phase's 25 and the source phase's 10, yet
-  // everyone else is still searched.
+  // everyone else is still searched; the two whose time is over are left out too.
   assert.deepEqual(result.preferenceResults.map((entry: { userId: string; status: string }) => [entry.userId, entry.status]), [
     ["owner", "success"],
     ["fresh-user", "success"],
-    ["feedback-user", "success"]
+    ["feedback-user", "success"],
+    ["reinvited", "success"]
   ]);
-  assert.deepEqual(searchedPreferences, ["owner", "fresh-user", "feedback-user"]);
+  assert.deepEqual(searchedPreferences, ["owner", "fresh-user", "feedback-user", "reinvited"]);
   assert.deepEqual(result.results.map((entry: { sourceId: string; status: string }) => [entry.sourceId, entry.status]), [
     ["source-owner", "success"],
     ["source-fresh-user", "success"],
-    ["source-feedback-user", "success"]
+    ["source-feedback-user", "success"],
+    ["source-reinvited", "success"]
   ]);
-  assert.deepEqual(claimed, ["source-owner", "source-fresh-user", "source-feedback-user"]);
+  assert.deepEqual(claimed, ["source-owner", "source-fresh-user", "source-feedback-user", "source-reinvited"]);
 });
 
 test("with the tester limit off, the cron's queues carry no tester filter", async (t) => {
   setEnv(t, { TESTER_LIMIT_ENABLED: "false", TESTER_LIMIT_EXEMPT_EMAILS: "owner@example.test" });
   const { testerSearchQueueUserWhere } = await import("@/lib/tester-limit/service");
   assert.equal(testerSearchQueueUserWhere(), null);
-  assert.deepEqual(testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "" }), {
-    OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }]
+  // On, with no exempt emails: only the still-testing filter. 14 Pacific days before 29 Dec 2026
+  // is 15 Dec, whose midnight is 08:00 UTC; a start before it means the deadline passed.
+  const now = new Date("2026-12-29T20:00:00.000Z");
+  const cutoff = new Date("2026-12-15T08:00:00.000Z");
+  assert.deepEqual(testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "" }, now), {
+    OR: [{
+      AND: [
+        { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }] },
+        {
+          OR: [
+            { testerProgress: { is: { invitedAt: { gte: cutoff } } } },
+            { AND: [{ createdAt: { gte: cutoff } }, { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { invitedAt: null } } }] }] }
+          ]
+        }
+      ]
+    }]
   });
 });

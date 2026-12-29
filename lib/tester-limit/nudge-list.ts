@@ -1,0 +1,152 @@
+import type { PrismaClient } from "@prisma/client";
+
+import { isTesterLimitExempt, readTesterLimitConfig } from "@/lib/tester-limit/config";
+import { testerJobsLink, testerNudgeMessage } from "@/lib/tester-limit/nudges";
+import { countTesterApplications, isTesterTestingOver, testerStartDate } from "@/lib/tester-limit/service";
+import { resolveTesterLimitState } from "@/lib/tester-limit/state";
+
+/**
+ * npm run tester:nudges (scripts/list-tester-nudges.ts): prints every nudge the cron recorded and
+ * nobody has sent, with the person's email, first name and the full message, so the owner can send
+ * them himself. Read-only, except that `--mark-sent --apply` marks the printed ones sent. The
+ * numbers in each message (applications done, days left) are read now, when it is printed.
+ */
+
+type NudgeListPrisma = Pick<PrismaClient, "testerNudge" | "application">;
+
+export type TesterNudgeListEntry = {
+  id: string;
+  email: string | null;
+  firstName: string | null;
+  kind: string;
+  dueOn: string;
+  subject: string | null;
+  body: string | null;
+  /** False when the tester has since finished, their time is over, or they're now exempt. */
+  stillApplies: boolean;
+};
+
+/** The first word of the account's name, or null. */
+export function testerFirstName(name: string | null | undefined) {
+  const first = name?.trim().split(/\s+/)[0];
+  return first ? first : null;
+}
+
+export async function listUnsentTesterNudges(options: {
+  prismaClient: NudgeListPrisma;
+  env?: Record<string, string | undefined>;
+  now?: Date;
+}): Promise<TesterNudgeListEntry[]> {
+  const env = options.env ?? process.env;
+  const now = options.now ?? new Date();
+  const config = readTesterLimitConfig(env);
+  const link = testerJobsLink(env) ?? "/jobs";
+  const rows = await options.prismaClient.testerNudge.findMany({
+    where: { sentAt: null },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: {
+      id: true,
+      userId: true,
+      kind: true,
+      dueOn: true,
+      user: {
+        select: {
+          email: true,
+          name: true,
+          createdAt: true,
+          testerProgress: { select: { feedbackSubmittedAt: true, finishedAt: true, invitedAt: true } }
+        }
+      }
+    }
+  });
+
+  const counts = new Map<string, Promise<number>>();
+  const entries: TesterNudgeListEntry[] = [];
+  for (const row of rows) {
+    let applied = counts.get(row.userId);
+    if (!applied) {
+      applied = countTesterApplications(row.userId, options.prismaClient);
+      counts.set(row.userId, applied);
+    }
+    const exempt = isTesterLimitExempt(row.user.email, env);
+    const state = resolveTesterLimitState({
+      config,
+      exempt,
+      applied: await applied,
+      feedbackSubmittedAt: row.user.testerProgress?.feedbackSubmittedAt ?? null,
+      finishedAt: row.user.testerProgress?.finishedAt ?? null,
+      startedAt: testerStartDate(row.user),
+      now
+    });
+    const firstName = testerFirstName(row.user.name);
+    const message = testerNudgeMessage(row.kind, {
+      firstName,
+      used: state.used,
+      limit: state.limit,
+      daysLeft: state.deadline?.daysLeft ?? 0,
+      link,
+      freeMonth: config.freeMonthOffer
+    });
+    entries.push({
+      id: row.id,
+      email: row.user.email,
+      firstName,
+      kind: row.kind,
+      dueOn: row.dueOn,
+      subject: message?.subject ?? null,
+      body: message?.body ?? null,
+      stillApplies: state.limited && !isTesterTestingOver(state) && state.deadline !== null
+    });
+  }
+  return entries;
+}
+
+export function formatTesterNudgeList(entries: readonly TesterNudgeListEntry[], options: { linkConfigured: boolean }) {
+  if (entries.length === 0) return "No unsent tester nudges.\n";
+  const lines: string[] = [`${entries.length} unsent tester ${entries.length === 1 ? "nudge" : "nudges"}.`];
+  if (!options.linkConfigured) lines.push("Note: APP_BASE_URL (or AUTH_URL) isn't set, so the links below are only /jobs.");
+  entries.forEach((entry, index) => {
+    lines.push(
+      "",
+      `--- ${index + 1} of ${entries.length} (${entry.kind}, due ${entry.dueOn}, id ${entry.id}) ---`,
+      `To: ${entry.email ?? "(no email)"}`,
+      `First name: ${entry.firstName ?? "(none, the message says \"there\")"}`
+    );
+    if (!entry.stillApplies) lines.push("Note: this tester has since finished or their testing time is over; you may not want to send it.");
+    if (entry.subject === null || entry.body === null) {
+      lines.push(`Note: unknown nudge kind ${entry.kind}; no message.`);
+      return;
+    }
+    lines.push(`Subject: ${entry.subject}`, "", entry.body);
+  });
+  return `${lines.join("\n")}\n`;
+}
+
+export type TesterNudgeListResult = { output: string; marked: number };
+
+/**
+ * The whole command: prints the list, and only with both --mark-sent and --apply marks the
+ * printed nudges sent (only those still unsent, so a second run changes nothing).
+ */
+export async function runTesterNudgeList(
+  argv: readonly string[],
+  options: { prismaClient: NudgeListPrisma; env?: Record<string, string | undefined>; now?: Date }
+): Promise<TesterNudgeListResult> {
+  const env = options.env ?? process.env;
+  const now = options.now ?? new Date();
+  const entries = await listUnsentTesterNudges({ ...options, env, now });
+  let output = formatTesterNudgeList(entries, { linkConfigured: testerJobsLink(env) !== null });
+  const markSent = argv.includes("--mark-sent");
+  const apply = argv.includes("--apply");
+  if (!markSent || entries.length === 0) return { output, marked: 0 };
+  if (!apply) {
+    output += `\nDry run: nothing was changed. Add --apply to mark these ${entries.length} as sent.\n`;
+    return { output, marked: 0 };
+  }
+  const result = await options.prismaClient.testerNudge.updateMany({
+    where: { id: { in: entries.map((entry) => entry.id) }, sentAt: null },
+    data: { sentAt: now }
+  });
+  output += `\nMarked ${result.count} as sent.\n`;
+  return { output, marked: result.count };
+}

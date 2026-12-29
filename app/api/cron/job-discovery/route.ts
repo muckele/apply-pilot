@@ -15,6 +15,7 @@ import { getAllowedAuthEmails, isEmailAllowedForAuth, requiresEmailAllowlist } f
 import { captureException, logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
+import { recordDueTesterNudges, type TesterNudgePhaseSummary } from "@/lib/tester-limit/nudge-service";
 import { isTesterSearchStopped, testerSearchQueueUserWhere } from "@/lib/tester-limit/service";
 import { cronJobDiscoverySchema } from "@/lib/validators";
 
@@ -29,11 +30,13 @@ const timeBudgetMessage = "Deferred to the next run: this cron run reached its t
 // Upper bound on users whose saved preferences run board discovery in one cron invocation.
 const maxPreferenceUsersPerRun = 25;
 
-const testerFinishedMessage = "Skipped: this tester finished their test applications, so their searches have stopped.";
+const testerFinishedMessage =
+  "Skipped: this tester finished their test applications or their testing time is over, so their searches have stopped.";
 
 /**
- * Whether a person's searches have stopped because they finished their test applications
- * (lib/tester-limit). Asked at most once per person per cron run; a skip is not a failure.
+ * Whether a person's searches have stopped because they finished their test applications or their
+ * testing time is over (lib/tester-limit). Asked at most once per person per cron run; a skip is
+ * not a failure.
  */
 function createTesterSearchCheck() {
   const stopped = new Map<string, Promise<boolean>>();
@@ -180,6 +183,28 @@ async function readCronOptions(request: NextRequest) {
     location: request.nextUrl.searchParams.get("location") ?? undefined,
     remoteOnly: request.nextUrl.searchParams.get("remoteOnly") === "true"
   });
+}
+
+/**
+ * The tester nudge phase (lib/tester-limit/nudge-service.ts), behind TESTER_NUDGES_ENABLED. It only
+ * records due nudges; nothing is sent. Run after the searches, and nothing it does can fail them:
+ * recordDueTesterNudges never throws, and this catches anything that slips through.
+ */
+async function runTesterNudgePhase(deadline: number): Promise<TesterNudgePhaseSummary> {
+  try {
+    return await recordDueTesterNudges({ isAllowed: (email) => isEmailAllowedForAuth(email), deadline });
+  } catch (error) {
+    captureException(error, { source: "cron.job-discovery.tester-nudges" });
+    return {
+      enabled: true,
+      considered: 0,
+      recorded: 0,
+      byKind: {},
+      failed: 1,
+      deferred: 0,
+      error: error instanceof Error ? error.message : "The tester nudge phase failed."
+    };
+  }
 }
 
 function readPositiveIntEnv(name: string, fallback: number, min: number, max: number) {
@@ -343,6 +368,9 @@ async function runCron(request: NextRequest) {
     }
   }
 
+  // Its own small budget past the searches' (they stop at 80% of maxDuration).
+  const testerNudges = await runTesterNudgePhase(startedAt + maxDuration * 1000 * 0.95);
+
   const allResults = [...preferenceResults, ...results];
   const imported = allResults.reduce((total, result) => total + result.imported, 0);
   const failed = allResults.filter((result) => result.status === "error").length;
@@ -368,6 +396,7 @@ async function runCron(request: NextRequest) {
     failed,
     scoring,
     timeBudget,
+    testerNudges,
     elapsedMs: Date.now() - startedAt,
     maxSources,
     minSourceIntervalMinutes
@@ -382,6 +411,7 @@ async function runCron(request: NextRequest) {
     failed,
     scoring,
     timeBudget,
+    testerNudges,
     results
   });
 }
