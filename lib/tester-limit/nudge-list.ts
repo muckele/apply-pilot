@@ -12,7 +12,7 @@ import { resolveTesterLimitState } from "@/lib/tester-limit/state";
  * numbers in each message (applications done, days left) are read now, when it is printed.
  */
 
-type NudgeListPrisma = Pick<PrismaClient, "testerNudge" | "application">;
+type NudgeListPrisma = Pick<PrismaClient, "testerNudge" | "application" | "jobPosting">;
 
 export type TesterNudgeListEntry = {
   id: string;
@@ -79,7 +79,13 @@ export async function listUnsentTesterNudges(options: {
       now
     });
     const firstName = testerFirstName(row.user.name);
+    // Only the 5-day nudge mentions their saved jobs, and only when their Jobs list has some.
+    const hasJobs =
+      row.kind === "QUIET_5_DAYS"
+        ? (await options.prismaClient.jobPosting.count({ where: { userId: row.userId } })) > 0
+        : undefined;
     const message = testerNudgeMessage(row.kind, {
+      hasJobs,
       firstName,
       used: state.used,
       limit: state.limit,

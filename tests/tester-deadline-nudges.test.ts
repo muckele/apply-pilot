@@ -131,7 +131,7 @@ test("the start date is invitedAt when set, else the first sign-in (User.created
   assert.equal(testerStartDate(null), null);
 });
 
-test("days left are Pacific days: 14 on the start day, 'today left' on day 14, passed the day after", () => {
+test("days left are Pacific days: 14 on the start day, 'the rest of today left' on day 14, passed the day after", () => {
   // Started 15 Dec (Pacific); the last day is 29 Dec.
   const started = new Date("2026-12-15T20:00:00.000Z");
   assert.deepEqual(resolveTesterDeadline(started, 14, started), {
@@ -652,6 +652,7 @@ type ListRow = {
 
 function listDatabase(customRows?: ListRow[]) {
   const updates: unknown[] = [];
+  const jobCounts: unknown[] = [];
   const rows: ListRow[] = customRows ?? [
     {
       id: "nudge-1",
@@ -676,9 +677,15 @@ function listDatabase(customRows?: ListRow[]) {
       },
       async updateMany(args: { where: { id: { in: string[] } } }) { updates.push(args); return { count: args.where.id.in.length }; }
     },
-    application: { async count(args: { where: { userId: string } }) { return args.where.userId === "user-1" ? 6 : 2; } }
+    application: { async count(args: { where: { userId: string } }) { return args.where.userId === "user-1" ? 6 : 2; } },
+    jobPosting: {
+      async count(args: { where: { userId: string } }) {
+        jobCounts.push(args.where);
+        return args.where.userId === "user-5" ? 3 : 0;
+      }
+    }
   };
-  return { client: client as never, updates };
+  return { client: client as never, updates, jobCounts };
 }
 
 const LIST_ENV = { APP_BASE_URL: "https://apply.example.test" };
@@ -697,6 +704,26 @@ test("the nudge list prints each unsent nudge with email, first name and the ful
   assert.ok(output.includes("Hi there,"));
   assert.match(output, /Note: this tester has since finished or their testing time is over/);
   assert.ok(!output.includes("feedback form"));
+});
+
+test("the 5-day nudge mentions saved jobs only when the tester's Jobs list has some", async () => {
+  const fiveDay = (userId: string): ListRow => ({
+    id: `nudge-${userId}`,
+    userId,
+    kind: "QUIET_5_DAYS",
+    dueOn: "2026-12-29",
+    user: { email: `${userId}@example.test`, name: "Ana", createdAt: daysAgo(6), testerProgress: null }
+  });
+  const database = listDatabase([fiveDay("user-5"), fiveDay("user-6")]);
+  const { output } = await runTesterNudgeList([], { prismaClient: database.client, env: LIST_ENV, now: NOW });
+  assert.deepEqual(database.jobCounts, [{ userId: "user-5" }, { userId: "user-6" }]);
+  assert.ok(output.includes("Subject: Your Apply Pilot jobs are right where you left them"));
+  assert.ok(output.includes("Subject: How is Apply Pilot working for you?"));
+  assert.equal(output.split("right where you left them").length - 1, 2); // user-5's subject and body only
+  // Other nudges don't read the Jobs list.
+  const other = listDatabase();
+  await runTesterNudgeList([], { prismaClient: other.client, env: LIST_ENV, now: NOW });
+  assert.deepEqual(other.jobCounts, []);
 });
 
 test("the one-week nudge mentions the feedback unlock only while it is still ahead", async () => {
@@ -814,7 +841,9 @@ const FREE = "Finish all 20 and your first month is free when we launch.";
 test("the progress line: days left, 1 day, today, and the free month only when on", () => {
   assert.equal(testerProgressMessage({ ...MESSAGE }), "You've done 6 of 20 test applications, with 8 days left. Nice work.");
   assert.equal(testerProgressMessage({ ...MESSAGE, daysLeft: 1 }), "You've done 6 of 20 test applications, with 1 day left. Nice work.");
-  assert.equal(testerProgressMessage({ ...MESSAGE, daysLeft: 0 }), "You've done 6 of 20 test applications, with today left. Nice work.");
+  assert.equal(testerProgressMessage({ ...MESSAGE, daysLeft: 0 }), "You've done 6 of 20 test applications, with the rest of today left. Nice work.");
+  // No praise before there is work to praise.
+  assert.equal(testerProgressMessage({ ...MESSAGE, used: 0 }), "You've done 0 of 20 test applications, with 8 days left. Start whenever you're ready.");
   assert.equal(testerProgressMessage({ ...MESSAGE, freeMonth: true }), `You've done 6 of 20 test applications, with 8 days left. Nice work. ${FREE}`);
   assert.equal(daysLeftPhrase(14), "14 days left");
   assert.equal(testerProgressSentence(testerState({ applied: 6, startedDaysAgo: 6, env: { TESTER_FREE_MONTH_OFFER: "false" } })), "You've done 6 of 20 test applications, with 8 days left. Nice work.");
@@ -850,17 +879,22 @@ test("the 2-day email, word for word", () => {
     body: "Hi Sam,\n\nOpen Apply Pilot when you're ready, and it will look for fresh jobs that match your list. You've done 6 of 20 applications, with 8 days left, and a few minutes today keeps you moving.\n\nHere's your list: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
   });
   assert.match(quietTwoDaysNudge({ ...MESSAGE, daysLeft: 1 }).body, /with 1 day left, and/);
-  assert.match(quietTwoDaysNudge({ ...MESSAGE, daysLeft: 0 }).body, /with today left, and/);
+  assert.match(quietTwoDaysNudge({ ...MESSAGE, daysLeft: 0 }).body, /with the rest of today left, and a few minutes now keeps you moving\./);
   assert.match(quietTwoDaysNudge({ ...MESSAGE, firstName: "   " }).body, /^Hi there,/);
   assert.ok(quietTwoDaysNudge({ ...MESSAGE, freeMonth: true }).body.includes(`moving.\n\n${FREE}\n\nHere's your list:`));
 });
 
 test("the 5-day email, word for word", () => {
-  assert.deepEqual(quietFiveDaysNudge(MESSAGE), {
-    subject: "Your Apply Pilot jobs are right where you left them",
-    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You've done 6 of 20 applications, with 8 days left, and your saved jobs are right where you left them.\n\nPick up here: https://apply.example.test/jobs\n\nIf something got in your way, just reply and tell me.\nMathew"
+  assert.deepEqual(quietFiveDaysNudge({ ...MESSAGE, hasJobs: false }), {
+    subject: "How is Apply Pilot working for you?",
+    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You've done 6 of 20 applications, with 8 days left, and there's still time to try more.\n\nPick up here: https://apply.example.test/jobs\n\nIf something got in your way, just reply and tell me.\nMathew"
   });
-  assert.ok(quietFiveDaysNudge({ ...MESSAGE, freeMonth: true }).body.includes(`left them.\n\n${FREE}\n\nPick up here:`));
+  assert.match(quietFiveDaysNudge({ ...MESSAGE, used: 0, hasJobs: false }).body, /with 8 days left, and there's still time to give it a try\./);
+  assert.deepEqual(quietFiveDaysNudge({ ...MESSAGE, hasJobs: true }), {
+    subject: "Your Apply Pilot jobs are right where you left them",
+    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You've done 6 of 20 applications, with 8 days left, and the jobs on your list are right where you left them.\n\nPick up here: https://apply.example.test/jobs\n\nIf something got in your way, just reply and tell me.\nMathew"
+  });
+  assert.ok(quietFiveDaysNudge({ ...MESSAGE, hasJobs: true, freeMonth: true }).body.includes(`left them.\n\n${FREE}\n\nPick up here:`));
   assert.doesNotMatch(quietFiveDaysNudge(MESSAGE).body, /free/);
 });
 
@@ -871,6 +905,14 @@ test("the time's-up wording, with and without feedback", () => {
     feedback: "Tell us how it went below. It takes about two minutes."
   });
   assert.equal(testerTimeUpMessage({ used: 7, feedbackSubmitted: true }).feedback, "Thanks for your feedback.");
+});
+
+test("the time's up line reads right at 0 and 1 applications", () => {
+  assert.equal(testerTimeUpMessage({ used: 0, feedbackSubmitted: false }).text, "Your testing time is over. Thanks for giving Apply Pilot a look.");
+  assert.equal(
+    testerTimeUpMessage({ used: 1, feedbackSubmitted: false }).text,
+    "Your testing time is over. You tried 1 application, and it's still here for you to look at."
+  );
 });
 
 // ---------------------------------------------------------------------------------------------

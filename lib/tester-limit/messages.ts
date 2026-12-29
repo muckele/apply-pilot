@@ -16,6 +16,8 @@ export type TesterMessageInput = {
   /** The Jobs page link, for the nudges. */
   link?: string;
   freeMonth: boolean;
+  /** Whether the tester has jobs on their list now; the 5-day nudge only mentions them if so. */
+  hasJobs?: boolean;
   /**
    * Applications before the feedback form unlocks the rest, when that is still ahead for this
    * tester (form not yet sent and fewer applications than this); otherwise null or left out.
@@ -30,10 +32,10 @@ function greetingName(firstName: string | null | undefined) {
   return trimmed ? trimmed : "there";
 }
 
-/** "14 days left", "1 day left", or "today left" on the last day. */
+/** "14 days left", "1 day left", or "the rest of today left" on the last day. */
 export function daysLeftPhrase(daysLeft: number) {
   const days = Math.max(0, Math.trunc(daysLeft));
-  if (days === 0) return "today left";
+  if (days === 0) return "the rest of today left";
   return days === 1 ? "1 day left" : `${days} days left`;
 }
 
@@ -53,7 +55,9 @@ function usedOf(input: Pick<TesterMessageInput, "used" | "limit">) {
 
 /** The progress line on the Jobs page, with the free-month line after it when the offer is on. */
 export function testerProgressMessage(input: TesterMessageInput) {
-  const line = `You've done ${usedOf(input)} of ${input.limit} test applications, with ${daysLeftPhrase(input.daysLeft)}. Nice work.`;
+  // "Nice work." only once there is work to praise.
+  const cheer = usedOf(input) > 0 ? "Nice work." : "Start whenever you're ready.";
+  const line = `You've done ${usedOf(input)} of ${input.limit} test applications, with ${daysLeftPhrase(input.daysLeft)}. ${cheer}`;
   const freeMonth = testerFreeMonthLine(input);
   return freeMonth ? `${line} ${freeMonth}` : line;
 }
@@ -86,7 +90,7 @@ export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage
     subject: "Your Apply Pilot job list is ready when you are",
     body: [
       `Hi ${greetingName(input.firstName)},`,
-      `Open Apply Pilot when you're ready, and it will look for fresh jobs that match your list. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, and a few minutes today keeps you moving.`,
+      `Open Apply Pilot when you're ready, and it will look for fresh jobs that match your list. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, and a few minutes ${input.daysLeft > 0 ? "today" : "now"} keeps you moving.`,
       ...linkParagraphs(input, "Here's your list:"),
       "Thanks for helping me test it.\nMathew"
     ].join("\n\n")
@@ -96,10 +100,16 @@ export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage
 /** Five days away, the last nudge for that stretch. */
 export function quietFiveDaysNudge(input: TesterMessageInput): TesterNudgeMessage {
   return {
-    subject: "Your Apply Pilot jobs are right where you left them",
+    subject: input.hasJobs ? "Your Apply Pilot jobs are right where you left them" : "How is Apply Pilot working for you?",
     body: [
       `Hi ${greetingName(input.firstName)},`,
-      `I'd love to hear how Apply Pilot is working for you. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, and your saved jobs are right where you left them.`,
+      `I'd love to hear how Apply Pilot is working for you. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, ${
+        input.hasJobs
+          ? "and the jobs on your list are right where you left them."
+          : usedOf(input) > 0
+            ? "and there's still time to try more."
+            : "and there's still time to give it a try."
+      }`,
       ...linkParagraphs(input, "Pick up here:"),
       "If something got in your way, just reply and tell me.\nMathew"
     ].join("\n\n")
@@ -113,7 +123,12 @@ export function testerTimeUpMessage(input: { used: number; feedbackSubmitted: bo
   const used = Math.max(0, input.used);
   return {
     heading: TESTER_TIME_UP_HEADING,
-    text: `Your testing time is over. You tried ${used} ${used === 1 ? "application" : "applications"}, and they're all still here for you to look at.`,
+    text:
+      used === 0
+        ? "Your testing time is over. Thanks for giving Apply Pilot a look."
+        : used === 1
+          ? "Your testing time is over. You tried 1 application, and it's still here for you to look at."
+          : `Your testing time is over. You tried ${used} applications, and they're all still here for you to look at.`,
     feedback: input.feedbackSubmitted ? "Thanks for your feedback." : "Tell us how it went below. It takes about two minutes."
   };
 }
