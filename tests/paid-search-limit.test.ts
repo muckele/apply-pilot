@@ -122,13 +122,13 @@ test("a discovery run with the paid sources, again and again, stops at the day's
   assert.ok(runs[0].reports.every((report) => report.status !== "error"), "the limit is not shown as an error");
 });
 
-test("Sync never asks TheirStack for more than 25 jobs, and the daily search for more than 50", async (t) => {
+test("Sync never asks TheirStack for more than 25 jobs, and the daily search for more than 30", async (t) => {
   const state = setup(t);
   const theirStack = { ...source("THEIRSTACK"), boardToken: "Engineer" };
   await runJobSourceSync({ userId: "user-1", source: theirStack, options: { limit: 100 } });
   await runJobSourceSync({ userId: "user-1", source: theirStack });
   await runJobSourceSync({ userId: "user-1", source: theirStack, options: { limit: 100, dailySearch: true } });
-  assert.deepEqual(state.calls.map((call) => call.criteria.limit), [25, 25, 50]);
+  assert.deepEqual(state.calls.map((call) => call.criteria.limit), [25, 25, 30]);
 });
 
 test("Sync and Test on a paid job source count against the same limit", async (t) => {
