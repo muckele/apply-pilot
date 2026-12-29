@@ -13,8 +13,9 @@
  *                              set, else User.createdAt (their first sign-in).
  * - TESTER_NUDGES_ENABLED      "true" lets the daily cron record due nudges (TesterNudge rows,
  *                              lib/tester-limit/nudges.ts). Off when unset. Nothing is ever sent.
- * - TESTER_FREE_MONTH_OFFER    "true" adds the free-month line to the progress line, the
- *                              thank-you screen and the nudges. Off when unset: not confirmed yet.
+ * - TESTER_FREE_MONTH_OFFER    Adds the free-month line (one free month at launch for testers who
+ *                              finish) to the progress line, the thank-you screen and the nudges.
+ *                              On when unset; "false" turns it off.
  */
 
 type TesterLimitEnv = Record<string, string | undefined>;
@@ -33,7 +34,7 @@ export type TesterLimitConfig = {
   deadlineDays: number;
   /** Whether the daily cron records due nudges. */
   nudgesEnabled: boolean;
-  /** Whether the free-month line is shown (not confirmed by the owner yet, so off by default). */
+  /** Whether the free-month line is shown: on unless TESTER_FREE_MONTH_OFFER is "false". */
   freeMonthOffer: boolean;
 };
 
@@ -55,7 +56,7 @@ export function readTesterLimitConfig(env: TesterLimitEnv = process.env): Tester
     feedbackAfter: feedbackAfter >= limit ? null : feedbackAfter,
     deadlineDays: positiveInteger(env.TESTER_DEADLINE_DAYS, DEFAULT_TESTER_DEADLINE_DAYS),
     nudgesEnabled: isTrue(env.TESTER_NUDGES_ENABLED),
-    freeMonthOffer: isTrue(env.TESTER_FREE_MONTH_OFFER)
+    freeMonthOffer: env.TESTER_FREE_MONTH_OFFER?.trim().toLowerCase() !== "false"
   };
 }
 

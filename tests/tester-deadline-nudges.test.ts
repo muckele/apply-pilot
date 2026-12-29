@@ -164,7 +164,8 @@ test("days left are Pacific days: 14 on the start day, 'today left' on day 14, p
 test("TESTER_DEADLINE_DAYS sets the deadline, 14 by default; nudges and the free month are off by default", () => {
   assert.equal(CONFIG.deadlineDays, 14);
   assert.equal(CONFIG.nudgesEnabled, false);
-  assert.equal(CONFIG.freeMonthOffer, false);
+  assert.equal(CONFIG.freeMonthOffer, true);
+  assert.equal(readTesterLimitConfig({ TESTER_FREE_MONTH_OFFER: " FALSE " }).freeMonthOffer, false);
   const config = readTesterLimitConfig({ TESTER_DEADLINE_DAYS: "21", TESTER_NUDGES_ENABLED: "true", TESTER_FREE_MONTH_OFFER: " TRUE " });
   assert.equal(config.deadlineDays, 21);
   assert.equal(config.nudgesEnabled, true);
@@ -668,7 +669,7 @@ test("the nudge list prints each unsent nudge with email, first name and the ful
   assert.match(output, /^2 unsent tester nudges\./);
   assert.ok(output.includes("To: sam@example.test\nFirst name: Sam\n"));
   assert.ok(output.includes(`Subject: New jobs are waiting for you in Apply Pilot\n\n${quietTwoDaysNudge({
-    firstName: "Sam", used: 6, limit: 20, daysLeft: 10, link: "https://apply.example.test/jobs", freeMonth: false
+    firstName: "Sam", used: 6, limit: 20, daysLeft: 10, link: "https://apply.example.test/jobs", freeMonth: true
   }).body}`));
   // Lee has no name and their time is over: "there", and a note.
   assert.ok(output.includes("Hi there,"));
@@ -775,7 +776,7 @@ test("the progress line: days left, 1 day, today, and the free month only when o
   assert.equal(testerProgressMessage({ ...MESSAGE, daysLeft: 0 }), "You've done 6 of 20 test applications, with today left. Nice work.");
   assert.equal(testerProgressMessage({ ...MESSAGE, freeMonth: true }), `You've done 6 of 20 test applications, with 8 days left. Nice work. ${FREE}`);
   assert.equal(daysLeftPhrase(14), "14 days left");
-  assert.equal(testerProgressSentence(testerState({ applied: 6, startedDaysAgo: 6 })), "You've done 6 of 20 test applications, with 8 days left. Nice work.");
+  assert.equal(testerProgressSentence(testerState({ applied: 6, startedDaysAgo: 6, env: { TESTER_FREE_MONTH_OFFER: "false" } })), "You've done 6 of 20 test applications, with 8 days left. Nice work.");
   assert.equal(
     testerProgressSentence(testerState({ applied: 6, startedDaysAgo: 6, env: { TESTER_FREE_MONTH_OFFER: "true" } })),
     `You've done 6 of 20 test applications, with 8 days left. Nice work. ${FREE}`
@@ -844,17 +845,18 @@ test("the time's-up screen: heading, text, and a feedback link until feedback is
   assert.doesNotMatch(text(thanked), /Tell us how it went below/);
 });
 
-test("the thank-you at 20 keeps its heading and adds the free month only when on", () => {
-  const off = renderToStaticMarkup(createElement(TesterThankYou, { state: testerState({ applied: 20 }) }));
+test("the thank-you at 20 keeps its heading and says the free month was earned, unless the offer is off", () => {
+  const off = renderToStaticMarkup(createElement(TesterThankYou, { state: testerState({ applied: 20, env: { TESTER_FREE_MONTH_OFFER: "false" } }) }));
   assert.match(off, /<h1[^>]*>Thank you for your assistance<\/h1>/);
   assert.doesNotMatch(text(off), /free/);
-  const on = renderToStaticMarkup(createElement(TesterThankYou, { state: testerState({ applied: 20, env: { TESTER_FREE_MONTH_OFFER: "true" } }) }));
-  assert.ok(text(on).includes(FREE));
+  const on = renderToStaticMarkup(createElement(TesterThankYou, { state: testerState({ applied: 20 }) }));
+  assert.ok(text(on).includes("You've earned one free month when Apply Pilot launches."));
+  assert.doesNotMatch(text(on), /Finish all/);
 });
 
 test("the Jobs page notice shows the new progress line, and the time's-up notice on the Apply page", () => {
   const notice = text(renderToStaticMarkup(createElement(TesterLimitNotice, { state: testerState({ applied: 4, startedDaysAgo: 13 }) })));
-  assert.equal(notice, "You've done 4 of 20 test applications, with 1 day left. Nice work.");
+  assert.equal(notice, `You've done 4 of 20 test applications, with 1 day left. Nice work. ${FREE}`);
   const paused = text(renderToStaticMarkup(createElement(TesterLimitNotice, { state: testerState({ applied: 10, startedDaysAgo: 3 }) })));
   assert.ok(paused.includes("Answer a few quick questions to unlock 10 more."));
   assert.ok(paused.includes("You've done 10 of 20 test applications, with 11 days left. Nice work."));

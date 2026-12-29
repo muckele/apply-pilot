@@ -1,11 +1,11 @@
 import { ButtonLink } from "@/components/ui";
-import { testerFreeMonthLine } from "@/lib/tester-limit/messages";
+import { testerFreeMonthEarnedLine } from "@/lib/tester-limit/messages";
 import type { TesterLimitState } from "@/lib/tester-limit/state";
 
 /** The Jobs page for a tester who finished: no job list, no searches, nothing new to apply to. */
 export function TesterThankYou({ state }: { state: TesterLimitState }) {
-  // Only with TESTER_FREE_MONTH_OFFER="true": the offer isn't confirmed yet.
-  const freeMonth = testerFreeMonthLine({ limit: state.limit, freeMonth: state.freeMonthOffer });
+  // The free-month line shows unless TESTER_FREE_MONTH_OFFER="false".
+  const freeMonth = testerFreeMonthEarnedLine({ freeMonth: state.freeMonthOffer });
   return (
     <div className="product-page product-page-themed" data-tester-thank-you>
       <div className="job-card mx-auto max-w-2xl p-6">

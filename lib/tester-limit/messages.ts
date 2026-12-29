@@ -4,8 +4,7 @@
  * (scripts/list-tester-nudges.ts) all read these functions. All of it is meant to encourage, never
  * to scold.
  *
- * The free-month line shows only when TESTER_FREE_MONTH_OFFER is "true" (lib/tester-limit/config.ts),
- * because the offer isn't confirmed yet.
+ * The free-month line shows unless TESTER_FREE_MONTH_OFFER is "false" (lib/tester-limit/config.ts).
  */
 
 export type TesterMessageInput = {
@@ -36,6 +35,11 @@ export function daysLeftPhrase(daysLeft: number) {
 /** The free-month line, or null when the offer is off. */
 export function testerFreeMonthLine(input: Pick<TesterMessageInput, "limit" | "freeMonth">) {
   return input.freeMonth ? `Finish all ${input.limit} and your first month is free when we launch.` : null;
+}
+
+/** The thank-you screen's line for a tester who finished, or null when the offer is off. */
+export function testerFreeMonthEarnedLine(input: Pick<TesterMessageInput, "freeMonth">) {
+  return input.freeMonth ? "You've earned one free month when Apply Pilot launches." : null;
 }
 
 function usedOf(input: Pick<TesterMessageInput, "used" | "limit">) {

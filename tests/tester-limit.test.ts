@@ -119,7 +119,7 @@ function fakeDatabase(options: {
 
 const ON = { TESTER_LIMIT_ENABLED: "true" };
 
-const EXTRAS = { deadlineDays: 14, nudgesEnabled: false, freeMonthOffer: false };
+const EXTRAS = { deadlineDays: 14, nudgesEnabled: false, freeMonthOffer: true };
 
 test("settings: 20 applications and a feedback form after 10 by default; 'false' turns the limit off", () => {
   assert.deepEqual(readTesterLimitConfig({}), { enabled: true, limit: 20, feedbackAfter: 10, ...EXTRAS });
