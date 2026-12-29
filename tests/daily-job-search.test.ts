@@ -52,7 +52,9 @@ function setup(
     THEIRSTACK_DAILY_SEARCHES_PER_PERSON: "1000",
     SERPAPI_DAILY_SEARCHES_PER_PERSON: "1000",
     THEIRSTACK_DAILY_SEARCHES_TOTAL: "1000",
-    SERPAPI_DAILY_SEARCHES_TOTAL: "1000"
+    SERPAPI_DAILY_SEARCHES_TOTAL: "1000",
+    // The tester limit has its own tests (tests/tester-limit*.test.ts).
+    TESTER_LIMIT_ENABLED: "false"
   })) {
     setEnv(t, name, value);
   }

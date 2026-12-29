@@ -31,6 +31,8 @@ function setEnvironment(t: TestContext) {
     AI_MOCK_MODE: "false",
     OPENAI_API_KEY: undefined,
     GEMINI_API_KEY: undefined,
+    // The tester limit has its own tests (tests/tester-limit*.test.ts).
+    TESTER_LIMIT_ENABLED: "false",
     LOG_LEVEL: "error"
   };
   for (const [name, value] of Object.entries(changes)) {

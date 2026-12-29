@@ -248,7 +248,8 @@ test("ApplicationRun POST rejects smuggled authoritative fields before rate limi
     createApplicationRun: async () => {
       createCalls += 1;
       return { run: runDto(), replayed: false };
-    }
+    },
+    assertTesterCanStartApplication: async () => undefined
   });
 
   for (const field of ["userId", "jobPostingId", "applyHost", "state", "scope"]) {
@@ -275,7 +276,8 @@ test("ApplicationRun POST returns 201 on creation, 200 on replay, and no-store",
       assert.equal(userId, "user-1");
       assert.deepEqual(input, { applicationId: APPLICATION_ID, idempotencyKey: "request-123" });
       return { run: runDto(), replayed };
-    }
+    },
+    assertTesterCanStartApplication: async () => undefined
   });
   const request = () =>
     jsonRequest("/api/application-runs", "POST", {
@@ -303,7 +305,8 @@ test("ApplicationRun POST rejects unauthenticated creation before rate limiting 
     createApplicationRun: async () => {
       createCalls += 1;
       return { run: runDto(), replayed: false };
-    }
+    },
+    assertTesterCanStartApplication: async () => undefined
   });
   const response = await handlers.POST(jsonRequest("/api/application-runs", "POST", {
     applicationId: APPLICATION_ID,

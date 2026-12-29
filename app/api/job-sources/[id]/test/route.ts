@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { requireAgreedUserId } from "@/lib/terms-acceptance";
+import { assertTesterCanSearch } from "@/lib/tester-limit/service";
 import { apiErrorResponse } from "@/lib/user-context";
 import { jobSourceSyncSchema } from "@/lib/validators";
 
@@ -19,6 +20,8 @@ export async function POST(request: NextRequest, { params }: Params) {
   try {
     const userId = await requireAgreedUserId();
     await checkRateLimit(`job-sources:test:${userId}`, 20, 60_000);
+    // Before the source is read, so a stopped search isn't recorded as the source failing its test.
+    await assertTesterCanSearch(userId);
     const input = jobSourceSyncSchema.parse(await request.json().catch(() => ({})));
     const source = await prisma.jobSource.findFirstOrThrow({ where: { id, userId } });
     ownedSourceId = source.id;

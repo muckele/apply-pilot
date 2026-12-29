@@ -15,6 +15,7 @@ import { getAllowedAuthEmails, isEmailAllowedForAuth, requiresEmailAllowlist } f
 import { captureException, logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
+import { isTesterSearchStopped } from "@/lib/tester-limit/service";
 import { cronJobDiscoverySchema } from "@/lib/validators";
 
 export const dynamic = "force-dynamic";
@@ -27,6 +28,26 @@ const timeBudgetMessage = "Deferred to the next run: this cron run reached its t
 
 // Upper bound on users whose saved preferences run board discovery in one cron invocation.
 const maxPreferenceUsersPerRun = 25;
+
+const testerFinishedMessage = "Skipped: this tester finished their test applications, so their searches have stopped.";
+
+/**
+ * Whether a person's searches have stopped because they finished their test applications
+ * (lib/tester-limit). Asked at most once per person per cron run; a skip is not a failure.
+ */
+function createTesterSearchCheck() {
+  const stopped = new Map<string, Promise<boolean>>();
+  return (userId: string) => {
+    let answer = stopped.get(userId);
+    if (!answer) {
+      answer = isTesterSearchStopped(userId);
+      stopped.set(userId, answer);
+    }
+    return answer;
+  };
+}
+
+type TesterSearchCheck = ReturnType<typeof createTesterSearchCheck>;
 
 type PreferenceRunResult = {
   userId: string;
@@ -46,7 +67,8 @@ type PreferenceRunResult = {
 async function runPreferenceBoardPhase(
   privateUserFilter: Record<string, unknown>,
   scoringStopReasonsByUser: Map<string, DiscoveryScoringStopReason>,
-  deadline: number
+  deadline: number,
+  testerSearchStopped: TesterSearchCheck
 ) {
   // Least recently run first: each completed user's preference row is touched below, so users
   // deferred by the time budget lead the next run.
@@ -76,6 +98,11 @@ async function runPreferenceBoardPhase(
     }
 
     try {
+      if (await testerSearchStopped(preference.userId)) {
+        results.push({ userId: preference.userId, status: "skipped", imported: 0, error: testerFinishedMessage });
+        continue;
+      }
+
       const result = await runScheduledBoardDiscovery({
         userId: preference.userId,
         profile: preference.user.profile,
@@ -178,7 +205,8 @@ async function runCron(request: NextRequest) {
     ? { user: { email: { in: getAllowedAuthEmails() } } }
     : {};
   const scoringStopReasonsByUser = new Map<string, DiscoveryScoringStopReason>();
-  const preferenceResults = await runPreferenceBoardPhase(privateUserFilter, scoringStopReasonsByUser, deadline);
+  const testerSearchStopped = createTesterSearchCheck();
+  const preferenceResults = await runPreferenceBoardPhase(privateUserFilter, scoringStopReasonsByUser, deadline, testerSearchStopped);
   const sources = await prisma.jobSource.findMany({
     where: {
       syncEnabled: true,
@@ -249,6 +277,18 @@ async function runCron(request: NextRequest) {
     }
 
     try {
+      if (await testerSearchStopped(source.userId)) {
+        results.push({
+          sourceId: source.id,
+          sourceName: source.name,
+          userId: source.userId,
+          status: "skipped",
+          imported: 0,
+          error: testerFinishedMessage
+        });
+        continue;
+      }
+
       const result = await runJobSourceSync({
         userId: source.userId,
         source,

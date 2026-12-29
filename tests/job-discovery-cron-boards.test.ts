@@ -106,6 +106,8 @@ function setup(t: TestContext, options: SetupOptions = {}) {
     JOB_SOURCE_REMOTIVE_ENABLED: undefined,
     JOB_SOURCE_ADZUNA_ENABLED: undefined,
     JOB_DISCOVERY_MAX_BOARDS_PER_RUN: "1",
+    // The tester limit has its own tests (tests/tester-limit*.test.ts).
+    TESTER_LIMIT_ENABLED: "false",
     LOG_LEVEL: "error"
   });
   forbidNetwork(t);

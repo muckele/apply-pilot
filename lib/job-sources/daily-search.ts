@@ -16,6 +16,7 @@ import { captureException, logger } from "@/lib/monitoring/logger";
 import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { countRateLimit } from "@/lib/security/rate-limit";
+import { isTesterSearchStopped } from "@/lib/tester-limit/service";
 
 export const DAILY_JOB_SEARCH_ACTION = "job.discovery.daily";
 
@@ -177,6 +178,8 @@ export async function runDailyJobSearch(userId: string, now = new Date()) {
       select: { key: true, count: true }
     });
     if (used.some(({ key, count }) => key === refusedKey || count >= perPerson)) return;
+    // A tester who finished their test applications gets no more searches (lib/tester-limit).
+    if (await isTesterSearchStopped(userId)) return;
 
     const [preference, profile, sources] = await Promise.all([
       prisma.jobDiscoveryPreference.findUnique({ where: { userId } }),

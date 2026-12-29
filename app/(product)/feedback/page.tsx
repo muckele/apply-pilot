@@ -1,0 +1,59 @@
+import { TesterFeedbackForm } from "@/components/tester-limit/tester-feedback-form";
+import { ButtonLink, PageHeader, Panel } from "@/components/ui";
+import { requirePageUserId } from "@/lib/page-context";
+import type { TesterFeedbackAnswers } from "@/lib/tester-limit/questions";
+import { loadTesterLimitState, readTesterFeedback } from "@/lib/tester-limit/service";
+import { testerProgressLine } from "@/lib/tester-limit/state";
+
+function savedAnswers(value: unknown): TesterFeedbackAnswers | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as TesterFeedbackAnswers : null;
+}
+
+// The tester feedback form (lib/tester-limit/questions.ts). Sending it the first time unlocks the
+// rest of a tester's applications; a tester who finished can also leave a final note.
+export default async function TesterFeedbackPage() {
+  const userId = await requirePageUserId();
+  const [state, saved] = await Promise.all([loadTesterLimitState(userId), readTesterFeedback(userId)]);
+  const progress = testerProgressLine(state);
+  const finished = state.status === "finished";
+  const opensAt = state.feedbackAfter ?? state.limit;
+  const notOpenYet = state.limited && !finished && !state.feedbackSubmitted && state.used < opensAt;
+
+  const description = finished
+    ? "Thank you for finishing your test applications. Your answers help decide what Apply Pilot fixes first."
+    : state.status === "feedback_needed"
+      ? `About two minutes. Sending it unlocks your next ${state.limit - opensAt} test applications.`
+      : "About two minutes. Your answers help decide what Apply Pilot fixes first.";
+
+  return (
+    <div className="product-page product-page-themed">
+      <PageHeader
+        tone="branded"
+        title="Tell us how testing went"
+        description={description}
+        action={<ButtonLink href="/applications" variant="secondary" tone="branded">Your applications</ButtonLink>}
+      />
+      {progress ? <p className="job-card-copy mb-4" data-tester-limit="progress">{progress}.</p> : null}
+      <Panel tone="branded" className="p-5">
+        {notOpenYet ? (
+          <div data-tester-feedback-not-open>
+            <p className="job-card-copy">
+              These questions open after your {state.feedbackAfter === null ? "" : "first "}{opensAt} test applications, so you
+              can answer them with some applications behind you.
+            </p>
+            <div className="mt-4">
+              <ButtonLink href="/jobs" tone="branded">Back to Jobs</ButtonLink>
+            </div>
+          </div>
+        ) : (
+          <TesterFeedbackForm
+            initialAnswers={savedAnswers(saved?.feedbackAnswers)}
+            submitted={Boolean(saved?.feedbackSubmittedAt)}
+            showFinalNote={finished || !state.limited}
+            initialFinalNote={saved?.finalNote ?? null}
+          />
+        )}
+      </Panel>
+    </div>
+  );
+}

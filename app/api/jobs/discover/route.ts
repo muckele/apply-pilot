@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { requireAgreedUserId } from "@/lib/terms-acceptance";
+import { assertTesterCanSearch } from "@/lib/tester-limit/service";
 import { apiErrorResponse } from "@/lib/user-context";
 import { automatedJobDiscoverySchema } from "@/lib/validators";
 
@@ -13,6 +14,8 @@ export async function POST(request: NextRequest) {
   try {
     const userId = await requireAgreedUserId();
     await checkRateLimit(`job-discovery:${userId}`, 4, 60_000);
+    // A tester who finished their test applications gets no more searches, free or paid.
+    await assertTesterCanSearch(userId);
 
     const input = automatedJobDiscoverySchema.parse(await request.json());
     const targetSearches = [...new Set(input.queries)];

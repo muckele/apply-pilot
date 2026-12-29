@@ -77,6 +77,7 @@ Open `http://localhost:3000/dashboard`.
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET`: Google OAuth credentials.
 - `AUTH_ALLOWED_EMAILS`: comma-separated Google account allowlist for private production access.
 - `AUTH_ALLOW_PUBLIC_SIGNUPS`: set `true` only if you intentionally want public Google signups.
+- `TESTER_LIMIT_ENABLED`, `TESTER_APPLICATION_LIMIT`, `TESTER_FEEDBACK_AFTER`, `TESTER_LIMIT_EXEMPT_EMAILS`: the tester limit (see Tester Limit below); on by default with 20 applications and a feedback form after 10.
 - `GMAIL_REDIRECT_URI`: usually `http://localhost:3000/api/gmail/callback`.
 - `GMAIL_SCOPES`: defaults to `https://www.googleapis.com/auth/gmail.readonly`.
 - `AI_ENABLED`, `AI_PROVIDER`, and `AI_MOCK_MODE`: explicit paid-AI runtime gate, provider selection, and test/local mock gate. Use `true`, `gemini` (or leave `AI_PROVIDER` unset), and `false` respectively for live Gemini flows. Gemini is the only AI provider; any other `AI_PROVIDER` value turns every AI feature off.
@@ -129,6 +130,18 @@ ALLOW_DEMO_USER="false"
 In production, an empty `AUTH_ALLOWED_EMAILS` blocks sign-in unless `AUTH_ALLOW_PUBLIC_SIGNUPS=true`. The demo user fallback is also disabled in production even if the env var is accidentally set.
 
 Each user can update their own target profile at `/settings/profile`, export their account data, and delete their account records. Exports intentionally omit encrypted OAuth tokens, sessions, and raw stored file bytes.
+
+## Tester Limit
+
+While Apply Pilot is being tested, every account except the emails in `TESTER_LIMIT_EXEMPT_EMAILS` is a tester (`lib/tester-limit`):
+
+- A tester gets `TESTER_FEEDBACK_AFTER` applications first (10). Then starting a new application waits until they send the short feedback form at `/feedback`; sending it unlocks the rest. Searches keep running meanwhile.
+- At `TESTER_APPLICATION_LIMIT` (20), new applications and every job search (free and paid, the daily search and the cron) stop for that tester, and the Jobs page shows a thank-you instead of jobs. They stay signed in, the Applications pages keep working, and they can still send feedback and a final note.
+- An application counts when it has a `dateApplied` or an applied status (`appliedApplicationWhere` in `lib/onboarding.ts`, the same definition the onboarding checklist uses), so a status set by hand in the tracker counts too. A replay of a create request, and a new run for an application that already had one, are not new applications.
+- `TesterProgress` keeps the feedback answers, the final note and `finishedAt`, the first time a tester was seen at the limit, so finished testers can be found later (for example for a free launch month). Account export includes it and account deletion removes it.
+- The feedback questions are in `lib/tester-limit/questions.ts`. `TESTER_LIMIT_ENABLED="false"` turns the whole limit off; a `TESTER_FEEDBACK_AFTER` at or above the limit skips the form step.
+
+The `TesterProgress` table comes from `prisma/migrations/20261229120000_add_tester_progress`; apply it with the approved forward-only `prisma migrate deploy` before deploying this code.
 
 ## Neon PostgreSQL Setup
 

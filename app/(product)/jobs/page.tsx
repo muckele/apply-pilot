@@ -7,6 +7,8 @@ import { FeedFilterBar } from "@/components/job-feed/feed-filter-bar";
 import { FeedPreview } from "@/components/job-feed/feed-preview";
 import { JobMatchOmissionNotice, summarizeBoundedJobResults } from "@/components/job-match-omission-notice";
 import { ManualJobImportForm } from "@/components/manual-job-import-form";
+import { TesterLimitNotice } from "@/components/tester-limit/tester-limit-notice";
+import { TesterThankYou } from "@/components/tester-limit/tester-thank-you";
 import { Panel, PanelHeader } from "@/components/ui";
 import { formatApplicationStatus } from "@/lib/applications/pipeline";
 import { resolveInitialJobDiscoveryPreferences } from "@/lib/job-sources/discovery-preferences";
@@ -33,6 +35,7 @@ import { buildEstimateView, buildJobDetailView } from "@/lib/jobs/job-page-view"
 import { buildRequirementChecklist } from "@/lib/jobs/requirement-checklist";
 import { requirePageUserId } from "@/lib/page-context";
 import { prisma } from "@/lib/prisma";
+import { loadTesterLimitState } from "@/lib/tester-limit/service";
 
 type SearchParams = Record<string, string | string[] | undefined>;
 
@@ -113,6 +116,9 @@ type JobsPageProps = {
 export default async function JobsPage({ searchParams }: JobsPageProps) {
   const params = (await searchParams) ?? {};
   const userId = await requirePageUserId();
+  // A tester who finished their test applications sees a thank-you instead of jobs (lib/tester-limit).
+  const testerLimit = await loadTesterLimitState(userId);
+  if (testerLimit.status === "finished") return <TesterThankYou state={testerLimit} />;
   const filters = parseFeedFilters(params);
   const [savedPreference, profile] = await Promise.all([
     prisma.jobDiscoveryPreference.findUnique({
@@ -155,6 +161,8 @@ export default async function JobsPage({ searchParams }: JobsPageProps) {
           </div>
         </details>
       </div>
+
+      <TesterLimitNotice state={testerLimit} />
 
       {feed.omittedCandidateCount > 0 || feed.unevaluatedCandidateCount > 0 ? (
         <div className="mb-4">

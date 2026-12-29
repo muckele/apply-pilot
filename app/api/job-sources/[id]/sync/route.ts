@@ -5,6 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { writeAuditLog } from "@/lib/security/audit-log";
 import { checkRateLimit } from "@/lib/security/rate-limit";
 import { requireAgreedUserId } from "@/lib/terms-acceptance";
+import { assertTesterCanSearch } from "@/lib/tester-limit/service";
 import { apiErrorResponse } from "@/lib/user-context";
 import { jobSourceSyncSchema } from "@/lib/validators";
 
@@ -17,6 +18,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const userId = await requireAgreedUserId();
     const { id } = await params;
     await checkRateLimit(`job-sources:sync:${userId}`, 10, 60_000);
+    await assertTesterCanSearch(userId);
     const input = jobSourceSyncSchema.parse(await request.json().catch(() => ({})));
     const source = await prisma.jobSource.findFirstOrThrow({ where: { id, userId } });
     const result = await runJobSourceSync({ userId, source, options: input });
