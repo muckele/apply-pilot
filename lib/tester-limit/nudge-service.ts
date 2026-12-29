@@ -55,7 +55,7 @@ export async function recordDueTesterNudges(options: TesterNudgePhaseOptions = {
     const client = options.prismaClient ?? prisma;
     const now = (options.now ?? (() => new Date()))();
     const users = await client.user.findMany({
-      where: testerStillTestingUserWhere(now, config.deadlineDays),
+      where: testerStillTestingUserWhere(now, config.deadlineDays, config.deadlineStartsOn),
       select: {
         id: true,
         email: true,
@@ -84,7 +84,7 @@ export async function recordDueTesterNudges(options: TesterNudgePhaseOptions = {
           applied,
           feedbackSubmittedAt: user.testerProgress?.feedbackSubmittedAt ?? null,
           finishedAt: user.testerProgress?.finishedAt ?? null,
-          startedAt: testerStartDate(user),
+          startedAt: testerStartDate(user, config.deadlineStartsOn),
           now
         });
         const due = decideTesterNudge({

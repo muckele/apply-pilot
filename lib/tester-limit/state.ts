@@ -43,7 +43,7 @@ export type TesterStartBlock =
  * the next Pacific midnight on. daysLeft counts the days after today: 0 on the last day.
  */
 export type TesterDeadline = {
-  /** The start date (invitedAt, else the first sign-in). */
+  /** The start date (testerStartDate: invitedAt, else the later of the first sign-in and TESTER_DEADLINE_STARTS_ON). */
   startedAt: Date;
   startDay: string;
   lastDay: string;
@@ -93,7 +93,7 @@ export type TesterLimitFacts = {
   inProgress?: number;
   feedbackSubmittedAt: Date | null;
   finishedAt: Date | null;
-  /** The start date: TesterProgress.invitedAt if set, else User.createdAt. No deadline when absent. */
+  /** The start date (testerStartDate in service.ts: invitedAt, else the later of the first sign-in and TESTER_DEADLINE_STARTS_ON). No deadline when absent. */
   startedAt?: Date | null;
   /** Defaults to the current time. */
   now?: Date;

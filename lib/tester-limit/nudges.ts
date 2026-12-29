@@ -169,19 +169,29 @@ export type TesterNudgeSender = (nudge: {
   body: string;
 }) => Promise<void>;
 
-/**
- * The Jobs page link in a nudge: the app's configured address (APP_BASE_URL, else AUTH_URL, the
- * order lib/apply-page/app-origin.ts uses, else NEXTAUTH_URL) with /jobs, or null when none is set.
- */
-export function testerJobsLink(env: Record<string, string | undefined> = process.env) {
+/** A page of the app at its configured address, as testerJobsLink describes, or null. */
+function testerAppLink(path: string, env: Record<string, string | undefined>) {
   for (const name of ["APP_BASE_URL", "AUTH_URL", "NEXTAUTH_URL"] as const) {
     const value = env[name]?.trim();
     if (!value) continue;
     try {
-      return `${new URL(value).origin}/jobs`;
+      return `${new URL(value).origin}${path}`;
     } catch {
       // Not a URL: try the next one.
     }
   }
   return null;
+}
+
+/**
+ * The Jobs page link in a nudge: the app's configured address (APP_BASE_URL, else AUTH_URL, the
+ * order lib/apply-page/app-origin.ts uses, else NEXTAUTH_URL) with /jobs, or null when none is set.
+ */
+export function testerJobsLink(env: Record<string, string | undefined> = process.env) {
+  return testerAppLink("/jobs", env);
+}
+
+/** The feedback form's full address, for the nudges that point to it; null as testerJobsLink. */
+export function testerFeedbackLink(env: Record<string, string | undefined> = process.env) {
+  return testerAppLink("/feedback", env);
 }

@@ -22,13 +22,15 @@ export default async function TesterFeedbackPage() {
   const progress = finished ? `${testerProgressLine(state)}.` : over ? null : testerProgressSentence(state);
   const opensAt = state.feedbackAfter ?? state.limit;
   const notOpenYet = state.limited && !over && !state.feedbackSubmitted && state.used < opensAt;
+  // Past the mark (a started one finished), the form unlocks what is left, not the full share.
+  const unlocks = state.limit - Math.max(state.used, opensAt);
 
   const description = finished
     ? "Thank you for finishing your test applications. Your answers help decide what Apply Pilot fixes first."
     : state.status === "deadline_passed"
       ? "Thank you for testing Apply Pilot. Your answers help decide what Apply Pilot fixes first."
       : state.status === "feedback_needed"
-        ? `About two minutes. Sending it unlocks your next ${state.limit - opensAt} test applications.`
+        ? `About two minutes. Sending it unlocks ${unlocks === 1 ? "your last test application" : `your next ${unlocks} test applications`}.`
         : "About two minutes. Your answers help decide what Apply Pilot fixes first.";
 
   return (

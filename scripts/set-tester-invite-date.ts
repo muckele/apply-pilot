@@ -1,6 +1,6 @@
 /**
  * Sets the date one tester was invited, so their deadline (TESTER_DEADLINE_DAYS) counts from it
- * instead of their first sign-in.
+ * instead of the later of their first sign-in and TESTER_DEADLINE_STARTS_ON.
  *
  *   npm run tester:invite-date -- --email person@example.com --date 2026-12-28           # shows the change
  *   npm run tester:invite-date -- --email person@example.com --date 2026-12-28 --apply   # saves it

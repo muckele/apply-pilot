@@ -20,7 +20,7 @@ import {
   testerProgressMessage,
   testerTimeUpMessage
 } from "@/lib/tester-limit/messages";
-import { runTesterNudgeList, testerFirstName } from "@/lib/tester-limit/nudge-list";
+import { runTesterNudgeList, testerCameBackSince, testerFirstName } from "@/lib/tester-limit/nudge-list";
 import { recordDueTesterNudges } from "@/lib/tester-limit/nudge-service";
 import {
   decideTesterNudge,
@@ -60,7 +60,8 @@ const DAY = 86_400_000;
 const HOUR = 3_600_000;
 // Tuesday 29 December 2026, noon Pacific (PST, UTC-8).
 const NOW = new Date("2026-12-29T20:00:00.000Z");
-const ON = { TESTER_LIMIT_ENABLED: "true" };
+// A start day before every synthetic account, so deadlines count from the first sign-in.
+const ON = { TESTER_LIMIT_ENABLED: "true", TESTER_DEADLINE_STARTS_ON: "2026-01-01" };
 const CONFIG = readTesterLimitConfig({});
 const APPLICATION_ID = "clz8w7m9a0000qwer1234tyui";
 
@@ -123,13 +124,28 @@ function testerState(options: {
 // Start date and days left
 // ---------------------------------------------------------------------------------------------
 
-test("the start date is invitedAt when set, else the first sign-in (User.createdAt)", () => {
+test("the start date is invitedAt when set, else the later of the first sign-in and TESTER_DEADLINE_STARTS_ON", () => {
   const createdAt = new Date("2026-12-01T18:00:00.000Z");
   const invitedAt = new Date("2026-12-10T08:00:00.000Z");
-  assert.equal(testerStartDate({ createdAt, testerProgress: { invitedAt } }), invitedAt);
-  assert.equal(testerStartDate({ createdAt, testerProgress: { invitedAt: null } }), createdAt);
-  assert.equal(testerStartDate({ createdAt, testerProgress: null }), createdAt);
-  assert.equal(testerStartDate(null), null);
+  const earlier = new Date("2026-11-01T07:00:00.000Z");
+  const launch = new Date("2027-01-04T08:00:00.000Z");
+  assert.equal(testerStartDate({ createdAt, testerProgress: { invitedAt } }, launch), invitedAt);
+  assert.equal(testerStartDate({ createdAt, testerProgress: { invitedAt } }, null), invitedAt);
+  assert.equal(testerStartDate({ createdAt, testerProgress: { invitedAt: null } }, earlier), createdAt);
+  assert.equal(testerStartDate({ createdAt, testerProgress: null }, earlier), createdAt);
+  // An account made before the start day counts from the start day, not the day it was made.
+  assert.equal(testerStartDate({ createdAt, testerProgress: null }, launch), launch);
+  // With no invite date and no start day set, there is no start date and so no deadline.
+  assert.equal(testerStartDate({ createdAt, testerProgress: { invitedAt: null } }, null), null);
+  assert.equal(testerStartDate(null, launch), null);
+});
+
+test("TESTER_DEADLINE_STARTS_ON is read as the start of that Pacific day; unset or not a date means none", () => {
+  assert.equal(readTesterLimitConfig({}).deadlineStartsOn, null);
+  assert.equal(readTesterLimitConfig({ TESTER_DEADLINE_STARTS_ON: "" }).deadlineStartsOn, null);
+  assert.equal(readTesterLimitConfig({ TESTER_DEADLINE_STARTS_ON: "Jan 4" }).deadlineStartsOn, null);
+  assert.equal(readTesterLimitConfig({ TESTER_DEADLINE_STARTS_ON: "2027-02-30" }).deadlineStartsOn, null);
+  assert.deepEqual(readTesterLimitConfig({ TESTER_DEADLINE_STARTS_ON: " 2027-01-04 " }).deadlineStartsOn, new Date("2027-01-04T08:00:00.000Z"));
 });
 
 test("days left are Pacific days: 14 on the start day, 'the rest of today left' on day 14, passed the day after", () => {
@@ -271,6 +287,28 @@ test("loadTesterLimitState counts the deadline from invitedAt over the first sig
 
   const late = await loadTesterLimitState("user-1", { prismaClient: fakeDatabase({ applied: 4, ...LATE }).client, env: ON, now: () => NOW });
   assert.equal(late.status, "deadline_passed");
+});
+
+test("an account made before the start day is never timed out by the day it was made", async () => {
+  const madeLongAgo = () => fakeDatabase({ applied: 4, createdAt: daysAgo(40) }).client;
+  // No start day and no invite date: no deadline at all, so no time's-up screen.
+  const unset = await loadTesterLimitState("user-1", { prismaClient: madeLongAgo(), env: { TESTER_LIMIT_ENABLED: "true" }, now: () => NOW });
+  assert.equal(unset.status, "open");
+  assert.equal(unset.deadline, null);
+  // A launch day set (today here): the two weeks count from it, not from the account's first day.
+  const launched = await loadTesterLimitState("user-1", {
+    prismaClient: madeLongAgo(), env: { TESTER_LIMIT_ENABLED: "true", TESTER_DEADLINE_STARTS_ON: "2026-12-29" }, now: () => NOW
+  });
+  assert.equal(launched.status, "open");
+  assert.equal(launched.deadline?.startDay, "2026-12-29");
+  assert.equal(launched.deadline?.daysLeft, 14);
+  // A tester who signs up after the launch day counts from their own first sign-in.
+  const later = await loadTesterLimitState("user-1", {
+    prismaClient: fakeDatabase({ applied: 0, createdAt: daysAgo(2) }).client,
+    env: { TESTER_LIMIT_ENABLED: "true", TESTER_DEADLINE_STARTS_ON: "2026-12-20" },
+    now: () => NOW
+  });
+  assert.equal(later.deadline?.daysLeft, 12);
 });
 
 test("after the deadline, starting an application is refused with TESTER_DEADLINE_PASSED and nothing is recorded", async () => {
@@ -536,7 +574,8 @@ function phaseUser(id: string, overrides: Partial<PhaseUser> = {}): PhaseUser {
   };
 }
 
-const NUDGES_ON = { TESTER_NUDGES_ENABLED: "true" };
+// A start day well before every synthetic account, so these tests count from the first sign-in.
+const NUDGES_ON = { TESTER_NUDGES_ENABLED: "true", TESTER_DEADLINE_STARTS_ON: "2026-01-01" };
 
 test("the nudge phase is off by default and reads nothing", async () => {
   const untouchable = new Proxy({}, { get() { throw new Error("must not touch the database"); } });
@@ -564,7 +603,7 @@ test("the nudge phase records due nudges only (no sentAt), skipping exempt and u
     isAllowed: (email) => email !== "not-allowed@example.test"
   });
   assert.deepEqual(database.finds, [{
-    where: testerStillTestingUserWhere(NOW, 14),
+    where: testerStillTestingUserWhere(NOW, 14, readTesterLimitConfig(NUDGES_ON).deadlineStartsOn),
     select: {
       id: true,
       email: true,
@@ -618,6 +657,15 @@ async function runCron(t: TestContext, env: Record<string, string | undefined>) 
   return { response, body: await response.json(), userQueries };
 }
 
+test("the nudge phase records nothing for a tester with no start date (no invite date, start day unset)", async () => {
+  const database = phaseDatabase([phaseUser("quiet"), phaseUser("invited", {
+    testerProgress: { feedbackSubmittedAt: null, finishedAt: null, invitedAt: daysAgo(4), lastSeenAt: new Date(NOW.getTime() - 2 * DAY - HOUR) }
+  })]);
+  const summary = await recordDueTesterNudges({ prismaClient: database.client, env: { TESTER_NUDGES_ENABLED: "true" }, now: () => NOW });
+  assert.equal(summary.considered, 2);
+  assert.deepEqual(database.created.map((nudge) => [nudge.userId, nudge.kind]), [["invited", "QUIET_2_DAYS"]]);
+});
+
 test("the cron's nudge phase is off by default", async (t) => {
   const { response, body, userQueries } = await runCron(t, {});
   assert.equal(response.status, 200);
@@ -648,7 +696,14 @@ type ListRow = {
   userId: string;
   kind: string;
   dueOn: string;
-  user: { email: string; name: string | null; createdAt: Date; testerProgress: { feedbackSubmittedAt: Date | null } | null };
+  awayFrom?: Date | null;
+  user: {
+    email: string;
+    name: string | null;
+    createdAt: Date;
+    testerProgress: { feedbackSubmittedAt: Date | null; lastSeenAt?: Date | null } | null;
+    applications?: { updatedAt: Date }[];
+  };
 };
 
 function listDatabase(customRows?: ListRow[]) {
@@ -689,7 +744,8 @@ function listDatabase(customRows?: ListRow[]) {
   return { client: client as never, updates, jobCounts };
 }
 
-const LIST_ENV = { APP_BASE_URL: "https://apply.example.test" };
+// A start day before every synthetic account, so deadlines count from the first sign-in.
+const LIST_ENV = { APP_BASE_URL: "https://apply.example.test", TESTER_DEADLINE_STARTS_ON: "2026-01-01" };
 
 test("the nudge list prints each unsent nudge with email, first name and the full message, and writes nothing", async () => {
   const database = listDatabase();
@@ -753,7 +809,7 @@ test("the nudge list marks nudges sent only with both --mark-sent and --apply", 
     const { output, marked } = await runTesterNudgeList(argv, { prismaClient: database.client, env: LIST_ENV, now: NOW });
     assert.equal(marked, 0);
     assert.deepEqual(database.updates, [], argv.join(" "));
-    if (argv[0] === "--mark-sent") assert.match(output, /Dry run: nothing was changed\. Add --apply to mark 1 as sent\. 1 left unsent, because that tester has since finished or their testing time is over\./);
+    if (argv[0] === "--mark-sent") assert.match(output, /Dry run: nothing was changed\. Add --apply to mark 1 as sent\. 1 left unsent, because they're no longer needed \(see the notes above\)\./);
   }
   const database = listDatabase();
   const { output, marked } = await runTesterNudgeList(["--mark-sent", "--apply"], { prismaClient: database.client, env: LIST_ENV, now: NOW });
@@ -761,6 +817,32 @@ test("the nudge list marks nudges sent only with both --mark-sent and --apply", 
   assert.equal(marked, 1);
   assert.deepEqual(database.updates, [{ where: { id: { in: ["nudge-1"] }, sentAt: null }, data: { sentAt: NOW } }]);
   assert.match(output, /Marked 1 as sent\. 1 left unsent/);
+});
+
+test("the nudge list marks a 2-day or 5-day nudge no longer needed once the tester has been back", async () => {
+  const awayFrom = daysAgo(3);
+  const quiet = (id: string, extra: Partial<ListRow["user"]>): ListRow => ({
+    id,
+    userId: "user-1",
+    kind: "QUIET_2_DAYS",
+    dueOn: "2026-12-29",
+    awayFrom,
+    user: { email: "sam@example.test", name: "Sam", createdAt: daysAgo(4), testerProgress: null, ...extra }
+  });
+  const rows = [
+    quiet("visited", { testerProgress: { feedbackSubmittedAt: null, lastSeenAt: daysAgo(1) } }),
+    quiet("applied", { applications: [{ updatedAt: daysAgo(0.5) }] }),
+    quiet("still-away", { testerProgress: { feedbackSubmittedAt: null, lastSeenAt: awayFrom }, applications: [{ updatedAt: daysAgo(3.5) }] })
+  ];
+  const database = listDatabase(rows);
+  const { output, marked } = await runTesterNudgeList(["--mark-sent", "--apply"], { prismaClient: database.client, env: LIST_ENV, now: NOW });
+  assert.equal(output.split("has been back since this nudge was recorded, so it's no longer needed.").length - 1, 2);
+  assert.equal(marked, 1);
+  assert.deepEqual(database.updates, [{ where: { id: { in: ["still-away"] }, sentAt: null }, data: { sentAt: NOW } }]);
+  assert.match(output, /Marked 1 as sent\. 2 left unsent, because they're no longer needed/);
+  // The one-week nudge has no away time, so a visit doesn't make it stale.
+  assert.equal(testerCameBackSince(null, daysAgo(0), daysAgo(0)), false);
+  assert.equal(testerCameBackSince(awayFrom, awayFrom, null), false);
 });
 
 test("the list script and its npm script are wired, and the script only calls the list command", () => {
@@ -839,19 +921,23 @@ test("the invite date script refuses a missing email or a bad date", () => {
 // Wording
 // ---------------------------------------------------------------------------------------------
 
-const MESSAGE = { firstName: "Sam", used: 6, limit: 20, daysLeft: 8, link: "https://apply.example.test/jobs", freeMonth: false };
+const MESSAGE = {
+  firstName: "Sam", used: 6, limit: 20, daysLeft: 8, link: "https://apply.example.test/jobs", feedbackLink: "https://apply.example.test/feedback", freeMonth: false
+};
 const FREE = "Finish all 20 and your first month is free when we launch.";
 
 test("the progress line: a start at 0, a cheer at 1, a countdown to the unlock, the halfway pointer, and to go", () => {
   const ahead = { ...MESSAGE, feedbackAfter: 10 };
-  assert.equal(testerProgressMessage({ ...ahead, used: 0 }), "0 of 20 done, with 8 days left. Your first application is the big step, so start whenever you're ready.");
+  assert.equal(testerProgressMessage({ ...ahead, used: 0 }), "0 of 20 done, with 8 days left. Pick any job to start your first one.");
+  // On the last day, at 0: say so, not "with the rest of today left".
+  assert.equal(testerProgressMessage({ ...ahead, used: 0, daysLeft: 0 }), "0 of 20 done, and today is your last day. Pick any job to start your first one.");
   assert.equal(testerProgressMessage({ ...ahead, used: 1 }), "Nice, your first application is done. You're rolling! 1 of 20, with 8 days left.");
   assert.equal(testerProgressMessage(ahead), "6 of 20 done, with 8 days left. 4 more and a two-minute feedback form unlock the last 10.");
   assert.equal(testerProgressMessage({ ...ahead, used: 9 }), "9 of 20 done, with 8 days left. 1 more and a two-minute feedback form unlock the last 10.");
-  assert.equal(testerProgressMessage({ ...ahead, used: 10 }), "You're halfway there! 10 of 20 done, with 8 days left. Answer the two-minute feedback form to unlock the last 10.");
+  assert.equal(testerProgressMessage({ ...ahead, used: 10 }), "You're halfway there! 10 of 20 done, with 8 days left. A two-minute feedback form unlocks the last 10.");
   // A started application that finishes past the unlock: no "halfway", and the form unlocks what is left.
-  assert.equal(testerProgressMessage({ ...ahead, used: 11 }), "11 of 20 done, with 8 days left. Answer the two-minute feedback form to unlock the last 9.");
-  assert.equal(testerProgressMessage({ ...ahead, used: 19 }), "19 of 20 done, with 8 days left. Answer the two-minute feedback form to unlock your last application.");
+  assert.equal(testerProgressMessage({ ...ahead, used: 11 }), "11 of 20 done, with 8 days left. A two-minute feedback form unlocks the last 9.");
+  assert.equal(testerProgressMessage({ ...ahead, used: 19 }), "19 of 20 done, with 8 days left. A two-minute feedback form unlocks your last application.");
   // Form sent (or off): what is left.
   assert.equal(testerProgressMessage({ ...MESSAGE, used: 14, daysLeft: 5 }), "14 of 20 done, with 5 days left. Only 6 to go.");
   assert.equal(testerProgressMessage({ ...MESSAGE, used: 19 }), "19 of 20 done, with 8 days left. Just 1 to go!");
@@ -915,18 +1001,29 @@ test("the 2-day email, word for word, at 0 and some", () => {
   const ahead = { ...MESSAGE, feedbackAfter: 10 };
   assert.deepEqual(quietTwoDaysNudge(ahead), {
     subject: "You're 6 of 20 in. Keep it rolling",
-    body: "Hi Sam,\n\nYou've already done 6 of 20 applications. Nice work! 4 more and a two-minute feedback form unlock the last 10. Open Apply Pilot and it will look for fresh jobs that match your list. You have 8 days left.\n\nHere's your list: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
+    body: "Hi Sam,\n\nYou've already done 6 of 20 applications. Nice work! 4 more and a two-minute feedback form unlock the last 10. Open Apply Pilot and it will find fresh jobs that match what you're looking for. You have 8 days left.\n\nHere's your Jobs page: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
   });
   assert.deepEqual(quietTwoDaysNudge({ ...ahead, used: 0 }), {
     subject: "Ready for your first Apply Pilot application?",
-    body: "Hi Sam,\n\nYour Apply Pilot test is ready when you are. Open it and it will look for fresh jobs that match your list, and your first application is the best place to start. You have 8 days left.\n\nHere's your list: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
+    body: "Hi Sam,\n\nYour Apply Pilot test is ready when you are. Open it and it will find fresh jobs that match what you're looking for, and your first application is the best place to start. You have 8 days left.\n\nHere's your Jobs page: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
   });
-  assert.match(quietTwoDaysNudge({ ...ahead, used: 10 }).body, /Nice work! You're halfway there! The two-minute feedback form unlocks the last 10\. Open/);
+  // At 10 with the form still to send: point to the form, not to fresh jobs they can't apply to yet.
+  assert.deepEqual(quietTwoDaysNudge({ ...ahead, used: 10 }), {
+    subject: "You're halfway there: 10 of 20 done",
+    body: "Hi Sam,\n\nYou've already done 10 of 20 applications. Nice work! You're halfway there! The two-minute feedback form unlocks the last 10. You have 8 days left.\n\nHere's the form: https://apply.example.test/feedback\n\nThanks for helping me test it.\nMathew"
+  });
+  // Past the unlock with the form still to send (a started one finished): no "halfway".
+  assert.equal(quietTwoDaysNudge({ ...ahead, used: 12 }).subject, "12 of 20 done. Your feedback form is next");
+  assert.match(quietTwoDaysNudge({ ...ahead, used: 12 }).body, /The two-minute feedback form unlocks the last 8\. You have/);
+  // At 19 with the form still to send: the form unlocks their last one.
+  assert.match(quietTwoDaysNudge({ ...ahead, used: 19 }).body, /Nice work! The two-minute feedback form unlocks your last application\. You have 8 days left\.\n\nHere's the form: /);
+  // With no form link given, the form-next nudges fall back to the Jobs link.
+  assert.match(quietTwoDaysNudge({ ...ahead, used: 10, feedbackLink: undefined }).body, /Here's the form: https:\/\/apply\.example\.test\/jobs/);
   assert.match(quietTwoDaysNudge({ ...MESSAGE, used: 15 }).body, /Nice work! Only 5 to go\. Open/);
   assert.match(quietTwoDaysNudge({ ...ahead, daysLeft: 1 }).body, /You have 1 day left\./);
   assert.match(quietTwoDaysNudge({ ...ahead, daysLeft: 0 }).body, /You have the rest of today left\./);
   assert.match(quietTwoDaysNudge({ ...ahead, firstName: "   " }).body, /^Hi there,/);
-  assert.ok(quietTwoDaysNudge({ ...ahead, freeMonth: true }).body.includes(`8 days left.\n\n${FREE}\n\nHere's your list:`));
+  assert.ok(quietTwoDaysNudge({ ...ahead, freeMonth: true }).body.includes(`8 days left.\n\n${FREE}\n\nHere's your Jobs page:`));
 });
 
 test("the 5-day email, word for word, with and without jobs on the list", () => {
@@ -937,8 +1034,21 @@ test("the 5-day email, word for word, with and without jobs on the list", () => 
   });
   assert.deepEqual(quietFiveDaysNudge({ ...ahead, used: 0, hasJobs: false }), {
     subject: "How is Apply Pilot working for you?",
-    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You have 5 days left to try your 20 test applications, and there's still time to give it a try.\n\nPick up here: https://apply.example.test/jobs\n\nIf something got in your way, just reply and tell me.\nMathew"
+    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You have 5 days left to try your 20 test applications, and there's still time to give it a try.\n\nStart here: https://apply.example.test/jobs\n\nIf something got in your way, just reply and tell me.\nMathew"
   });
+  // At 0 with jobs on the list: nothing to "pick up" yet.
+  assert.equal(quietFiveDaysNudge({ ...ahead, used: 0, hasJobs: true }).subject, "Your Apply Pilot jobs are ready when you are");
+  assert.deepEqual(quietFiveDaysNudge({ ...ahead, used: 0, hasJobs: true }), {
+    subject: "Your Apply Pilot jobs are ready when you are",
+    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You have 5 days left to try your 20 test applications, and there's still time to give it a try.\n\nStart here: https://apply.example.test/jobs\n\nIf something got in your way, just reply and tell me.\nMathew"
+  });
+  // At 10 with the form still to send: point to the form.
+  assert.deepEqual(quietFiveDaysNudge({ ...ahead, used: 10, hasJobs: true }), {
+    subject: "You're halfway there: 10 of 20 done",
+    body: "Hi Sam,\n\nI'd love to hear how Apply Pilot is working for you. You've done 10 of 20 applications, and that progress is saved. You're halfway there! The two-minute feedback form unlocks the last 10. You have 5 days left.\n\nHere's the form: https://apply.example.test/feedback\n\nIf something got in your way, just reply and tell me.\nMathew"
+  });
+  // Form sent: back to the usual wording.
+  assert.equal(quietFiveDaysNudge({ ...MESSAGE, daysLeft: 5, used: 10, hasJobs: true }).subject, "Pick up right where you left off");
   assert.ok(quietFiveDaysNudge({ ...ahead, hasJobs: true, freeMonth: true }).body.includes(`5 days left.\n\n${FREE}\n\nPick up here:`));
   assert.doesNotMatch(quietFiveDaysNudge(MESSAGE).body, /free/);
 });
@@ -995,8 +1105,10 @@ test("the Jobs page notice shows the new progress line, and the time's-up notice
   const notice = text(renderToStaticMarkup(createElement(TesterLimitNotice, { state: testerState({ applied: 4, startedDaysAgo: 13 }) })));
   assert.equal(notice, `4 of 20 done, with 1 day left. 6 more and a two-minute feedback form unlock the last 10. ${FREE}`);
   // At the unlock, the progress line is the heading and the link follows, said once.
-  const paused = text(renderToStaticMarkup(createElement(TesterLimitNotice, { state: testerState({ applied: 10, startedDaysAgo: 3 }) })));
-  assert.equal(paused, `You're halfway there! 10 of 20 done, with 11 days left. Answer the two-minute feedback form to unlock the last 10. ${FREE} Answer the questions (about two minutes).`);
+  const pausedHtml = renderToStaticMarkup(createElement(TesterLimitNotice, { state: testerState({ applied: 10, startedDaysAgo: 3 }) }));
+  // "Two minutes" is said once, in the progress line; the link ends the sentence.
+  assert.equal(text(pausedHtml), `You're halfway there! 10 of 20 done, with 11 days left. A two-minute feedback form unlocks the last 10. ${FREE} Answer the questions .`);
+  assert.ok(pausedHtml.includes(">Answer the questions</a>.</p>"));
   // With no start date, the notice keeps the plain heading and count.
   const noDate = text(renderToStaticMarkup(createElement(TesterLimitNotice, { state: testerState({ applied: 10, startedAt: null }) })));
   assert.equal(noDate, "You've used your first 10 test applications. Answer a few quick questions to unlock 10 more. Answer the questions (about two minutes). 10 of 20 test applications used.");

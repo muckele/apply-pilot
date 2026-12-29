@@ -24,7 +24,8 @@ export function TesterLimitNotice({ state }: { state: TesterLimitState }) {
         <p className="font-semibold">{state.deadline ? progress : testerStartBlockMessage(state, TESTER_FEEDBACK_NEEDED)}</p>
         <p className="mt-1">
           <Link href="/feedback" className="job-inline-link">Answer the questions</Link>
-          {" "}(about two minutes).{state.deadline ? null : ` ${progress}`}
+          {/* With a deadline, the progress line already says the form takes two minutes. */}
+          {state.deadline ? "." : <>{" "}(about two minutes). {progress}</>}
         </p>
       </div>
     );

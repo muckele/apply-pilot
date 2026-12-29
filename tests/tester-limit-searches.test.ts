@@ -365,6 +365,36 @@ function matchesUser(filter: Record<string, unknown>, user: QueueUser): boolean 
   throw new Error(`Unexpected user filter: ${JSON.stringify(filter)}`);
 }
 
+test("the still-testing query and the start date agree for every start day setting, and old accounts aren't timed out", async () => {
+  const { testerStartDate, testerStillTestingUserWhere } = await import("@/lib/tester-limit/service");
+  const { readTesterLimitConfig } = await import("@/lib/tester-limit/config");
+  const { resolveTesterLimitState } = await import("@/lib/tester-limit/state");
+  const now = new Date("2026-12-29T20:00:00.000Z");
+  const day = 86_400_000;
+  const ago = (days: number) => new Date(now.getTime() - days * day);
+  const users: Record<string, QueueUser> = {
+    "made-40-days-ago": { email: "a@example.test", createdAt: ago(40), testerProgress: null },
+    "made-40-days-ago-row": { email: "b@example.test", createdAt: ago(40), testerProgress: { finishedAt: null, invitedAt: null } },
+    "made-2-days-ago": { email: "c@example.test", createdAt: ago(2), testerProgress: null },
+    "invited-recently": { email: "d@example.test", createdAt: ago(40), testerProgress: { finishedAt: null, invitedAt: ago(3) } },
+    "invited-long-ago": { email: "e@example.test", createdAt: ago(2), testerProgress: { finishedAt: null, invitedAt: ago(30) } }
+  };
+  // Unset, in the future, today, inside the window, exactly on the cutoff, and before it.
+  for (const startsOn of [undefined, "2027-01-04", "2026-12-29", "2026-12-20", "2026-12-15", "2026-11-01"]) {
+    const config = readTesterLimitConfig({ TESTER_DEADLINE_STARTS_ON: startsOn });
+    const where = testerStillTestingUserWhere(now, 14, config.deadlineStartsOn);
+    for (const [id, user] of Object.entries(users)) {
+      const state = resolveTesterLimitState({
+        config, exempt: false, applied: 3, feedbackSubmittedAt: null, finishedAt: null,
+        startedAt: testerStartDate(user, config.deadlineStartsOn), now
+      });
+      assert.equal(matchesUser(where, user), state.status !== "deadline_passed", `${id} with ${startsOn ?? "no start day"}`);
+    }
+    // An account made long ago is timed out by its creation date only with a start day before the cutoff.
+    assert.equal(matchesUser(where, users["made-40-days-ago"]), startsOn !== "2026-11-01", startsOn ?? "unset");
+  }
+});
+
 test("finished and deadline-passed testers leave the cron's queues, so they can't crowd out everyone else; exempt emails stay", async (t) => {
   const { prisma, getJobSourceProvider, NextRequest } = await app();
   setEnv(t, {
@@ -379,7 +409,9 @@ test("finished and deadline-passed testers leave the cron's queues, so they can'
     JOB_DISCOVERY_MAX_BOARDS_PER_RUN: "1",
     CRON_MAX_SOURCES_PER_RUN: undefined,
     TESTER_LIMIT_ENABLED: undefined,
-    TESTER_LIMIT_EXEMPT_EMAILS: "Owner@Example.test"
+    TESTER_LIMIT_EXEMPT_EMAILS: "Owner@Example.test",
+    // A start day before every synthetic account, so deadlines count from the first sign-in.
+    TESTER_DEADLINE_STARTS_ON: "2026-01-01"
   });
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (input: string | URL | Request) => { throw new Error(`Unexpected network request: ${String(input)}`); }) as typeof fetch;
@@ -477,9 +509,9 @@ test("finished and deadline-passed testers leave the cron's queues, so they can'
 
   // Both queues carry the same filter, inside AND, with nothing else on `user` at the top.
   const { testerSearchQueueUserWhere, testerStillTestingUserWhere } = await import("@/lib/tester-limit/service");
-  const expected = testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "Owner@Example.test" });
+  const expected = testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "Owner@Example.test", TESTER_DEADLINE_STARTS_ON: "2026-01-01" });
   assert.deepEqual(expected, {
-    OR: [testerStillTestingUserWhere(new Date(), 14), { email: { in: ["owner@example.test"], mode: "insensitive" } }]
+    OR: [testerStillTestingUserWhere(new Date(), 14, new Date("2026-01-01T08:00:00.000Z")), { email: { in: ["owner@example.test"], mode: "insensitive" } }]
   });
   assert.deepEqual(preferenceWheres, [{ AND: [{ user: expected }] }]);
   assert.equal(sourceWheres.length, 1);
@@ -512,17 +544,17 @@ test("with the tester limit off, the cron's queues carry no tester filter", asyn
   // is 15 Dec, whose midnight is 08:00 UTC; a start before it means the deadline passed.
   const now = new Date("2026-12-29T20:00:00.000Z");
   const cutoff = new Date("2026-12-15T08:00:00.000Z");
-  assert.deepEqual(testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "" }, now), {
-    OR: [{
-      AND: [
-        { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }] },
-        {
-          OR: [
-            { testerProgress: { is: { invitedAt: { gte: cutoff } } } },
-            { AND: [{ createdAt: { gte: cutoff } }, { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { invitedAt: null } } }] }] }
-          ]
-        }
-      ]
-    }]
+  const notFinished = { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }] };
+  const invitedInside = { testerProgress: { is: { invitedAt: { gte: cutoff } } } };
+  const noInviteDate = { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { invitedAt: null } } }] };
+  // A start day before the cutoff: with no invite date, the first sign-in has to be inside.
+  assert.deepEqual(testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "", TESTER_DEADLINE_STARTS_ON: "2026-11-01" }, now), {
+    OR: [{ AND: [notFinished, { OR: [invitedInside, { AND: [{ createdAt: { gte: cutoff } }, noInviteDate] }] }] }]
   });
+  // No start day set, or one inside the deadline: nobody without an invite date is timed out.
+  for (const startsOn of [undefined, "2026-12-20"]) {
+    assert.deepEqual(testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "", TESTER_DEADLINE_STARTS_ON: startsOn }, now), {
+      OR: [{ AND: [notFinished, { OR: [invitedInside, noInviteDate] }] }]
+    });
+  }
 });

@@ -5,7 +5,7 @@ import { formatPacificDay, pacificDate, parsePacificDay, startOfPacificDay } fro
 /**
  * npm run tester:invite-date -- --email x --date YYYY-MM-DD [--apply]
  * (scripts/set-tester-invite-date.ts). Sets one tester's invitedAt, the start date their deadline
- * counts from in place of their first sign-in. The date is a Pacific date and is saved as the
+ * counts from in place of the later of their first sign-in and TESTER_DEADLINE_STARTS_ON. The date is a Pacific date and is saved as the
  * start of that day. It prints what it would change and writes only with --apply.
  */
 

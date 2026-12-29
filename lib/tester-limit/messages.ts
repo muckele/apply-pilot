@@ -15,6 +15,8 @@ export type TesterMessageInput = {
   daysLeft: number;
   /** The Jobs page link, for the nudges. */
   link?: string;
+  /** The feedback form's link, for the 2-day and 5-day nudges once the form is next; the Jobs link when absent. */
+  feedbackLink?: string;
   freeMonth: boolean;
   /** Whether the tester has jobs on their list now; the 5-day nudge's subject only mentions them if so. */
   hasJobs?: boolean;
@@ -87,6 +89,21 @@ export function testerNextStepLine(input: Pick<TesterMessageInput, "used" | "lim
   return `Only ${input.limit - used} to go.`;
 }
 
+/** Whether the feedback form is what's next now: reached its mark, form still to send, some left. */
+function formIsNext(input: TesterMessageInput) {
+  const used = usedOf(input);
+  return used > 0 && used < input.limit && feedbackStep(input).kind === "waiting";
+}
+
+/** The 2-day and 5-day subject once the form is next: halfway, or how many are done. */
+function formNextSubject(input: TesterMessageInput) {
+  const used = usedOf(input);
+  const step = feedbackStep(input);
+  return step.kind === "waiting" && step.halfway
+    ? `You're halfway there: ${used} of ${input.limit} done`
+    : `${used} of ${input.limit} done. Your feedback form is next`;
+}
+
 function withFreeMonth(input: TesterMessageInput, line: string) {
   const freeMonth = testerFreeMonthLine(input);
   return freeMonth ? `${line} ${freeMonth}` : line;
@@ -98,13 +115,14 @@ export function testerProgressMessage(input: TesterMessageInput) {
   const count = `${used} of ${input.limit}`;
   const days = daysLeftPhrase(input.daysLeft);
   if (used === 0) {
-    return withFreeMonth(input, `${count} done, with ${days}. Your first application is the big step, so start whenever you're ready.`);
+    const when = Math.trunc(input.daysLeft) <= 0 ? "and today is your last day" : `with ${days}`;
+    return withFreeMonth(input, `${count} done, ${when}. Pick any job to start your first one.`);
   }
   const step = feedbackStep(input);
   if (step.kind === "waiting" && used < input.limit) {
     return withFreeMonth(
       input,
-      `${step.halfway ? "You're halfway there! " : ""}${count} done, with ${days}. Answer the two-minute feedback form to unlock ${lastPhrase(step.unlocks)}.`
+      `${step.halfway ? "You're halfway there! " : ""}${count} done, with ${days}. A two-minute feedback form unlocks ${lastPhrase(step.unlocks)}.`
     );
   }
   if (used === 1 && input.limit > 1) {
@@ -118,9 +136,14 @@ export function testerProgressMessage(input: TesterMessageInput) {
   return withFreeMonth(input, `${count} done, with ${days}. ${left === 1 ? "Just 1 to go!" : `Only ${left} to go.`}`);
 }
 
-function linkParagraphs(input: TesterMessageInput, linkLine: string) {
+function linkParagraphs(input: TesterMessageInput, linkLine: string, link = input.link) {
   const freeMonth = testerFreeMonthLine(input);
-  return [...(freeMonth ? [freeMonth] : []), `${linkLine} ${input.link ?? ""}`.trimEnd()];
+  return [...(freeMonth ? [freeMonth] : []), `${linkLine} ${link ?? ""}`.trimEnd()];
+}
+
+/** The link line and link once the form is next: straight to the form. */
+function formLinkParagraphs(input: TesterMessageInput) {
+  return linkParagraphs(input, "Here's the form:", input.feedbackLink ?? input.link);
 }
 
 function applicationsWord(count: number) {
@@ -185,8 +208,23 @@ export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage
       subject: "Ready for your first Apply Pilot application?",
       body: [
         name,
-        `Your Apply Pilot test is ready when you are. Open it and it will look for fresh jobs that match your list, and your first application is the best place to start. You have ${days}.`,
-        ...linkParagraphs(input, "Here's your list:"),
+        `Your Apply Pilot test is ready when you are. Open it and it will find fresh jobs that match what you're looking for, and your first application is the best place to start. You have ${days}.`,
+        ...linkParagraphs(input, "Here's your Jobs page:"),
+        ending
+      ].join("\n\n")
+    };
+  }
+  if (formIsNext(input)) {
+    return {
+      subject: formNextSubject(input),
+      body: [
+        name,
+        joinSentences(
+          `You've already done ${used} of ${input.limit} applications. Nice work!`,
+          testerNextStepLine(input),
+          `You have ${days}.`
+        ),
+        ...formLinkParagraphs(input),
         ending
       ].join("\n\n")
     };
@@ -198,9 +236,9 @@ export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage
       joinSentences(
         `You've already done ${used} of ${input.limit} applications. Nice work!`,
         testerNextStepLine(input),
-        `Open Apply Pilot and it will look for fresh jobs that match your list. You have ${days}.`
+        `Open Apply Pilot and it will find fresh jobs that match what you're looking for. You have ${days}.`
       ),
-      ...linkParagraphs(input, "Here's your list:"),
+      ...linkParagraphs(input, "Here's your Jobs page:"),
       ending
     ].join("\n\n")
   };
@@ -210,8 +248,20 @@ export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage
 export function quietFiveDaysNudge(input: TesterMessageInput): TesterNudgeMessage {
   const used = usedOf(input);
   const days = daysLeftPhrase(input.daysLeft);
+  const formNext = formIsNext(input);
+  const subject =
+    used === 0
+      ? input.hasJobs
+        ? "Your Apply Pilot jobs are ready when you are"
+        : "How is Apply Pilot working for you?"
+      : formNext
+        ? formNextSubject(input)
+        : input.hasJobs
+          ? "Pick up right where you left off"
+          : "How is Apply Pilot working for you?";
+  const linkLine = used === 0 ? "Start here:" : "Pick up here:";
   return {
-    subject: input.hasJobs ? "Pick up right where you left off" : "How is Apply Pilot working for you?",
+    subject,
     body: [
       `Hi ${greetingName(input.firstName)},`,
       used === 0
@@ -221,7 +271,7 @@ export function quietFiveDaysNudge(input: TesterMessageInput): TesterNudgeMessag
             testerNextStepLine(input),
             `You have ${days}.`
           ),
-      ...linkParagraphs(input, "Pick up here:"),
+      ...(formNext ? formLinkParagraphs(input) : linkParagraphs(input, linkLine)),
       "If something got in your way, just reply and tell me.\nMathew"
     ].join("\n\n")
   };

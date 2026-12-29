@@ -29,7 +29,9 @@ import {
  * also records the last visit (recordTesterLastSeen), at most once an hour, on the same terms.
  *
  * The deadline: a tester has TESTER_DEADLINE_DAYS Pacific days from their start date
- * (testerStartDate: invitedAt if set, else the first sign-in) to reach the limit; after that they
+ * (testerStartDate: invitedAt if set, else the later of the first sign-in and
+ * TESTER_DEADLINE_STARTS_ON; no start date and so no deadline when neither is set) to reach the
+ * limit; after that they
  * are "deadline_passed" (lib/tester-limit/state.ts) and their searches and new applications stop.
  */
 
@@ -50,9 +52,21 @@ export class TesterLimitError extends PublicApiError {
   }
 }
 
-/** The start date the deadline counts from: invitedAt if set, else User.createdAt (first sign-in). */
-export function testerStartDate(user: { createdAt?: Date | null; testerProgress?: { invitedAt?: Date | null } | null } | null | undefined) {
-  return user?.testerProgress?.invitedAt ?? user?.createdAt ?? null;
+/**
+ * The start date the deadline counts from: invitedAt if set; else the later of User.createdAt (the
+ * first sign-in) and TESTER_DEADLINE_STARTS_ON (config.deadlineStartsOn), so an account made
+ * before that day counts from that day. With neither an invite date nor that setting, null: no
+ * deadline, so no account is timed out by the day it was made.
+ */
+export function testerStartDate(
+  user: { createdAt?: Date | null; testerProgress?: { invitedAt?: Date | null } | null } | null | undefined,
+  deadlineStartsOn: Date | null
+) {
+  const invitedAt = user?.testerProgress?.invitedAt;
+  if (invitedAt) return invitedAt;
+  const createdAt = user?.createdAt;
+  if (!deadlineStartsOn || !createdAt) return null;
+  return createdAt.getTime() > deadlineStartsOn.getTime() ? createdAt : deadlineStartsOn;
 }
 
 function isUniqueConstraintError(error: unknown) {
@@ -96,24 +110,25 @@ export function testerDeadlineCutoff(now: Date, deadlineDays: number) {
 }
 
 /**
- * Users still testing, as a query: not recorded as finished, and with a start date (invitedAt if
- * set, else User.createdAt, as in testerStartDate) inside the deadline. Exempt emails aren't
- * handled here.
+ * Users still testing, as a query: not recorded as finished, and with no deadline passed. That is
+ * the start date of testerStartDate as a query: an invite date inside the deadline; or no invite
+ * date, and either no TESTER_DEADLINE_STARTS_ON (no deadline at all), or that day or the first
+ * sign-in inside the deadline (the later of the two is inside exactly when one of them is).
+ * Exempt emails aren't handled here.
  */
-export function testerStillTestingUserWhere(now: Date, deadlineDays: number): Prisma.UserWhereInput {
+export function testerStillTestingUserWhere(now: Date, deadlineDays: number, deadlineStartsOn: Date | null): Prisma.UserWhereInput {
   const cutoff = testerDeadlineCutoff(now, deadlineDays);
+  const noInviteDate: Prisma.UserWhereInput = {
+    OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { invitedAt: null } } }]
+  };
+  const startsOnInside = !deadlineStartsOn || deadlineStartsOn.getTime() >= cutoff.getTime();
   return {
     AND: [
       { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }] },
       {
         OR: [
           { testerProgress: { is: { invitedAt: { gte: cutoff } } } },
-          {
-            AND: [
-              { createdAt: { gte: cutoff } },
-              { OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { invitedAt: null } } }] }
-            ]
-          }
+          startsOnInside ? noInviteDate : { AND: [{ createdAt: { gte: cutoff } }, noInviteDate] }
         ]
       }
     ]
@@ -135,7 +150,7 @@ export function testerSearchQueueUserWhere(
   const exemptEmails = getTesterLimitExemptEmails(env);
   return {
     OR: [
-      testerStillTestingUserWhere(now, config.deadlineDays),
+      testerStillTestingUserWhere(now, config.deadlineDays, config.deadlineStartsOn),
       ...(exemptEmails.length > 0 ? [{ email: { in: exemptEmails, mode: "insensitive" as const } }] : [])
     ]
   };
@@ -181,7 +196,7 @@ export async function loadTesterLimitState(
     config,
     feedbackSubmittedAt: progress?.feedbackSubmittedAt ?? null,
     finishedAt: progress?.finishedAt ?? null,
-    startedAt: testerStartDate(user),
+    startedAt: testerStartDate(user, config.deadlineStartsOn),
     now
   };
   if (isTesterLimitExempt(user?.email, env)) {
