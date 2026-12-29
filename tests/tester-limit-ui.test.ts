@@ -29,7 +29,10 @@ test("the thank-you screen thanks the tester and links to their applications and
   const html = renderToStaticMarkup(createElement(TesterThankYou, { state: state(20, true) }));
   assert.match(html, /<h1[^>]*>Thank you for your assistance<\/h1>/);
   assert.match(text(html), /You finished your 20 test applications/);
-  assert.match(text(html), /Testers who finish get a free month when Apply Pilot launches\./);
+  assert.match(text(html), /Apply Pilot has stopped finding new jobs and filling in new applications\./);
+  // No promise of a free month (not confirmed), and nothing that says Apply Pilot submits applications.
+  assert.doesNotMatch(text(html), /free month|launches/i);
+  assert.doesNotMatch(text(html), /starting new applications for you/);
   assert.match(html, /href="\/applications"/);
   assert.match(html, /href="\/feedback"/);
 });
@@ -54,6 +57,8 @@ test("the feedback form asks every configured question, and the final note only 
   const form = render(false);
   for (const question of TESTER_FEEDBACK_QUESTIONS) assert.ok(form.includes(question.label), question.label);
   assert.equal(form.includes(TESTER_FINAL_NOTE_LABEL), false);
+  assert.equal(TESTER_FINAL_NOTE_LABEL, "Anything else you want to tell us now that you've finished?");
+  assert.doesNotMatch(TESTER_FINAL_NOTE_LABEL, /\d/);
   const finished = render(true);
   assert.ok(finished.includes(TESTER_FINAL_NOTE_LABEL));
 });

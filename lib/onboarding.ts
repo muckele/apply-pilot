@@ -40,8 +40,9 @@ export const ONBOARDING_APPLIED_STATUSES: readonly ApplicationStatus[] = Object.
 
 /**
  * The one definition of "an application the user made": dateApplied set, or a status in
- * ONBOARDING_APPLIED_STATUSES. The onboarding checklist and the tester limit (lib/tester-limit)
- * both count with it, so they always agree.
+ * ONBOARDING_APPLIED_STATUSES. The onboarding checklist counts with it. The tester limit
+ * (lib/tester-limit/service.ts) counts these too, and also applications with a run that reached
+ * preparing, so cancelling instead of confirming doesn't get around the limit.
  */
 export function appliedApplicationWhere(userId: string): Prisma.ApplicationWhereInput {
   return {

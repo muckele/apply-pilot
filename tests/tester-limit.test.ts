@@ -15,6 +15,8 @@ import {
   loadTesterLimitState,
   saveTesterFeedback,
   saveTesterFinalNote,
+  testerCountedApplicationWhere,
+  testerInProgressApplicationWhere,
   TesterLimitError
 } from "@/lib/tester-limit/service";
 import {
@@ -51,8 +53,9 @@ function fakeDatabase(options: {
   inProgress?: number;
   progress?: Row | null;
   runWithKey?: boolean;
-  earlierRun?: boolean;
+  alreadyCounted?: boolean;
   createConflict?: boolean;
+  recordFails?: boolean;
 } = {}) {
   const calls: string[] = [];
   const counts: unknown[] = [];
@@ -70,29 +73,32 @@ function fakeDatabase(options: {
       async count(args: { where: Record<string, unknown> }) {
         calls.push("application.count");
         counts.push(args.where);
+        // The in-progress query has applicationRuns at the top; the tester count has it inside OR.
         return "applicationRuns" in args.where ? options.inProgress ?? 0 : options.applied ?? 0;
+      },
+      async findFirst(args: { where: Record<string, unknown> }) {
+        calls.push("application.findFirst");
+        assert.deepEqual(args.where, { id: APPLICATION_ID, ...testerCountedApplicationWhere("user-1") });
+        return options.alreadyCounted ? { id: APPLICATION_ID } : null;
       }
     },
     applicationRun: {
       async findUnique() {
         calls.push("applicationRun.findUnique");
         return options.runWithKey ? { id: "run-1" } : null;
-      },
-      async findFirst(args: { where: { userId: string; applicationId: string } }) {
-        calls.push("applicationRun.findFirst");
-        assert.deepEqual(args.where, { userId: "user-1", applicationId: APPLICATION_ID });
-        return options.earlierRun ? { id: "run-0" } : null;
       }
     },
     testerProgress: {
       async create(args: { data: { finishedAt?: Date } }) {
         writes.push({ op: "create", args });
+        if (options.recordFails) throw Object.assign(new Error("connection reset"), { code: "P1017" });
         if (options.createConflict) throw Object.assign(new Error("unique"), { code: "P2002" });
         progress = { feedbackSubmittedAt: null, finishedAt: args.data.finishedAt ?? null };
         return {};
       },
       async updateMany(args: unknown) {
         writes.push({ op: "updateMany", args });
+        if (options.recordFails) throw new Error("database unavailable");
         return { count: 1 };
       },
       async findUnique() {
@@ -144,7 +150,7 @@ test("exempt emails are matched without regard to case or spaces", () => {
   assert.equal(isTesterLimitExempt("owner@example.test", {}), false);
 });
 
-test("the count is the onboarding definition: dateApplied set or an applied status", async () => {
+test("the tester count: applied (the onboarding definition) or a run that reached preparing", async () => {
   assert.deepEqual(appliedApplicationWhere("user-1"), {
     userId: "user-1",
     OR: [{ dateApplied: { not: null } }, { status: { in: [...ONBOARDING_APPLIED_STATUSES] } }]
@@ -156,9 +162,57 @@ test("the count is the onboarding definition: dateApplied set or an applied stat
   });
   assert.equal(ONBOARDING_APPLIED_STATUSES.includes("SAVED"), false);
   assert.equal(ONBOARDING_APPLIED_STATUSES.includes("ARCHIVED"), false);
+  assert.deepEqual(testerCountedApplicationWhere("user-1"), {
+    userId: "user-1",
+    OR: [appliedApplicationWhere("user-1"), { applicationRuns: { some: { firstPreparingAt: { not: null } } } }]
+  });
+  // Not yet counted, with a run under way: a run that reached preparing is counted already.
+  assert.deepEqual(testerInProgressApplicationWhere("user-1"), {
+    ...notAppliedApplicationWhere("user-1"),
+    applicationRuns: { some: { activeRunKey: { not: null } }, none: { firstPreparingAt: { not: null } } }
+  });
   const { client, counts } = fakeDatabase({ applied: 7 });
   assert.equal(await countTesterApplications("user-1", client), 7);
-  assert.deepEqual(counts, [appliedApplicationWhere("user-1")]);
+  assert.deepEqual(counts, [testerCountedApplicationWhere("user-1")]);
+});
+
+test("the progress line, the limit and finishedAt all read the one tester count", async () => {
+  const database = fakeDatabase({ applied: 20 });
+  const result = await loadTesterLimitState("user-1", { prismaClient: database.client, env: ON, now: () => NOW });
+  assert.deepEqual(database.counts, [testerCountedApplicationWhere("user-1")]);
+  assert.equal(result.used, 20);
+  assert.equal(result.status, "finished");
+  assert.equal(testerProgressLine(result), "20 of 20 test applications used");
+  assert.deepEqual(database.writes.map((write) => write.op), ["create"]);
+});
+
+test("a failed finishedAt write is reported, and the page or search still gets the state", async (t: TestContext) => {
+  const prior = process.env.LOG_LEVEL;
+  process.env.LOG_LEVEL = "silent";
+  t.after(() => { if (prior === undefined) delete process.env.LOG_LEVEL; else process.env.LOG_LEVEL = prior; });
+  const { logger } = await import("@/lib/monitoring/logger");
+  const reported: Array<[string, Record<string, unknown> | undefined]> = [];
+  t.mock.method(logger, "error", (message: string, context?: Record<string, unknown>) => { reported.push([message, context]); });
+
+  const fresh = fakeDatabase({ applied: 20, recordFails: true });
+  const result = await loadTesterLimitState("user-1", { prismaClient: fresh.client, env: ON, now: () => NOW });
+  assert.equal(result.status, "finished");
+  assert.equal(result.canSearch, false);
+  assert.deepEqual(fresh.writes.map((write) => write.op), ["create"]);
+
+  const withRow = fakeDatabase({ applied: 20, recordFails: true, progress: { feedbackSubmittedAt: SUBMITTED, finishedAt: null } });
+  assert.equal(await isTesterSearchStopped("user-1", { prismaClient: withRow.client, env: ON, now: () => NOW }), true);
+  await assert.rejects(
+    assertTesterCanSearch("user-1", { prismaClient: withRow.client, env: ON, now: () => NOW }),
+    (error: unknown) => error instanceof TesterLimitError && error.code === TESTER_LIMIT_REACHED
+  );
+
+  assert.equal(reported.length, 3);
+  for (const [message, context] of reported) {
+    assert.equal(message, "exception.captured");
+    assert.equal(context?.source, "tester-limit.record-finished");
+    assert.equal(context?.userId, "user-1");
+  }
 });
 
 test("under 10 a tester may start applications and search", () => {
@@ -290,14 +344,35 @@ test("starting a new application at 20 is refused even with feedback", async () 
   assert.equal(refused.code, TESTER_LIMIT_REACHED);
 });
 
-test("a replayed create request and a new run for an application that already had one are not new applications", async () => {
+test("a replayed create request and a new run for an application already counted are not new applications", async () => {
   const replay = fakeDatabase({ applied: 25, runWithKey: true });
   assert.equal(await startError(replay), null);
   assert.deepEqual(replay.calls, ["applicationRun.findUnique"]);
 
-  const again = fakeDatabase({ applied: 25, earlierRun: true });
+  const again = fakeDatabase({ applied: 25, alreadyCounted: true });
   assert.equal(await startError(again), null);
-  assert.deepEqual(again.calls, ["applicationRun.findUnique", "applicationRun.findFirst"]);
+  assert.deepEqual(again.calls, ["applicationRun.findUnique", "application.findFirst"]);
+});
+
+test("cancelling instead of confirming doesn't get around the limit", async () => {
+  // An application whose earlier runs were cancelled before preparing isn't counted, so a new
+  // run for it goes through the limit like any new application.
+  const cancelledDraft = fakeDatabase({ applied: 20, alreadyCounted: false });
+  const refused = await startError(cancelledDraft);
+  assert.ok(refused instanceof TesterLimitError);
+  assert.equal(refused.code, TESTER_LIMIT_REACHED);
+  assert.deepEqual(cancelledDraft.calls.slice(0, 2), ["applicationRun.findUnique", "application.findFirst"]);
+
+  // At 10 without feedback, the same: the form comes first.
+  const paused = await startError(fakeDatabase({ applied: 10, alreadyCounted: false }));
+  assert.ok(paused instanceof TesterLimitError);
+  assert.equal(paused.code, TESTER_FEEDBACK_NEEDED);
+
+  // A cancelled run that had reached preparing still counts: it's in the tester count, so 20
+  // such applications finish the tester even though none was confirmed.
+  const where = JSON.stringify(testerCountedApplicationWhere("user-1"));
+  assert.match(where, /"firstPreparingAt":\{"not":null\}/);
+  assert.doesNotMatch(where, /activeRunKey/);
 });
 
 test("the start check counts applications with a run under way", async () => {
@@ -306,6 +381,7 @@ test("the start check counts applications with a run under way", async () => {
   assert.ok(refused instanceof TesterLimitError);
   assert.equal(refused.code, TESTER_APPLICATIONS_IN_PROGRESS);
   assert.ok(database.counts.some((where) => JSON.stringify(where).includes("\"activeRunKey\":{\"not\":null}")));
+  assert.deepEqual(database.counts, [testerCountedApplicationWhere("user-1"), testerInProgressApplicationWhere("user-1")]);
 });
 
 test("an exempt tester and a switched-off limit start applications at any count", async () => {
@@ -430,6 +506,13 @@ test("POST /api/tester-feedback at 10 saves the answers and the first time sent,
   assert.equal((write.args.create.feedbackAnswers as Record<string, unknown>).inYourWay, "The résumé upload was slow.");
   assert.equal(write.args.create.feedbackSubmittedAt, NOW);
   assert.equal(await startError(database), null, "the next application can start");
+
+  // An empty free box is left out of the saved Json rather than saved as undefined.
+  const blankBox = fakeDatabase({ applied: 10 });
+  await feedbackHandlers(blankBox).POST(feedbackRequest({ form: "feedback", answers: { ...GOOD_ANSWERS, anythingElse: "   " } }));
+  const saved = (blankBox.writes[0] as { args: { create: { feedbackAnswers: Record<string, unknown> }; update: { feedbackAnswers: Record<string, unknown> } } }).args;
+  assert.deepEqual(Object.keys(saved.create.feedbackAnswers).sort(), ["inYourWay", "tellFriend", "wouldPay"]);
+  assert.equal("anythingElse" in saved.update.feedbackAnswers, false);
 
   // Sending it again updates the answers and keeps the first time.
   const again = fakeDatabase({ applied: 12, progress: { feedbackSubmittedAt: SUBMITTED, finishedAt: null } });

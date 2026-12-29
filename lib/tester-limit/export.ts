@@ -1,3 +1,4 @@
+import { isTesterLimitExempt } from "@/lib/tester-limit/config";
 import { TESTER_FEEDBACK_QUESTIONS, TESTER_FINAL_NOTE_LABEL } from "@/lib/tester-limit/questions";
 
 /** One tester's saved answers, as read from TesterProgress with the user's email. */
@@ -10,6 +11,14 @@ export type TesterFeedbackExportRow = {
   finishedAt: Date | null;
 };
 
+/** Leaves out accounts in TESTER_LIMIT_EXEMPT_EMAILS, so the owner's own test answers aren't exported. */
+export function withoutExemptTesters<Row extends Pick<TesterFeedbackExportRow, "email">>(
+  rows: readonly Row[],
+  env: Record<string, string | undefined> = process.env
+) {
+  return rows.filter((row) => !isTesterLimitExempt(row.email, env));
+}
+
 const contactColumns = [
   { key: "email", label: "Email" },
   { key: "name", label: "Name" }
@@ -19,7 +28,7 @@ const answerColumns = [
   { key: "feedbackSubmittedAt", label: "Feedback sent" },
   ...TESTER_FEEDBACK_QUESTIONS.map((question) => ({ key: `answer:${question.id}`, label: question.label })),
   { key: "finalNote", label: TESTER_FINAL_NOTE_LABEL },
-  { key: "finishedAt", label: "Finished 20 (free launch month)" }
+  { key: "finishedAt", label: "Finished test applications" }
 ];
 
 function answerFor(row: TesterFeedbackExportRow, id: string) {
@@ -37,8 +46,9 @@ function cell(row: TesterFeedbackExportRow, key: string) {
 }
 
 function csvEscape(value: string) {
-  // A leading =, +, - or @ would run as a formula when the file is opened in a spreadsheet.
-  const safe = /^[=+\-@]/.test(value) ? `'${value}` : value;
+  // A leading =, +, -, @, tab or carriage return can run as a formula when the file is opened in
+  // a spreadsheet.
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
   return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
 }
 

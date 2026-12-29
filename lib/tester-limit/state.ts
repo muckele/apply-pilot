@@ -9,7 +9,8 @@ import type { TesterLimitConfig } from "@/lib/tester-limit/config";
  *   every search stop. The Applications pages and the feedback form still work.
  * - "not_limited": the limit is off, or this person's email is exempt.
  *
- * `applied` is the count of applications made (appliedApplicationWhere in lib/onboarding.ts).
+ * `applied` is the tester count (testerCountedApplicationWhere in lib/tester-limit/service.ts):
+ * applications made, plus any with a run that reached preparing.
  * `inProgress` is only for the start check: applications not yet counted that have a run under
  * way, so several runs started at once can't go past the limit.
  */

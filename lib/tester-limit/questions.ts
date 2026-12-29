@@ -26,7 +26,7 @@ export const TESTER_FEEDBACK_QUESTIONS: readonly TesterFeedbackQuestion[] = [
   { id: "anythingElse", kind: "text", label: "Anything else you want to tell us? Write whatever you like.", required: false }
 ];
 
-export const TESTER_FINAL_NOTE_LABEL = "Anything else after your last 10 applications?";
+export const TESTER_FINAL_NOTE_LABEL = "Anything else you want to tell us now that you've finished?";
 
 const optionalText = z
   .string()

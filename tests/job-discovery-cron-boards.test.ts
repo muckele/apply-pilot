@@ -216,7 +216,7 @@ test("the cron runs preference discovery over boards for each allowed user, shar
 
   assert.equal(response.status, 200);
   assert.equal(result.ok, true);
-  assert.deepEqual(state.preferenceQueries[0], { user: { email: { in: ["owner@example.test", "second@example.test"] } } });
+  assert.deepEqual(state.preferenceQueries[0], { AND: [{ user: { email: { in: ["owner@example.test", "second@example.test"] } } }] });
   assert.equal(state.fetches.length, 1, "two users following the same board share one fetch");
   assert.equal(state.aggregatorCalls, 0, "the cron never calls query aggregators");
   assert.deepEqual(

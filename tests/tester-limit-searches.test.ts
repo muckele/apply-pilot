@@ -322,3 +322,166 @@ test("the cron skips a finished tester without failing the run, and still search
   // One check per person per run, however many of their sources there are.
   assert.deepEqual(testerChecks.sort(), ["finished-user", "other-user"]);
 });
+
+type QueueUser = { email: string; testerProgress: { finishedAt: Date | null } | null };
+
+/** The user filters the cron puts in a queue's AND, applied the way Postgres would. */
+function userFiltersIn(where: Record<string, unknown>) {
+  const conditions = (where.AND ?? []) as Array<Record<string, unknown>>;
+  return conditions.filter((condition) => "user" in condition).map((condition) => condition.user as Record<string, unknown>);
+}
+
+function matchesUser(filter: Record<string, unknown>, user: QueueUser): boolean {
+  if (Array.isArray(filter.OR)) return (filter.OR as Array<Record<string, unknown>>).some((part) => matchesUser(part, user));
+  if ("testerProgress" in filter) {
+    const is = (filter.testerProgress as { is: Record<string, unknown> | null }).is;
+    if (is === null) return user.testerProgress === null;
+    return user.testerProgress !== null && "finishedAt" in is && is.finishedAt === null && user.testerProgress.finishedAt === null;
+  }
+  if ("email" in filter) {
+    const email = filter.email as { in: string[]; mode?: string };
+    assert.equal(email.mode, "insensitive");
+    return email.in.includes(user.email.toLowerCase());
+  }
+  throw new Error(`Unexpected user filter: ${JSON.stringify(filter)}`);
+}
+
+test("finished testers leave the cron's queues, so they can't crowd out everyone else; exempt emails stay", async (t) => {
+  const { prisma, getJobSourceProvider, NextRequest } = await app();
+  setEnv(t, {
+    CRON_SECRET: "synthetic-cron-secret",
+    AUTH_ALLOWED_EMAILS: "",
+    AUTH_ALLOW_PUBLIC_SIGNUPS: "false",
+    AI_ENABLED: "false",
+    AI_MOCK_MODE: "false",
+    GEMINI_API_KEY: undefined,
+    OPENAI_API_KEY: undefined,
+    LOG_LEVEL: "silent",
+    JOB_DISCOVERY_MAX_BOARDS_PER_RUN: "1",
+    CRON_MAX_SOURCES_PER_RUN: undefined,
+    TESTER_LIMIT_ENABLED: undefined,
+    TESTER_LIMIT_EXEMPT_EMAILS: "Owner@Example.test"
+  });
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => { throw new Error(`Unexpected network request: ${String(input)}`); }) as typeof fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+
+  const finishedAt = new Date("2026-12-20T00:00:00.000Z");
+  const users = new Map<string, QueueUser>();
+  const finished = Array.from({ length: 30 }, (_, index) => `finished-${String(index).padStart(2, "0")}`);
+  for (const id of finished) users.set(id, { email: `${id}@example.test`, testerProgress: { finishedAt } });
+  // The owner, exempt, finished a run of tests once; they still get searched.
+  users.set("owner", { email: "owner@example.test", testerProgress: { finishedAt } });
+  users.set("fresh-user", { email: "fresh-user@example.test", testerProgress: null });
+  users.set("feedback-user", { email: "feedback-user@example.test", testerProgress: { finishedAt: null } });
+  const queueOrder = [...finished, "owner", "fresh-user", "feedback-user"];
+
+  const preferenceWheres: Array<Record<string, unknown>> = [];
+  const sourceWheres: Array<Record<string, unknown>> = [];
+  const searchedPreferences: string[] = [];
+  const claimed: string[] = [];
+  const preferenceFor = (userId: string) => ({
+    userId,
+    targetSearches: ["Solutions Engineer"],
+    location: "",
+    limitPerQuery: 8,
+    remoteOnly: false,
+    scoreImported: false,
+    user: { email: users.get(userId)!.email, profile: null }
+  });
+  const sourcesFor = queueOrder.map((userId) => cronSource(`source-${userId}`, userId));
+
+  stub(t, prisma.user, "findUnique", async ({ where }: { where: { id: string } }) => users.get(where.id));
+  stub(t, prisma.application, "count", async ({ where }: { where: { userId: string } }) =>
+    where.userId.startsWith("finished-") ? 20 : 3);
+  stub(t, prisma.testerProgress, "create", async () => { throw new Error("nothing new to record"); });
+  stub(t, prisma.testerProgress, "updateMany", async () => { throw new Error("nothing new to record"); });
+  stub(t, prisma.jobDiscoveryPreference, "findMany", async (args: { where: Record<string, unknown>; take: number }) => {
+    preferenceWheres.push(args.where);
+    const filters = userFiltersIn(args.where);
+    return queueOrder
+      .filter((userId) => filters.every((filter) => matchesUser(filter, users.get(userId)!)))
+      .slice(0, args.take)
+      .map(preferenceFor);
+  });
+  stub(t, prisma.jobDiscoveryPreference, "update", async ({ where }: { where: { userId: string } }) => {
+    searchedPreferences.push(where.userId);
+    return {};
+  });
+  stub(t, prisma.jobSource, "findMany", async (args: { where: Record<string, unknown>; take?: number }) => {
+    // Followed boards for one person's preference discovery: none here.
+    if (typeof args.where.userId === "string") return [];
+    sourceWheres.push(args.where);
+    const filters = userFiltersIn(args.where);
+    return sourcesFor
+      .filter((source) => filters.every((filter) => matchesUser(filter, users.get(source.userId)!)))
+      .slice(0, args.take);
+  });
+  stub(t, prisma.jobSource, "findFirst", async () => null);
+  stub(t, prisma.jobSource, "create", async ({ data }: { data: Partial<JobSource> }) => ({ ...cronSource(`directory-${data.userId}`, data.userId ?? "user"), ...data }));
+  stub(t, prisma.jobSource, "updateMany", async ({ where }: { where: { id: string } }) => { claimed.push(where.id); return { count: 1 }; });
+  stub(t, prisma.jobSource, "update", async ({ where }: { where: { id: string } }) => ({ id: where.id }));
+  for (const type of ["GREENHOUSE", "LEVER", "ASHBY"] as const) stub(t, getJobSourceProvider(type), "searchJobs", async () => []);
+  stub(t, prisma.jobPosting, "findMany", async () => []);
+  stub(t, prisma.jobPosting, "updateMany", async () => ({ count: 0 }));
+  stub(t, prisma.jobPosting, "upsert", async ({ create }: { create: { jobSourceId: string; userId: string } }) => posting(create.jobSourceId, create.userId));
+  stub(t, prisma.aISettings, "upsert", async () => ({
+    id: "settings-1",
+    userId: "user",
+    monthlyBudgetCents: 500,
+    automationBudgetCents: 150,
+    maxAnalysesPerSync: 5,
+    aiDiscoveryEnabled: true,
+    modelOverride: null,
+    createdAt: new Date("2026-01-01T00:00:00.000Z"),
+    updatedAt: new Date("2026-01-01T00:00:00.000Z")
+  } satisfies AISettings));
+  stub(t, prisma.resume, "findFirst", async () => null);
+  stub(t, prisma.userProfile, "findUnique", async () => null);
+  stub(t, prisma.auditLog, "create", async () => ({ id: "audit-1" }));
+
+  const { GET } = await import("@/app/api/cron/job-discovery/route");
+  const response = await GET(new NextRequest("http://localhost/api/cron/job-discovery", {
+    headers: { authorization: "Bearer synthetic-cron-secret" }
+  }));
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.failed, 0);
+
+  // Both queues carry the same filter, inside AND, with nothing else on `user` at the top.
+  const expected = {
+    OR: [
+      { testerProgress: { is: null } },
+      { testerProgress: { is: { finishedAt: null } } },
+      { email: { in: ["owner@example.test"], mode: "insensitive" } }
+    ]
+  };
+  assert.deepEqual(preferenceWheres, [{ AND: [{ user: expected }] }]);
+  assert.equal(sourceWheres.length, 1);
+  assert.equal("user" in sourceWheres[0], false);
+  assert.deepEqual(userFiltersIn(sourceWheres[0]), [expected]);
+
+  // 30 finished testers are more than the preference phase's 25 and the source phase's 10, yet
+  // everyone else is still searched.
+  assert.deepEqual(result.preferenceResults.map((entry: { userId: string; status: string }) => [entry.userId, entry.status]), [
+    ["owner", "success"],
+    ["fresh-user", "success"],
+    ["feedback-user", "success"]
+  ]);
+  assert.deepEqual(searchedPreferences, ["owner", "fresh-user", "feedback-user"]);
+  assert.deepEqual(result.results.map((entry: { sourceId: string; status: string }) => [entry.sourceId, entry.status]), [
+    ["source-owner", "success"],
+    ["source-fresh-user", "success"],
+    ["source-feedback-user", "success"]
+  ]);
+  assert.deepEqual(claimed, ["source-owner", "source-fresh-user", "source-feedback-user"]);
+});
+
+test("with the tester limit off, the cron's queues carry no tester filter", async (t) => {
+  setEnv(t, { TESTER_LIMIT_ENABLED: "false", TESTER_LIMIT_EXEMPT_EMAILS: "owner@example.test" });
+  const { testerSearchQueueUserWhere } = await import("@/lib/tester-limit/service");
+  assert.equal(testerSearchQueueUserWhere(), null);
+  assert.deepEqual(testerSearchQueueUserWhere({ TESTER_LIMIT_EXEMPT_EMAILS: "" }), {
+    OR: [{ testerProgress: { is: null } }, { testerProgress: { is: { finishedAt: null } } }]
+  });
+});

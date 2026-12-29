@@ -1,9 +1,10 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 
 import { PublicApiError } from "@/lib/api-errors";
+import { captureException } from "@/lib/monitoring/logger";
 import { appliedApplicationWhere, notAppliedApplicationWhere } from "@/lib/onboarding";
 import { prisma } from "@/lib/prisma";
-import { isTesterLimitExempt, readTesterLimitConfig } from "@/lib/tester-limit/config";
+import { getTesterLimitExemptEmails, isTesterLimitExempt, readTesterLimitConfig } from "@/lib/tester-limit/config";
 import type { TesterFeedbackAnswers } from "@/lib/tester-limit/questions";
 import {
   TESTER_LIMIT_REACHED,
@@ -16,9 +17,12 @@ import {
 
 /**
  * The tester limit, read from the database. Every check goes through loadTesterLimitState, which
- * counts applications with appliedApplicationWhere (lib/onboarding.ts), the same definition the
- * onboarding checklist uses. Nothing here writes on an ordinary page view: the only write is the
- * one-time finishedAt record, made the first time someone is seen at the limit.
+ * counts applications with testerCountedApplicationWhere: an application the person made
+ * (appliedApplicationWhere, lib/onboarding.ts) or one with a run that reached preparing, so
+ * cancelling a prepared application instead of confirming it still uses one up. The onboarding
+ * checklist keeps appliedApplicationWhere alone. Nothing here writes on an ordinary page view:
+ * the only write is the one-time finishedAt record, made the first time someone is seen at the
+ * limit, and a failure there is reported, never shown to the person.
  */
 
 type TesterLimitPrisma = Pick<PrismaClient, "user" | "application" | "applicationRun" | "testerProgress">;
@@ -42,15 +46,49 @@ function isUniqueConstraintError(error: unknown) {
   return Boolean(error) && typeof error === "object" && (error as { code?: unknown }).code === "P2002";
 }
 
-export function countTesterApplications(userId: string, client: Pick<PrismaClient, "application"> = prisma) {
-  return client.application.count({ where: appliedApplicationWhere(userId) });
+const runReachedPreparing: Prisma.ApplicationRunWhereInput = { firstPreparingAt: { not: null } };
+
+/**
+ * The tester count: an application counts once it is applied (appliedApplicationWhere) or once
+ * any of its runs reached preparing (firstPreparingAt set, which is never cleared, not even by a
+ * cancel). The limit, the progress line and finishedAt all read this one count.
+ */
+export function testerCountedApplicationWhere(userId: string): Prisma.ApplicationWhereInput {
+  return { userId, OR: [appliedApplicationWhere(userId), { applicationRuns: { some: runReachedPreparing } }] };
 }
 
-/** Applications not yet counted that have a run under way (activeRunKey is cleared when a run ends). */
+/** Applications not yet counted that have a run under way: the opposite of the count, with an active run. */
+export function testerInProgressApplicationWhere(userId: string): Prisma.ApplicationWhereInput {
+  return {
+    ...notAppliedApplicationWhere(userId),
+    // activeRunKey is cleared when a run ends; a run that reached preparing is counted already.
+    applicationRuns: { some: { activeRunKey: { not: null } }, none: runReachedPreparing }
+  };
+}
+
+export function countTesterApplications(userId: string, client: Pick<PrismaClient, "application"> = prisma) {
+  return client.application.count({ where: testerCountedApplicationWhere(userId) });
+}
+
 function countApplicationsInProgress(userId: string, client: Pick<PrismaClient, "application">) {
-  return client.application.count({
-    where: { ...notAppliedApplicationWhere(userId), applicationRuns: { some: { activeRunKey: { not: null } } } }
-  });
+  return client.application.count({ where: testerInProgressApplicationWhere(userId) });
+}
+
+/**
+ * For the background search queues (the cron): leaves out people recorded as finished, so they
+ * don't hold the front of a queue run after run. Exempt emails stay in. Null when the limit is
+ * off. Someone at the limit with no finishedAt yet stays in, and the per-person check records it.
+ */
+export function testerSearchQueueUserWhere(env: Record<string, string | undefined> = process.env): Prisma.UserWhereInput | null {
+  if (!readTesterLimitConfig(env).enabled) return null;
+  const exemptEmails = getTesterLimitExemptEmails(env);
+  return {
+    OR: [
+      { testerProgress: { is: null } },
+      { testerProgress: { is: { finishedAt: null } } },
+      ...(exemptEmails.length > 0 ? [{ email: { in: exemptEmails, mode: "insensitive" as const } }] : [])
+    ]
+  };
 }
 
 /** Records, once, when a tester finished. Only rows with no finishedAt are touched. */
@@ -99,15 +137,22 @@ export async function loadTesterLimitState(
   ]);
   const state = resolveTesterLimitState({ ...facts, exempt: false, applied, inProgress });
   if (state.recordFinish) {
-    await recordTesterFinished(client, userId, (options.now ?? (() => new Date()))(), progress !== null);
+    try {
+      await recordTesterFinished(client, userId, (options.now ?? (() => new Date()))(), progress !== null);
+    } catch (error) {
+      // Pages and searches call this; a failed record must not fail them. The next visit tries again.
+      captureException(error, { source: "tester-limit.record-finished", userId });
+    }
   }
   return state;
 }
 
 /**
  * Before a new application run is created (POST /api/application-runs). A replay of a create
- * request already made, and a new run for an application that already had one (Prepare again
- * after cancelling an out-of-date run), aren't new applications, so they always go ahead.
+ * request already made, and a new run for an application already counted (applied, or a run
+ * that reached preparing: Prepare again after cancelling an out-of-date run), aren't new
+ * applications, so they always go ahead. Anything else, including an application whose earlier
+ * runs were cancelled before preparing, goes through the limit.
  */
 export async function assertTesterCanStartApplication(
   userId: string,
@@ -122,11 +167,11 @@ export async function assertTesterCanStartApplication(
     select: { id: true }
   });
   if (replay) return;
-  const earlierRun = await client.applicationRun.findFirst({
-    where: { userId, applicationId: input.applicationId },
+  const alreadyCounted = await client.application.findFirst({
+    where: { id: input.applicationId, ...testerCountedApplicationWhere(userId) },
     select: { id: true }
   });
-  if (earlierRun) return;
+  if (alreadyCounted) return;
 
   const state = await loadTesterLimitState(userId, { ...options, includeInProgress: true });
   if (state.startBlockedBy) {
@@ -173,7 +218,10 @@ export async function saveTesterFeedback(
 
   const now = (options.now ?? (() => new Date()))();
   const existing = await client.testerProgress.findUnique({ where: { userId }, select: { feedbackSubmittedAt: true } });
-  const feedbackAnswers = answers as Prisma.InputJsonObject;
+  // Json can't hold undefined: an empty optional box is left out rather than saved.
+  const feedbackAnswers = Object.fromEntries(
+    Object.entries(answers).filter(([, value]) => value !== undefined)
+  ) as Prisma.InputJsonObject;
   const saved = await client.testerProgress.upsert({
     where: { userId },
     create: { userId, feedbackAnswers, feedbackSubmittedAt: now },
