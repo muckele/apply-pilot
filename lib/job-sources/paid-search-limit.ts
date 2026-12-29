@@ -21,17 +21,23 @@ export const THEIRSTACK_MAX_DAILY_JOBS_PER_SEARCH = 50;
  * How many paid searches a day can make, for one person and for everyone together, counted on
  * Pacific days. Every paid search counts: the daily search (up to three a day: the first visit, then
  * a changed job list), Sync on a job source and its Test button. One daily search is one TheirStack
- * search and up to three Google Jobs searches, so the per-person limits leave one spare for Sync or Test. Each can be set lower or higher with its environment
- * setting, and 0 turns that source's paid searches off.
+ * search and up to three Google Jobs searches, so the per-person limits leave one spare for Sync or Test.
+ *
+ * The totals keep a day to about $30 for everyone at the entry list prices (TheirStack about $12.67
+ * for 1,000 job credits, SerpApi about $25 for 1,000 searches): 65 TheirStack searches of at most
+ * 30 jobs is about $24.70, and 195 Google Jobs searches is about $4.88, about $29.58 in all. That
+ * covers 21 people using all three daily searches, or 16 who also use their spare Sync or Test.
+ * Each can be set lower or higher with its environment setting, and 0 turns that source's paid
+ * searches off.
  */
 const dailyLimits: Record<PaidSearchType, { perPerson: [string, number]; total: [string, number] }> = {
   THEIRSTACK: {
     perPerson: ["THEIRSTACK_DAILY_SEARCHES_PER_PERSON", 4],
-    total: ["THEIRSTACK_DAILY_SEARCHES_TOTAL", 100]
+    total: ["THEIRSTACK_DAILY_SEARCHES_TOTAL", 65]
   },
   SERPAPI: {
     perPerson: ["SERPAPI_DAILY_SEARCHES_PER_PERSON", 10],
-    total: ["SERPAPI_DAILY_SEARCHES_TOTAL", 300]
+    total: ["SERPAPI_DAILY_SEARCHES_TOTAL", 195]
   }
 };
 

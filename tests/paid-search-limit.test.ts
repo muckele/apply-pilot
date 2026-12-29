@@ -101,10 +101,10 @@ function setup(t: TestContext, env: Record<string, string | undefined> = {}) {
 
 const SIXTEEN_TITLES = Array.from({ length: 16 }, (_, index) => `Engineer ${index + 1}`);
 
-test("the defaults fit three daily searches a person, one spare each, for about 30 people", (t) => {
+test("the defaults keep a day to about $30: three daily searches for 21 people, or 16 with a spare each", (t) => {
   setup(t);
-  assert.deepEqual(paidSearchDailyLimits("THEIRSTACK"), { perPerson: 4, total: 100 });
-  assert.deepEqual(paidSearchDailyLimits("SERPAPI"), { perPerson: 10, total: 300 });
+  assert.deepEqual(paidSearchDailyLimits("THEIRSTACK"), { perPerson: 4, total: 65 });
+  assert.deepEqual(paidSearchDailyLimits("SERPAPI"), { perPerson: 10, total: 195 });
 });
 
 test("a discovery run with the paid sources, again and again, stops at the day's limit, and says why once", async (t) => {
