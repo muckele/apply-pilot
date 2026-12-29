@@ -85,7 +85,12 @@ export async function listUnsentTesterNudges(options: {
       limit: state.limit,
       daysLeft: state.deadline?.daysLeft ?? 0,
       link,
-      freeMonth: config.freeMonthOffer
+      freeMonth: config.freeMonthOffer,
+      // Mention the feedback unlock only while it is still ahead for this tester.
+      feedbackAfter:
+        state.status === "open" && state.feedbackAfter !== null && !state.feedbackSubmitted && state.used < state.feedbackAfter
+          ? state.feedbackAfter
+          : null
     });
     entries.push({
       id: row.id,

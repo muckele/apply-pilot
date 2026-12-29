@@ -16,6 +16,11 @@ export type TesterMessageInput = {
   /** The Jobs page link, for the nudges. */
   link?: string;
   freeMonth: boolean;
+  /**
+   * Applications before the feedback form unlocks the rest, when that is still ahead for this
+   * tester (form not yet sent and fewer applications than this); otherwise null or left out.
+   */
+  feedbackAfter?: number | null;
 };
 
 export type TesterNudgeMessage = { subject: string; body: string };
@@ -60,11 +65,15 @@ function linkParagraphs(input: TesterMessageInput, linkLine: string) {
 
 /** One week in, for a tester under the halfway mark. */
 export function oneWeekNudge(input: TesterMessageInput): TesterNudgeMessage {
+  const unlock =
+    input.feedbackAfter && input.feedbackAfter < input.limit && usedOf(input) < input.feedbackAfter
+      ? ` After your first ${input.feedbackAfter}, a two-minute feedback form unlocks the last ${input.limit - input.feedbackAfter}.`
+      : "";
   return {
     subject: "You're one week into testing Apply Pilot",
     body: [
       `Hi ${greetingName(input.firstName)},`,
-      `Thanks for testing Apply Pilot. You've done ${usedOf(input)} of ${input.limit} applications, and you have ${daysLeftPhrase(input.daysLeft)}. Every application you try helps me make it better.`,
+      `Thanks for testing Apply Pilot. You've done ${usedOf(input)} of ${input.limit} applications, and you have ${daysLeftPhrase(input.daysLeft)}.${unlock} Every application you try helps me make it better.`,
       ...linkParagraphs(input, "Pick up where you left off:"),
       "Mathew"
     ].join("\n\n")
@@ -74,10 +83,10 @@ export function oneWeekNudge(input: TesterMessageInput): TesterNudgeMessage {
 /** Two days away. */
 export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage {
   return {
-    subject: "New jobs are waiting for you in Apply Pilot",
+    subject: "Your Apply Pilot job list is ready when you are",
     body: [
       `Hi ${greetingName(input.firstName)},`,
-      `New jobs that match your list are waiting for you. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, and a few minutes today keeps you moving.`,
+      `Open Apply Pilot when you're ready, and it will look for fresh jobs that match your list. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, and a few minutes today keeps you moving.`,
       ...linkParagraphs(input, "Here's your list:"),
       "Thanks for helping me test it.\nMathew"
     ].join("\n\n")

@@ -642,9 +642,17 @@ test("a failing nudge phase can't break the cron: the searches' result stands an
 // The list script
 // ---------------------------------------------------------------------------------------------
 
-function listDatabase() {
+type ListRow = {
+  id: string;
+  userId: string;
+  kind: string;
+  dueOn: string;
+  user: { email: string; name: string | null; createdAt: Date; testerProgress: { feedbackSubmittedAt: Date | null } | null };
+};
+
+function listDatabase(customRows?: ListRow[]) {
   const updates: unknown[] = [];
-  const rows = [
+  const rows: ListRow[] = customRows ?? [
     {
       id: "nudge-1",
       userId: "user-1",
@@ -682,12 +690,30 @@ test("the nudge list prints each unsent nudge with email, first name and the ful
   assert.deepEqual(database.updates, []);
   assert.match(output, /^2 unsent tester nudges\./);
   assert.ok(output.includes("To: sam@example.test\nFirst name: Sam\n"));
-  assert.ok(output.includes(`Subject: New jobs are waiting for you in Apply Pilot\n\n${quietTwoDaysNudge({
+  assert.ok(output.includes(`Subject: Your Apply Pilot job list is ready when you are\n\n${quietTwoDaysNudge({
     firstName: "Sam", used: 6, limit: 20, daysLeft: 10, link: "https://apply.example.test/jobs", freeMonth: true
   }).body}`));
-  // Lee has no name and their time is over: "there", and a note.
+  // Lee has no name and their time is over: "there", and a note, and no word of unlocking more.
   assert.ok(output.includes("Hi there,"));
   assert.match(output, /Note: this tester has since finished or their testing time is over/);
+  assert.ok(!output.includes("feedback form"));
+});
+
+test("the one-week nudge mentions the feedback unlock only while it is still ahead", async () => {
+  const week = (feedbackSubmittedAt: Date | null): ListRow[] => [
+    {
+      id: "nudge-3",
+      userId: "user-3",
+      kind: "ONE_WEEK",
+      dueOn: "2026-12-29",
+      user: { email: "kim@example.test", name: "Kim Lo", createdAt: daysAgo(7), testerProgress: { feedbackSubmittedAt } }
+    }
+  ];
+  const ahead = await runTesterNudgeList([], { prismaClient: listDatabase(week(null)).client, env: LIST_ENV, now: NOW });
+  assert.ok(ahead.output.includes("You've done 2 of 20 applications, and you have 7 days left. After your first 10, a two-minute feedback form unlocks the last 10."));
+  const sent = await runTesterNudgeList([], { prismaClient: listDatabase(week(daysAgo(1))).client, env: LIST_ENV, now: NOW });
+  assert.ok(sent.output.includes("You've done 2 of 20 applications, and you have 7 days left. Every application"));
+  assert.ok(!sent.output.includes("feedback form"));
 });
 
 test("the nudge list marks nudges sent only with both --mark-sent and --apply", async () => {
@@ -807,12 +833,21 @@ test("the one-week email, word for word", () => {
     oneWeekNudge({ ...MESSAGE, firstName: null, freeMonth: true }).body,
     `Hi there,\n\nThanks for testing Apply Pilot. You've done 6 of 20 applications, and you have 8 days left. Every application you try helps me make it better.\n\n${FREE}\n\nPick up where you left off: https://apply.example.test/jobs\n\nMathew`
   );
+  // While the feedback unlock is still ahead, the email says so.
+  assert.equal(
+    oneWeekNudge({ ...MESSAGE, feedbackAfter: 10 }).body,
+    "Hi Sam,\n\nThanks for testing Apply Pilot. You've done 6 of 20 applications, and you have 8 days left. After your first 10, a two-minute feedback form unlocks the last 10. Every application you try helps me make it better.\n\nPick up where you left off: https://apply.example.test/jobs\n\nMathew"
+  );
+  // Not once they reached it, and not when the form is off.
+  assert.ok(!oneWeekNudge({ ...MESSAGE, used: 10, feedbackAfter: 10 }).body.includes("feedback form"));
+  assert.ok(!oneWeekNudge({ ...MESSAGE, feedbackAfter: null }).body.includes("feedback form"));
+  assert.ok(!oneWeekNudge({ ...MESSAGE, feedbackAfter: 20 }).body.includes("feedback form"));
 });
 
 test("the 2-day email, word for word", () => {
   assert.deepEqual(quietTwoDaysNudge(MESSAGE), {
-    subject: "New jobs are waiting for you in Apply Pilot",
-    body: "Hi Sam,\n\nNew jobs that match your list are waiting for you. You've done 6 of 20 applications, with 8 days left, and a few minutes today keeps you moving.\n\nHere's your list: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
+    subject: "Your Apply Pilot job list is ready when you are",
+    body: "Hi Sam,\n\nOpen Apply Pilot when you're ready, and it will look for fresh jobs that match your list. You've done 6 of 20 applications, with 8 days left, and a few minutes today keeps you moving.\n\nHere's your list: https://apply.example.test/jobs\n\nThanks for helping me test it.\nMathew"
   });
   assert.match(quietTwoDaysNudge({ ...MESSAGE, daysLeft: 1 }).body, /with 1 day left, and/);
   assert.match(quietTwoDaysNudge({ ...MESSAGE, daysLeft: 0 }).body, /with today left, and/);
