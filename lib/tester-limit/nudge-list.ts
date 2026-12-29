@@ -126,8 +126,13 @@ export type TesterNudgeListResult = { output: string; marked: number };
 
 /**
  * The whole command: prints the list, and only with both --mark-sent and --apply marks the
- * printed nudges sent (only those still unsent, so a second run changes nothing).
+ * printed nudges sent: only those still unsent and still worth sending (not for someone who has
+ * since finished or run out of time), so a second run changes nothing.
  */
+function skippedNote(skipped: number) {
+  return skipped > 0 ? ` ${skipped} left unsent, because that tester has since finished or their testing time is over.` : "";
+}
+
 export async function runTesterNudgeList(
   argv: readonly string[],
   options: { prismaClient: NudgeListPrisma; env?: Record<string, string | undefined>; now?: Date }
@@ -138,15 +143,16 @@ export async function runTesterNudgeList(
   let output = formatTesterNudgeList(entries, { linkConfigured: testerJobsLink(env) !== null });
   const markSent = argv.includes("--mark-sent");
   const apply = argv.includes("--apply");
-  if (!markSent || entries.length === 0) return { output, marked: 0 };
+  const toMark = entries.filter((entry) => entry.stillApplies);
+  if (!markSent || toMark.length === 0) return { output, marked: 0 };
   if (!apply) {
-    output += `\nDry run: nothing was changed. Add --apply to mark these ${entries.length} as sent.\n`;
+    output += `\nDry run: nothing was changed. Add --apply to mark ${toMark.length} as sent.${skippedNote(entries.length - toMark.length)}\n`;
     return { output, marked: 0 };
   }
   const result = await options.prismaClient.testerNudge.updateMany({
-    where: { id: { in: entries.map((entry) => entry.id) }, sentAt: null },
+    where: { id: { in: toMark.map((entry) => entry.id) }, sentAt: null },
     data: { sentAt: now }
   });
-  output += `\nMarked ${result.count} as sent.\n`;
+  output += `\nMarked ${result.count} as sent.${skippedNote(entries.length - toMark.length)}\n`;
   return { output, marked: result.count };
 }

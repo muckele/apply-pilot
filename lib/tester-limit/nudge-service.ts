@@ -61,7 +61,8 @@ export async function recordDueTesterNudges(options: TesterNudgePhaseOptions = {
         email: true,
         createdAt: true,
         testerProgress: { select: { feedbackSubmittedAt: true, finishedAt: true, invitedAt: true, lastSeenAt: true } },
-        testerNudges: { select: { kind: true, dueOn: true, dedupeKey: true } }
+        testerNudges: { select: { kind: true, dueOn: true, dedupeKey: true } },
+        applications: { select: { updatedAt: true }, orderBy: { updatedAt: "desc" }, take: 1 }
       },
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: MAX_TESTER_NUDGE_USERS_PER_RUN
@@ -90,6 +91,7 @@ export async function recordDueTesterNudges(options: TesterNudgePhaseOptions = {
           state,
           now,
           lastSeenAt: user.testerProgress?.lastSeenAt ?? null,
+          lastActivityAt: user.applications?.[0]?.updatedAt ?? null,
           recorded: user.testerNudges
         });
         if (!due) continue;

@@ -16,7 +16,9 @@ import type { TesterDeadline, TesterLimitState } from "@/lib/tester-limit/state"
  * - Nobody who finished, is exempt (or the limit is off), or whose deadline passed gets a nudge.
  * - ONE_WEEK: on or after Pacific day 7 from the start date, while under the feedback step's count
  *   (10), once ever.
- * - QUIET_2_DAYS: 2 full days (48 hours) away, counted from lastSeenAt, else the start date.
+ * - QUIET_2_DAYS: 2 full days (48 hours) away, counted from the latest of lastSeenAt, the start date
+ *   and their latest application change (so testers from before lastSeenAt existed aren't nudged
+ *   by mistake, and a newer invite date starts a new stretch).
  * - QUIET_5_DAYS: 5 full days away in the same stretch, only after that stretch's 2-day nudge.
  *   Then nothing more for that stretch; a newer lastSeenAt starts a new stretch.
  * - At most one nudge a day; the rules are tried in order, so ONE_WEEK wins a tie and the quiet
@@ -55,6 +57,8 @@ export type TesterNudgeFacts = {
   state: TesterLimitState;
   now: Date;
   lastSeenAt: Date | null;
+  /** Their latest application change, if any: activity from before lastSeenAt was recorded. */
+  lastActivityAt?: Date | null;
   recorded: readonly RecordedTesterNudge[];
 };
 
@@ -122,7 +126,10 @@ export function decideTesterNudge(facts: TesterNudgeFacts): DueTesterNudge | nul
   }, null);
   const quietAllowed = lastNudgeDay === null || today - lastNudgeDay >= TESTER_QUIET_GAP_DAYS;
 
-  const awayFrom = facts.lastSeenAt ?? deadline.startedAt;
+  const awayFrom = [facts.lastSeenAt, facts.lastActivityAt, deadline.startedAt].reduce<Date>(
+    (latest, date) => (date && date.getTime() > latest.getTime() ? date : latest),
+    deadline.startedAt
+  );
   const context: NudgeContext = {
     state,
     deadline,

@@ -379,15 +379,28 @@ function nudge(kind: string, dueOn: string, awayFrom?: Date): RecordedTesterNudg
   return { kind, dueOn, dedupeKey: awayFrom ? quietNudgeDedupeKey(kind as never, awayFrom) : kind };
 }
 
-function decide(options: Parameters<typeof testerState>[0] & { lastSeenAt?: Date | null; recorded?: RecordedTesterNudge[] } = {}) {
+function decide(
+  options: Parameters<typeof testerState>[0] & { lastSeenAt?: Date | null; lastActivityAt?: Date | null; recorded?: RecordedTesterNudge[] } = {}
+) {
   const now = options.now ?? NOW;
   return decideTesterNudge({
     state: testerState(options),
     now,
     lastSeenAt: options.lastSeenAt === undefined ? new Date(now.getTime() - HOUR) : options.lastSeenAt,
+    lastActivityAt: options.lastActivityAt ?? null,
     recorded: options.recorded ?? []
   });
 }
+
+test("quiet time counts from the latest of last visit, application change and start date", () => {
+  // Signed up 4 days ago, no last visit recorded yet (from before this was built), applied yesterday.
+  assert.equal(decide({ applied: 2, startedDaysAgo: 4, lastSeenAt: null, lastActivityAt: daysAgo(1) }), null);
+  const fromActivity = decide({ applied: 2, startedDaysAgo: 4, lastSeenAt: null, lastActivityAt: daysAgo(3) });
+  assert.equal(fromActivity?.kind, "QUIET_2_DAYS");
+  assert.equal(fromActivity?.awayFrom?.toISOString(), daysAgo(3).toISOString());
+  // A last visit older than a newer start date (a re-invite) counts from the start date.
+  assert.equal(decide({ applied: 0, startedDaysAgo: 1, lastSeenAt: daysAgo(6) }), null);
+});
 
 const AWAY_3_DAYS = daysAgo(3);
 
@@ -556,7 +569,8 @@ test("the nudge phase records due nudges only (no sentAt), skipping exempt and u
       email: true,
       createdAt: true,
       testerProgress: { select: { feedbackSubmittedAt: true, finishedAt: true, invitedAt: true, lastSeenAt: true } },
-      testerNudges: { select: { kind: true, dueOn: true, dedupeKey: true } }
+      testerNudges: { select: { kind: true, dueOn: true, dedupeKey: true } },
+      applications: { select: { updatedAt: true }, orderBy: { updatedAt: "desc" }, take: 1 }
     },
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
     take: 200
@@ -652,7 +666,7 @@ function listDatabase() {
         assert.deepEqual(args.where, { sentAt: null });
         return rows;
       },
-      async updateMany(args: unknown) { updates.push(args); return { count: 2 }; }
+      async updateMany(args: { where: { id: { in: string[] } } }) { updates.push(args); return { count: args.where.id.in.length }; }
     },
     application: { async count(args: { where: { userId: string } }) { return args.where.userId === "user-1" ? 6 : 2; } }
   };
@@ -682,13 +696,14 @@ test("the nudge list marks nudges sent only with both --mark-sent and --apply", 
     const { output, marked } = await runTesterNudgeList(argv, { prismaClient: database.client, env: LIST_ENV, now: NOW });
     assert.equal(marked, 0);
     assert.deepEqual(database.updates, [], argv.join(" "));
-    if (argv[0] === "--mark-sent") assert.match(output, /Dry run: nothing was changed\. Add --apply to mark these 2 as sent\./);
+    if (argv[0] === "--mark-sent") assert.match(output, /Dry run: nothing was changed\. Add --apply to mark 1 as sent\. 1 left unsent, because that tester has since finished or their testing time is over\./);
   }
   const database = listDatabase();
   const { output, marked } = await runTesterNudgeList(["--mark-sent", "--apply"], { prismaClient: database.client, env: LIST_ENV, now: NOW });
-  assert.equal(marked, 2);
-  assert.deepEqual(database.updates, [{ where: { id: { in: ["nudge-1", "nudge-2"] }, sentAt: null }, data: { sentAt: NOW } }]);
-  assert.match(output, /Marked 2 as sent\./);
+  // Only the nudge that still applies is marked; the one for a tester who is done stays unsent.
+  assert.equal(marked, 1);
+  assert.deepEqual(database.updates, [{ where: { id: { in: ["nudge-1"] }, sentAt: null }, data: { sentAt: NOW } }]);
+  assert.match(output, /Marked 1 as sent\. 1 left unsent/);
 });
 
 test("the list script and its npm script are wired, and the script only calls the list command", () => {
