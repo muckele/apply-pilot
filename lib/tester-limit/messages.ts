@@ -16,11 +16,12 @@ export type TesterMessageInput = {
   /** The Jobs page link, for the nudges. */
   link?: string;
   freeMonth: boolean;
-  /** Whether the tester has jobs on their list now; the 5-day nudge only mentions them if so. */
+  /** Whether the tester has jobs on their list now; the 5-day nudge's subject only mentions them if so. */
   hasJobs?: boolean;
   /**
-   * Applications before the feedback form unlocks the rest, when that is still ahead for this
-   * tester (form not yet sent and fewer applications than this); otherwise null or left out.
+   * Applications before the feedback form unlocks the rest, while that form is still to be sent
+   * (testing open, form not sent); otherwise null or left out. Below it, the wording counts down to
+   * the unlock; at or past it, the wording points to the form.
    */
   feedbackAfter?: number | null;
 };
@@ -53,13 +54,68 @@ function usedOf(input: Pick<TesterMessageInput, "used" | "limit">) {
   return Math.min(Math.max(0, input.used), input.limit);
 }
 
-/** The progress line on the Jobs page, with the free-month line after it when the offer is on. */
-export function testerProgressMessage(input: TesterMessageInput) {
-  // "Nice work." only once there is work to praise.
-  const cheer = usedOf(input) > 0 ? "Nice work." : "Start whenever you're ready.";
-  const line = `You've done ${usedOf(input)} of ${input.limit} test applications, with ${daysLeftPhrase(input.daysLeft)}. ${cheer}`;
+/** The feedback form's place in this tester's count: ahead, waiting now, or not in play. */
+function feedbackStep(input: Pick<TesterMessageInput, "used" | "limit" | "feedbackAfter">) {
+  const after = input.feedbackAfter;
+  if (!after || after <= 0 || after >= input.limit) return { kind: "none" as const };
+  const used = usedOf(input);
+  if (used < after) return { kind: "ahead" as const, more: after - used, unlocks: input.limit - after };
+  // Past the unlock (a started one finished), the form unlocks what is left, not the full share.
+  const unlocks = input.limit - used;
+  // "Halfway" only when the count sits exactly at the halfway unlock (a started one can finish past it).
+  return { kind: "waiting" as const, unlocks, halfway: after * 2 === input.limit && used === after };
+}
+
+/** "the last 10", or "your last application" when only one is left. */
+function lastPhrase(count: number) {
+  return count === 1 ? "your last application" : `the last ${count}`;
+}
+
+/**
+ * The line after the count that points to what comes next, for a tester with at least one done:
+ * "4 more and a two-minute feedback form unlock the last 10.", "You're halfway there! The two-minute
+ * feedback form unlocks the last 10." or "Only 6 to go." Null at 0 or once all are done.
+ */
+export function testerNextStepLine(input: Pick<TesterMessageInput, "used" | "limit" | "feedbackAfter">) {
+  const used = usedOf(input);
+  if (used <= 0 || used >= input.limit) return null;
+  const step = feedbackStep(input);
+  if (step.kind === "ahead") return `${step.more} more and a two-minute feedback form unlock ${lastPhrase(step.unlocks)}.`;
+  if (step.kind === "waiting") {
+    return `${step.halfway ? "You're halfway there! " : ""}The two-minute feedback form unlocks ${lastPhrase(step.unlocks)}.`;
+  }
+  return `Only ${input.limit - used} to go.`;
+}
+
+function withFreeMonth(input: TesterMessageInput, line: string) {
   const freeMonth = testerFreeMonthLine(input);
   return freeMonth ? `${line} ${freeMonth}` : line;
+}
+
+/** The progress line on the Jobs page, with the free-month line after it when the offer is on. */
+export function testerProgressMessage(input: TesterMessageInput) {
+  const used = usedOf(input);
+  const count = `${used} of ${input.limit}`;
+  const days = daysLeftPhrase(input.daysLeft);
+  if (used === 0) {
+    return withFreeMonth(input, `${count} done, with ${days}. Your first application is the big step, so start whenever you're ready.`);
+  }
+  const step = feedbackStep(input);
+  if (step.kind === "waiting" && used < input.limit) {
+    return withFreeMonth(
+      input,
+      `${step.halfway ? "You're halfway there! " : ""}${count} done, with ${days}. Answer the two-minute feedback form to unlock ${lastPhrase(step.unlocks)}.`
+    );
+  }
+  if (used === 1 && input.limit > 1) {
+    return withFreeMonth(input, `Nice, your first application is done. You're rolling! ${count}, with ${days}.`);
+  }
+  if (used >= input.limit) return withFreeMonth(input, `${count} done, with ${days}.`);
+  if (step.kind === "ahead") {
+    return withFreeMonth(input, `${count} done, with ${days}. ${testerNextStepLine(input)}`);
+  }
+  const left = input.limit - used;
+  return withFreeMonth(input, `${count} done, with ${days}. ${left === 1 ? "Just 1 to go!" : `Only ${left} to go.`}`);
 }
 
 function linkParagraphs(input: TesterMessageInput, linkLine: string) {
@@ -67,17 +123,51 @@ function linkParagraphs(input: TesterMessageInput, linkLine: string) {
   return [...(freeMonth ? [freeMonth] : []), `${linkLine} ${input.link ?? ""}`.trimEnd()];
 }
 
-/** One week in, for a tester under the halfway mark. */
+function applicationsWord(count: number) {
+  return count === 1 ? "application" : "applications";
+}
+
+function joinSentences(...parts: (string | null)[]) {
+  return parts.filter((part): part is string => Boolean(part)).join(" ");
+}
+
+/** One week in, for a tester under the feedback mark. */
 export function oneWeekNudge(input: TesterMessageInput): TesterNudgeMessage {
-  const unlock =
-    input.feedbackAfter && input.feedbackAfter < input.limit && usedOf(input) < input.feedbackAfter
-      ? ` After your first ${input.feedbackAfter}, a two-minute feedback form unlocks the last ${input.limit - input.feedbackAfter}.`
-      : "";
+  const used = usedOf(input);
+  const days = daysLeftPhrase(input.daysLeft);
+  const step = feedbackStep(input);
+  const name = `Hi ${greetingName(input.firstName)},`;
+  if (used === 0) {
+    return {
+      subject: "One week into your Apply Pilot test",
+      body: [
+        name,
+        joinSentences(
+          `Thanks for joining the Apply Pilot test. You have ${days} to try your ${input.limit} test applications, and your first one is the best place to start.`,
+          step.kind === "ahead" ? `After ${input.feedbackAfter}, a two-minute feedback form unlocks ${lastPhrase(step.unlocks)}.` : null
+        ),
+        ...linkParagraphs(input, "Start here:"),
+        "Mathew"
+      ].join("\n\n")
+    };
+  }
+  const subject =
+    step.kind === "ahead"
+      ? `${used} ${applicationsWord(used)} down, ${step.more} to unlock ${lastPhrase(step.unlocks)}`
+      : `${used} ${applicationsWord(used)} down in your Apply Pilot test`;
+  const opening =
+    used === 1
+      ? "Your first application is done. Nice work, you're rolling!"
+      : `You've done ${used} of ${input.limit} applications so far. Nice work!`;
   return {
-    subject: "You're one week into testing Apply Pilot",
+    subject,
     body: [
-      `Hi ${greetingName(input.firstName)},`,
-      `Thanks for testing Apply Pilot. You've done ${usedOf(input)} of ${input.limit} applications, and you have ${daysLeftPhrase(input.daysLeft)}.${unlock} Every application you try helps me make it better.`,
+      name,
+      joinSentences(
+        opening,
+        testerNextStepLine(input),
+        `You have ${days}, and every application you try helps me make Apply Pilot better.`
+      ),
       ...linkParagraphs(input, "Pick up where you left off:"),
       "Mathew"
     ].join("\n\n")
@@ -86,30 +176,51 @@ export function oneWeekNudge(input: TesterMessageInput): TesterNudgeMessage {
 
 /** Two days away. */
 export function quietTwoDaysNudge(input: TesterMessageInput): TesterNudgeMessage {
+  const used = usedOf(input);
+  const days = daysLeftPhrase(input.daysLeft);
+  const name = `Hi ${greetingName(input.firstName)},`;
+  const ending = "Thanks for helping me test it.\nMathew";
+  if (used === 0) {
+    return {
+      subject: "Ready for your first Apply Pilot application?",
+      body: [
+        name,
+        `Your Apply Pilot test is ready when you are. Open it and it will look for fresh jobs that match your list, and your first application is the best place to start. You have ${days}.`,
+        ...linkParagraphs(input, "Here's your list:"),
+        ending
+      ].join("\n\n")
+    };
+  }
   return {
-    subject: "Your Apply Pilot job list is ready when you are",
+    subject: `You're ${used} of ${input.limit} in. Keep it rolling`,
     body: [
-      `Hi ${greetingName(input.firstName)},`,
-      `Open Apply Pilot when you're ready, and it will look for fresh jobs that match your list. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, and a few minutes ${input.daysLeft > 0 ? "today" : "now"} keeps you moving.`,
+      name,
+      joinSentences(
+        `You've already done ${used} of ${input.limit} applications. Nice work!`,
+        testerNextStepLine(input),
+        `Open Apply Pilot and it will look for fresh jobs that match your list. You have ${days}.`
+      ),
       ...linkParagraphs(input, "Here's your list:"),
-      "Thanks for helping me test it.\nMathew"
+      ending
     ].join("\n\n")
   };
 }
 
 /** Five days away, the last nudge for that stretch. */
 export function quietFiveDaysNudge(input: TesterMessageInput): TesterNudgeMessage {
+  const used = usedOf(input);
+  const days = daysLeftPhrase(input.daysLeft);
   return {
-    subject: input.hasJobs ? "Your Apply Pilot jobs are right where you left them" : "How is Apply Pilot working for you?",
+    subject: input.hasJobs ? "Pick up right where you left off" : "How is Apply Pilot working for you?",
     body: [
       `Hi ${greetingName(input.firstName)},`,
-      `I'd love to hear how Apply Pilot is working for you. You've done ${usedOf(input)} of ${input.limit} applications, with ${daysLeftPhrase(input.daysLeft)}, ${
-        input.hasJobs
-          ? "and the jobs on your list are right where you left them."
-          : usedOf(input) > 0
-            ? "and there's still time to try more."
-            : "and there's still time to give it a try."
-      }`,
+      used === 0
+        ? `I'd love to hear how Apply Pilot is working for you. You have ${days} to try your ${input.limit} test applications, and there's still time to give it a try.`
+        : joinSentences(
+            `I'd love to hear how Apply Pilot is working for you. You've done ${used} of ${input.limit} applications, and that progress is saved.`,
+            testerNextStepLine(input),
+            `You have ${days}.`
+          ),
       ...linkParagraphs(input, "Pick up here:"),
       "If something got in your way, just reply and tell me.\nMathew"
     ].join("\n\n")

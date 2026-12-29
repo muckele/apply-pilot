@@ -3,7 +3,7 @@ import type { PrismaClient } from "@prisma/client";
 import { isTesterLimitExempt, readTesterLimitConfig } from "@/lib/tester-limit/config";
 import { testerJobsLink, testerNudgeMessage } from "@/lib/tester-limit/nudges";
 import { countTesterApplications, isTesterTestingOver, testerStartDate } from "@/lib/tester-limit/service";
-import { resolveTesterLimitState } from "@/lib/tester-limit/state";
+import { resolveTesterLimitState, testerFeedbackStillAhead } from "@/lib/tester-limit/state";
 
 /**
  * npm run tester:nudges (scripts/list-tester-nudges.ts): prints every nudge the cron recorded and
@@ -92,11 +92,8 @@ export async function listUnsentTesterNudges(options: {
       daysLeft: state.deadline?.daysLeft ?? 0,
       link,
       freeMonth: config.freeMonthOffer,
-      // Mention the feedback unlock only while it is still ahead for this tester.
-      feedbackAfter:
-        state.status === "open" && state.feedbackAfter !== null && !state.feedbackSubmitted && state.used < state.feedbackAfter
-          ? state.feedbackAfter
-          : null
+      // Count down to the feedback unlock, or point to the form, only while it is still to send.
+      feedbackAfter: testerFeedbackStillAhead(state) ? state.feedbackAfter : null
     });
     entries.push({
       id: row.id,

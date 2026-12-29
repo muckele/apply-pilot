@@ -156,6 +156,11 @@ export function resolveTesterLimitState(facts: TesterLimitFacts): TesterLimitSta
   };
 }
 
+/** True while the feedback form is still to be sent and testing is open (before or at the unlock). */
+export function testerFeedbackStillAhead(state: Pick<TesterLimitState, "status" | "feedbackAfter" | "feedbackSubmitted">) {
+  return (state.status === "open" || state.status === "feedback_needed") && state.feedbackAfter !== null && !state.feedbackSubmitted;
+}
+
 /** "12 of 20 test applications used", or null when the limit doesn't apply. */
 export function testerProgressLine(state: TesterLimitState): string | null {
   if (!state.limited) return null;
@@ -163,8 +168,8 @@ export function testerProgressLine(state: TesterLimitState): string | null {
 }
 
 /**
- * The progress line as a full sentence: "You've done 12 of 20 test applications, with 5 days left.
- * Nice work." (lib/tester-limit/messages.ts), or, with no known start date, "12 of 20 test
+ * The progress line as a full sentence: "12 of 20 done, with 5 days left. Only 8 to go."
+ * (lib/tester-limit/messages.ts), or, with no known start date, "12 of 20 test
  * applications used." Null when the limit doesn't apply.
  */
 export function testerProgressSentence(state: TesterLimitState): string | null {
@@ -175,7 +180,9 @@ export function testerProgressSentence(state: TesterLimitState): string | null {
     used: state.used,
     limit: state.limit,
     daysLeft: state.deadline.daysLeft,
-    freeMonth: state.freeMonthOffer
+    freeMonth: state.freeMonthOffer,
+    // The countdown to the feedback unlock, or the pointer to the form, only while it is still to send.
+    feedbackAfter: testerFeedbackStillAhead(state) ? state.feedbackAfter : null
   });
 }
 

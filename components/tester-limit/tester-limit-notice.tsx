@@ -20,10 +20,11 @@ export function TesterLimitNotice({ state }: { state: TesterLimitState }) {
   if (state.status === "feedback_needed") {
     return (
       <div className="job-message job-message-info mb-4" role="status" data-tester-limit="feedback_needed">
-        <p className="font-semibold">{testerStartBlockMessage(state, TESTER_FEEDBACK_NEEDED)}</p>
+        {/* With a deadline, the progress line already says the form unlocks the rest. */}
+        <p className="font-semibold">{state.deadline ? progress : testerStartBlockMessage(state, TESTER_FEEDBACK_NEEDED)}</p>
         <p className="mt-1">
           <Link href="/feedback" className="job-inline-link">Answer the questions</Link>
-          {" "}(about two minutes). {progress}
+          {" "}(about two minutes).{state.deadline ? null : ` ${progress}`}
         </p>
       </div>
     );
