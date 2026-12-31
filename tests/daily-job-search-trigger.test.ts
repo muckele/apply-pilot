@@ -28,6 +28,8 @@ async function openPage(t: TestContext, env: Record<string, string | undefined>,
   const { requirePageUserId } = await import("@/lib/page-context");
   stub(t, prisma.user, "upsert", async () => ({ id: "user-1" }));
   stub(t, prisma.auditLog, "findFirst", async () => (agreed ? { id: "terms-1" } : null));
+  // The page guard also records a tester's last visit (lib/tester-limit); seen just now, so nothing is written.
+  stub(t, prisma.user, "findUnique", async () => ({ email: "sample@example.com", testerProgress: { lastSeenAt: new Date() } }));
 
   const tasks: Array<() => Promise<void>> = [];
   const afterContext = { after: (task: () => Promise<void>) => tasks.push(task) };

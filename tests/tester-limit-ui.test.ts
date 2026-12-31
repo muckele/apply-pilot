@@ -30,8 +30,8 @@ test("the thank-you screen thanks the tester and links to their applications and
   assert.match(html, /<h1[^>]*>Thank you for your assistance<\/h1>/);
   assert.match(text(html), /You finished your 20 test applications/);
   assert.match(text(html), /Apply Pilot has stopped finding new jobs and filling in new applications\./);
-  // No promise of a free month (not confirmed), and nothing that says Apply Pilot submits applications.
-  assert.doesNotMatch(text(html), /free month|launches/i);
+  // The free month at launch is earned (draft wording for review), and nothing says Apply Pilot submits applications.
+  assert.match(text(html), /You've earned one free month when Apply Pilot launches\./);
   assert.doesNotMatch(text(html), /starting new applications for you/);
   assert.match(html, /href="\/applications"/);
   assert.match(html, /href="\/feedback"/);

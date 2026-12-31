@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { after } from "next/server";
 
 import { agreeNextPath, hasAcceptedCurrentTerms } from "@/lib/terms-acceptance";
+import { recordTesterLastSeen } from "@/lib/tester-limit/service";
 import { UnauthorizedError, requireUserId } from "@/lib/user-context";
 
 /**
@@ -41,6 +42,9 @@ export async function requirePageUserId() {
     redirect(requested ? `/agree?next=${encodeURIComponent(agreeNextPath(requested))}` : "/agree");
   }
 
+  // A tester's last visit, for the quiet nudges (lib/tester-limit): at most one write an hour, and
+  // it never fails the page.
+  await recordTesterLastSeen(userId);
   startDailyJobSearch(userId);
   return userId;
 }

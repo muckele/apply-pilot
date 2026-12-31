@@ -38,6 +38,7 @@ export async function GET() {
       aiSettings,
       aiUsageEvents,
       testerProgress,
+      testerNudges,
       auditLogs
     ] = await Promise.all([
       prisma.user.findUniqueOrThrow({
@@ -136,8 +137,10 @@ export async function GET() {
       prisma.mockInterviewSession.findMany({ where: { userId }, orderBy: { createdAt: "asc" } }),
       prisma.aISettings.findUnique({ where: { userId } }),
       prisma.aIUsageEvent.findMany({ where: { userId }, orderBy: { createdAt: "asc" } }),
-      // The tester feedback form's answers and when the tester finished (lib/tester-limit).
+      // The tester feedback form's answers, when the tester finished, was invited and last visited,
+      // and the nudges recorded for them (lib/tester-limit).
       prisma.testerProgress.findUnique({ where: { userId } }),
+      prisma.testerNudge.findMany({ where: { userId }, orderBy: { createdAt: "asc" } }),
       prisma.auditLog.findMany({
         where: { userId },
         orderBy: { createdAt: "asc" },
@@ -183,6 +186,7 @@ export async function GET() {
       aiSettings,
       aiUsageEvents,
       testerProgress,
+      testerNudges,
       auditLogs
     };
 

@@ -56,6 +56,11 @@ test("the privacy policy covers what the store listing needs it to", () => {
   }
 });
 
+test("the privacy policy says AI tools may help read tester feedback", () => {
+  const { text } = render(PrivacyPage);
+  assert.match(text, /your feedback form answers and any final note, when we use AI tools to help us read through testers. feedback/u);
+});
+
 test("the terms say who submits, and promise no result", () => {
   const { text } = render(TermsPage);
   assert.match(text, /You press Submit/u);
