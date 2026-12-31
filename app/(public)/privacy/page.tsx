@@ -92,6 +92,7 @@ export default function PrivacyPage() {
         <li>When you practice for an interview: the job post, facts from your résumé, your career goals, the answers you type, and the notes or transcript you enter. Recordings are not sent.</li>
         <li>When you ask for an email reply: the email and the job it is about.</li>
         <li>If you turn on scoring for new jobs: the same details as checking a match, for each job it scores.</li>
+        <li>If you&apos;re testing Apply Pilot: your feedback form answers and any final note, when we use AI tools to help us read through testers&apos; feedback.</li>
       </ul>
       <p>
         Each company handles what we send under its own API terms. Google keeps what we send to Gemini for 55 days to
